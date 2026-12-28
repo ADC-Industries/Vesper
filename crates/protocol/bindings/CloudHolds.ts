@@ -17,6 +17,6 @@ recordings: boolean,
  */
 settings: boolean, 
 /**
- * A media library that syncs bins between campuses through the remote.
+ * A media library that syncs bins between campuses through the location.
  */
 sync: boolean, };

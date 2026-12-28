@@ -3,7 +3,7 @@
 /**
  * `POST /api/v1/site/off-site-joins` (admins): an IDN join token (`IDNJ1-…`) with which a
  * machine outside the site's network asks to join the site over the link. It joins only once
- * a person approves it (Site ▸ Pairings): the token never lets a machine in by itself.
+ * a person approves it (Vesper Site Manager ▸ PCs): the token never lets a machine in by itself.
  */
 export type OffSiteJoinMake = { 
 /**

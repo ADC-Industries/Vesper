@@ -8,7 +8,7 @@ one picture and stay in step. Plan about 30 minutes.
 ## What you need
 
 - **Two display boxes** (x86-64 mini PCs, Ubuntu LTS, Vesper Mosaic Display 0.2.x with D5,
-  no desktop on the display card), each joined to the site (Site ▸ Devices shows both
+  no desktop on the display card), each joined to the site (Vesper Site Manager ▸ Devices shows both
   online), on a **wired** network. Wi-Fi is a known risk.
 - **Three identical displays**, all set to the **same refresh rate** (60 Hz): two on box A
   (for "one box"), one on box B.
@@ -19,7 +19,7 @@ one picture and stay in step. Plan about 30 minutes.
 
 ## 1. One box, two screens (box A)
 
-1. Oriel ▸ Site ▸ Displays ▸ Video walls ▸ New wall: name `Test A`, 1 row × 2 columns,
+1. Oriel ▸ Screens ▸ Displays ▸ Video walls ▸ New wall: name `Test A`, 1 row × 2 columns,
    bezels and visible screen size as measured (mm), Shows: the test source. Put box A's two
    screens in R1 C1 and R1 C2, then Save.
 2. **Look for:** one picture across both screens. The bezel strips are left out, so a
@@ -62,7 +62,7 @@ one picture and stay in step. Plan about 30 minutes.
 | `No frame sync` | The screen shows the source but not in the sync group (an older box, or its tile didn't arrive) | Update the box; check "update this box" on its card |
 | `… · in wall:Other` | The tile is in another wall's group | Edit the walls so each screen is in one wall |
 | The delays differ by more than a frame | The boxes disagree on the group's delay (an old IDN library on one) | Update both boxes to the same Vesper Mosaic Display version |
-| In step, but the screens visibly differ | The site clock isn't shared (a box's IDN Node not in the site) or the displays add different latency (a TV's picture processing) | Check Site ▸ Devices; set both displays to "game" / "PC" mode |
+| In step, but the screens visibly differ | The site clock isn't shared (a box's IDN Node not in the site) or the displays add different latency (a TV's picture processing) | Check Vesper Site Manager ▸ Devices; set both displays to "game" / "PC" mode |
 
 ## Please report
 

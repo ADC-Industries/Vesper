@@ -40,8 +40,17 @@ StateDirectoryMode=0750
 CacheDirectory=vesper
 Restart=on-failure
 RestartSec=3
-# The server stops cleanly on SIGTERM (outputs, Site Manager, mDNS).
-TimeoutStopSec=20
+# The server is several programs (docs/PROGRAMS-PLAN.md): the one started here runs the others
+# and starts one that crashed again, without this unit. At a stop only it gets SIGTERM, and it
+# stops them in order (outputs, Site Manager and mDNS, then the IDN Node), at most 20 s and
+# 8 s; what is left after TimeoutStopSec is killed.
+KillMode=mixed
+TimeoutStopSec=35
+# Out of memory, the kernel ends one of them: the others go on.
+OOMPolicy=continue
+# The private sockets between them: /run/vesper.
+RuntimeDirectory=vesper
+RuntimeDirectoryMode=0700
 # The IDN Node hosted in the server listens at the machine's endpoint, /run/idn-node/node.sock;
 # its state is in /var/lib/vesper/idn-node. The folder is the machine's, shared with a separately
 # installed Node: tmpfiles.d makes it (root:idn 0770), never a RuntimeDirectory= of this unit
@@ -50,8 +59,11 @@ TimeoutStopSec=20
 ExecStartPre=+/usr/bin/systemd-tmpfiles --create /usr/lib/tmpfiles.d/vesper.conf
 ReadWritePaths=-/run/idn-node
 LimitNOFILE=65536
+# IDN's sound threads ask for real-time priority 60, nothing higher. Without this they run at
+# normal priority and drop out sooner on a busy machine.
+LimitRTPRIO=60
 
-# Hardening. Writable: /var/lib/vesper, /var/cache/vesper, /run/idn-node and a private /tmp only.
+# Hardening. Writable: /var/lib/vesper, /var/cache/vesper, /run/vesper, /run/idn-node and a private /tmp only.
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

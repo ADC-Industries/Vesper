@@ -1,0 +1,919 @@
+//! The starter: the service's main process. It runs the server's programs ([`Plan`]) and nothing
+//! else.
+//!
+//! - **A program that ends by itself** is started again at once, then after 1, 2, 5, 10 and 30 s
+//!   ([`Waits`]); one that ran for a minute starts from the front again. How it ended and its
+//!   last error are kept ([`protocol::ProgramStatus`]) and told to the other programs.
+//!   What it left running (a decoder, a plugin host) is ended first.
+//! - **A stop** ([`Handle::stop`], SIGTERM, Ctrl-C) goes in the plans' order ([`Plan::step`]):
+//!   the next step's programs are told once the ones before have ended. Each has its own time
+//!   ([`Plan::time_to_stop`]); one that hangs is killed. A second stop kills what still runs.
+//! - **The log**: the programs' standard error comes here and goes out in one place, each line
+//!   with its program's name; the program that wants them ([`Plan::hears_log`]) is told the others' lines.
+//! - **No orphans**: when the starter is gone, however it went, its programs end
+//!   ([`crate::duty`]; Windows: a job object).
+//!
+//! Plain threads and one loop that owns all state: a thread each for a program's standard
+//! error, standard output, standard input and end. The loop never waits on a program.
+
+use crate::local::Address;
+use crate::talk::{Entry, FromProgram, Hello, Key, Place, ToProgram};
+use crate::{Role, lock, now, os};
+use protocol::{ProgramEnd, ProgramState, ProgramStatus};
+use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// One program to run.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub role: Role,
+    /// Its arguments (its role among them).
+    pub args: Vec<OsString>,
+    /// When it is stopped: the lowest step first.
+    pub step: u8,
+    /// How long it may take to stop before it is killed.
+    pub time_to_stop: Duration,
+    /// It is told the lines the other programs log.
+    pub hears_log: bool,
+}
+
+/// How long a program that ended waits before it is started again.
+#[derive(Clone, Debug)]
+pub struct Waits {
+    /// The first time, the second, …; the last one from then on.
+    pub list: Vec<Duration>,
+    /// One that ran this long starts from the front of the list again.
+    pub settled: Duration,
+}
+
+impl Default for Waits {
+    fn default() -> Self {
+        Waits {
+            list: [0, 1, 2, 5, 10, 30].map(Duration::from_secs).to_vec(),
+            settled: Duration::from_secs(60),
+        }
+    }
+}
+
+impl Waits {
+    /// The wait after a run of `ran`, `failed` runs having ended early before it; and the
+    /// count from here on.
+    fn after(&self, ran: Duration, failed: usize) -> (Duration, usize) {
+        let failed = if ran >= self.settled { 0 } else { failed };
+        let wait = self.list.get(failed).or(self.list.last());
+        (wait.copied().unwrap_or_default(), failed + 1)
+    }
+}
+
+/// How the starter runs its programs.
+pub struct Options {
+    /// The executable every program is (`None`: this one, as it runs now, even when a new
+    /// version has already taken its place on the disk).
+    pub program: Option<PathBuf>,
+    pub plans: Vec<Plan>,
+    /// The version told to the programs.
+    pub version: String,
+    pub waits: Waits,
+    /// Where the log goes.
+    pub log: Box<dyn Write + Send>,
+}
+
+/// Tells a running starter from other threads.
+#[derive(Clone)]
+pub struct Handle {
+    tx: Sender<Event>,
+    seen: Arc<Mutex<Vec<Entry>>>,
+}
+
+impl Handle {
+    /// Stop every program in order; asked again: kill what still runs.
+    pub fn stop(&self, why: &str) {
+        let _ = self.tx.send(Event::Stop(why.to_owned()));
+    }
+
+    /// The programs as they are now.
+    pub fn programs(&self) -> Vec<Entry> {
+        lock(&self.seen).clone()
+    }
+}
+
+enum Event {
+    Said(Role, u64, FromProgram),
+    Ended(Role, u64, String),
+    Stop(String),
+}
+
+/// The programs' log, written in one place.
+struct Log {
+    out: Mutex<Box<dyn Write + Send>>,
+    hears: Mutex<Hears>,
+}
+
+/// Who is told the others' lines.
+#[derive(Default)]
+struct Hears {
+    role: Option<Role>,
+    /// Its present run (none yet, or none now: closed).
+    out: Option<Arc<Outbox>>,
+    /// The lines since the last run ended, for the next.
+    missed: VecDeque<String>,
+}
+
+impl Log {
+    /// `line`, as `from` wrote it.
+    fn line(&self, from: &str, line: &str) {
+        let line = format!("[{from}] {line}\n");
+        {
+            let mut o = lock(&self.out);
+            // (A log that can't be written stops nothing.)
+            let _ = o.write_all(line.as_bytes());
+            let _ = o.flush();
+        }
+        let mut h = lock(&self.hears);
+        if h.role.is_none_or(|r| r.as_str() == from) {
+            return;
+        }
+        let line = line.trim_end().to_owned();
+        match &h.out {
+            Some(o) if !lock(&o.waiting).closed => o.log(line),
+            _ => keep(&mut h.missed, line),
+        }
+    }
+
+    /// `out` is the present run of the one that hears the lines: it gets those it missed.
+    fn heard_by(&self, out: Arc<Outbox>) {
+        let mut h = lock(&self.hears);
+        out.change(|w| w.log.append(&mut h.missed));
+        h.out = Some(out);
+    }
+
+    /// A line of the starter's own.
+    fn say(&self, level: &str, text: &str) {
+        self.line("starter", &format!("{} {level:>5} {text}", now()));
+    }
+}
+
+/// What waits to be written to a program's standard input: a program that doesn't read it holds
+/// up its own thread here, nothing else.
+#[derive(Default)]
+struct Outbox {
+    waiting: Mutex<Waiting>,
+    more: Condvar,
+}
+
+#[derive(Default)]
+struct Waiting {
+    hello: Option<Hello>,
+    stop: bool,
+    /// Only the latest.
+    programs: Option<Vec<Entry>>,
+    log: VecDeque<String>,
+    closed: bool,
+}
+
+/// Log lines kept for a program that is slow to read them; older ones go.
+const LOG_WAITING: usize = 2000;
+
+fn keep(lines: &mut VecDeque<String>, line: String) {
+    if lines.len() >= LOG_WAITING {
+        lines.pop_front();
+    }
+    lines.push_back(line);
+}
+
+impl Outbox {
+    fn change(&self, f: impl FnOnce(&mut Waiting)) {
+        f(&mut lock(&self.waiting));
+        self.more.notify_one();
+    }
+
+    fn log(&self, line: String) {
+        self.change(|w| keep(&mut w.log, line));
+    }
+
+    /// Writes what comes until the program is gone.
+    fn write(&self, mut to: ChildStdin) {
+        loop {
+            let next = {
+                let mut w = lock(&self.waiting);
+                loop {
+                    if w.closed {
+                        return;
+                    }
+                    if let Some(h) = w.hello.take() {
+                        break ToProgram::Hello(h);
+                    }
+                    if std::mem::take(&mut w.stop) {
+                        break ToProgram::Stop;
+                    }
+                    if let Some(p) = w.programs.take() {
+                        break ToProgram::Programs(p);
+                    }
+                    if let Some(l) = w.log.pop_front() {
+                        break ToProgram::Log(l);
+                    }
+                    w = self.more.wait(w).unwrap_or_else(|p| p.into_inner());
+                }
+            };
+            let mut line = serde_json::to_string(&next).unwrap_or_default();
+            line.push('\n');
+            if to.write_all(line.as_bytes()).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// The last error in what a program logged.
+#[derive(Default)]
+struct LastError {
+    text: Option<String>,
+    /// The line before was a panic's first; its message is on the next.
+    panicked: bool,
+}
+
+/// Longer errors are cut.
+const ERROR_LENGTH: usize = 400;
+
+impl LastError {
+    fn hear(&mut self, line: &str) {
+        if std::mem::take(&mut self.panicked)
+            && let Some(t) = &mut self.text
+        {
+            t.push(' ');
+            t.push_str(line.trim());
+        } else if line.starts_with("thread '") && line.contains("panicked at") {
+            self.panicked = true;
+            self.text = Some(line.trim().to_owned());
+        } else if is_error(line) {
+            self.text = Some(line.trim().to_owned());
+        }
+        if let Some(t) = &mut self.text
+            && t.len() > ERROR_LENGTH
+        {
+            let cut = (0..=ERROR_LENGTH).rev().find(|&i| t.is_char_boundary(i));
+            t.truncate(cut.unwrap_or(0));
+            t.push('…');
+        }
+    }
+}
+
+/// Whether a line of the log says an error: one logged as such, what `main` returned, or what
+/// the C libraries write before they abort.
+fn is_error(line: &str) -> bool {
+    line.split_whitespace().take(3).any(|w| w == "ERROR")
+        || [
+            "Error: ",
+            "error: ",
+            "terminate called",
+            "fatal runtime error",
+        ]
+        .iter()
+        .any(|p| line.starts_with(p))
+        || (line.contains("Assertion") && line.contains("failed"))
+}
+
+/// A program that runs.
+struct Run {
+    number: u64,
+    started: Instant,
+    family: Arc<os::Family>,
+    out: Arc<Outbox>,
+    error: Arc<Mutex<LastError>>,
+    /// Told to stop: killed at this time.
+    kill_at: Option<Instant>,
+}
+
+/// A program and how it does.
+struct Slot {
+    plan: Plan,
+    run: Option<Run>,
+    /// Runs that ended early in a row.
+    failed: usize,
+    /// When it is started (again).
+    due: Option<Instant>,
+    entry: Entry,
+}
+
+/// The starter, ready to [`run`](Starter::run).
+pub struct Starter {
+    program: PathBuf,
+    version: String,
+    waits: Waits,
+    key: Key,
+    folder: SocketFolder,
+    log: Arc<Log>,
+    slots: Vec<Slot>,
+    runs: u64,
+    tx: Sender<Event>,
+    rx: Receiver<Event>,
+    seen: Arc<Mutex<Vec<Entry>>>,
+    stopping: bool,
+}
+
+impl Starter {
+    pub fn new(o: Options) -> std::io::Result<Starter> {
+        os::tie_to_this_process().or_else(|e| {
+            // (Each program still ends itself when the starter is gone.)
+            eprintln!("the programs can't be tied to the starter: {e}");
+            Ok::<_, std::io::Error>(())
+        })?;
+        let program = match o.program {
+            Some(p) => p,
+            None if cfg!(target_os = "linux") => PathBuf::from("/proc/self/exe"),
+            None => std::env::current_exe()?,
+        };
+        let (tx, rx) = channel();
+        let since = now();
+        let slots: Vec<Slot> = (o.plans.into_iter())
+            .map(|plan| Slot {
+                entry: Entry {
+                    status: ProgramStatus {
+                        role: plan.role,
+                        state: ProgramState::Starting,
+                        since: since.clone(),
+                        pid: None,
+                        restarts: 0,
+                        ended: None,
+                        starts_again_at: None,
+                        text: None,
+                    },
+                    address: None,
+                },
+                plan,
+                run: None,
+                failed: 0,
+                due: Some(Instant::now()),
+            })
+            .collect();
+        Ok(Starter {
+            program,
+            version: o.version,
+            waits: o.waits,
+            key: Key::random(),
+            folder: SocketFolder::make()?,
+            log: Arc::new(Log {
+                out: Mutex::new(o.log),
+                hears: Mutex::new(Hears {
+                    role: slots.iter().find(|s| s.plan.hears_log).map(|s| s.plan.role),
+                    ..Hears::default()
+                }),
+            }),
+            seen: Arc::new(Mutex::new(slots.iter().map(|s| s.entry.clone()).collect())),
+            slots,
+            runs: 0,
+            tx,
+            rx,
+            stopping: false,
+        })
+    }
+
+    pub fn handle(&self) -> Handle {
+        Handle {
+            tx: self.tx.clone(),
+            seen: self.seen.clone(),
+        }
+    }
+
+    /// Runs the programs until a stop, and returns once they have all ended.
+    pub fn run(mut self) {
+        self.log.say(
+            "INFO",
+            &format!("Vesper {}: starting its programs", self.version),
+        );
+        loop {
+            let now = Instant::now();
+            for i in 0..self.slots.len() {
+                if !self.stopping && self.slots[i].due.is_some_and(|d| d <= now) {
+                    self.start(i);
+                }
+                self.kill_when_due(i, now);
+            }
+            if self.stopping {
+                self.stop_next();
+                if self.slots.iter().all(|s| s.run.is_none()) {
+                    self.log.say("INFO", "every program has ended");
+                    return;
+                }
+            }
+            let next = (self.slots.iter())
+                .flat_map(|s| [s.due, s.run.as_ref().and_then(|r| r.kill_at)])
+                .flatten()
+                .min();
+            let event = match next {
+                Some(t) => self
+                    .rx
+                    .recv_timeout(t.saturating_duration_since(Instant::now())),
+                None => self.rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            // (`Disconnected` can't be: this holds a sender.)
+            match event {
+                Ok(Event::Said(role, number, said)) => self.said(role, number, said),
+                Ok(Event::Ended(role, number, why)) => self.ended(role, number, why),
+                Ok(Event::Stop(why)) => self.stop(&why),
+                Err(_) => {}
+            }
+        }
+    }
+
+    /// Slot `role`'s index while run `number` is its present one.
+    fn of(&self, role: Role, number: u64) -> Option<usize> {
+        self.slots
+            .iter()
+            .position(|s| s.plan.role == role && s.run.as_ref().is_some_and(|r| r.number == number))
+    }
+
+    fn start(&mut self, i: usize) {
+        self.runs += 1;
+        let number = self.runs;
+        self.slots[i].due = None;
+        match self.spawn(i, number) {
+            Ok((run, pid)) => {
+                let slot = &mut self.slots[i];
+                slot.run = Some(run);
+                slot.entry.status.pid = Some(pid);
+                slot.entry.status.starts_again_at = None;
+                self.state(i, ProgramState::Starting);
+                let role = self.slots[i].plan.role;
+                self.log
+                    .say("INFO", &format!("{role} started (process {pid})"));
+            }
+            Err(e) => self.down(i, Duration::ZERO, format!("couldn't be started: {e}"), None),
+        }
+        self.tell();
+    }
+
+    fn spawn(&self, i: usize, number: u64) -> std::io::Result<(Run, u32)> {
+        let plan = &self.slots[i].plan;
+        let role = plan.role;
+        let mut cmd = Command::new(&self.program);
+        cmd.args(&plan.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        os::prepare(&mut cmd, &format!("vesper-{role}"));
+        let mut child = cmd.spawn()?;
+        let family = match os::Family::of(&child) {
+            Ok(f) => Arc::new(f),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+        };
+        let pid = child.id();
+        let out = Arc::new(Outbox::default());
+        out.change(|w| {
+            w.hello = Some(Hello {
+                key: self.key.clone(),
+                place: self.folder.place(role),
+                version: self.version.clone(),
+            });
+        });
+        if plan.hears_log {
+            self.log.heard_by(out.clone());
+        }
+        let error = Arc::new(Mutex::new(LastError::default()));
+        // Dropped by each reader once its pipe is at its end.
+        let (read, done) = channel::<()>();
+        let threads = (|| {
+            let stdin = child.stdin.take().expect("piped");
+            let o = out.clone();
+            thread(role, "in", move || o.write(stdin))?;
+            let stdout = child.stdout.take().expect("piped");
+            let (log, err, tx, r) = (
+                self.log.clone(),
+                error.clone(),
+                self.tx.clone(),
+                read.clone(),
+            );
+            thread(role, "out", move || {
+                let _read = r;
+                lines(stdout, |l| match FromProgram::read(l) {
+                    Some(m) => {
+                        let _ = tx.send(Event::Said(role, number, m));
+                    }
+                    None => heard(&log, &err, role, l),
+                });
+            })?;
+            let stderr = child.stderr.take().expect("piped");
+            let (log, err) = (self.log.clone(), error.clone());
+            thread(role, "err", move || {
+                let _read = read;
+                lines(stderr, |l| heard(&log, &err, role, l));
+            })
+        })();
+        if let Err(e) = threads {
+            family.kill();
+            let _ = child.wait();
+            out.change(|w| w.closed = true);
+            return Err(e);
+        }
+        let (f, tx, o) = (family.clone(), self.tx.clone(), out.clone());
+        thread(role, "end", move || {
+            let why = match f.wait(&mut child) {
+                Ok(st) => os::why(st),
+                Err(e) => format!("was lost sight of ({e})"),
+            };
+            // Its last words: until its pipes are at their end, and not for long (something it
+            // started may still hold them).
+            let _ = done.recv_timeout(Duration::from_millis(500));
+            o.change(|w| w.closed = true);
+            let _ = tx.send(Event::Ended(role, number, why));
+        })
+        .inspect_err(|_| family.kill())?;
+        Ok((
+            Run {
+                number,
+                started: Instant::now(),
+                family,
+                out,
+                error,
+                kill_at: None,
+            },
+            pid,
+        ))
+    }
+
+    fn said(&mut self, role: Role, number: u64, said: FromProgram) {
+        let Some(i) = self.of(role, number) else {
+            return;
+        };
+        let FromProgram::Ready { address } = said;
+        self.slots[i].entry.address = address;
+        self.slots[i].entry.status.text = None;
+        if !self.stopping {
+            self.state(i, ProgramState::Running);
+            let up = self.slots[i].run.as_ref().map(|r| r.started.elapsed());
+            self.log.say(
+                "INFO",
+                &format!("{role} is ready after {:.1?}", up.unwrap_or_default()),
+            );
+        }
+        self.tell();
+    }
+
+    fn ended(&mut self, role: Role, number: u64, why: String) {
+        let Some(i) = self.of(role, number) else {
+            return;
+        };
+        let run = self.slots[i].run.take().expect("its present run");
+        self.slots[i].entry.address = None;
+        self.slots[i].entry.status.pid = None;
+        if self.stopping {
+            self.log.say("INFO", &format!("{role} {why}"));
+        } else {
+            let error = lock(&run.error).text.clone();
+            self.down(i, run.started.elapsed(), why, error);
+        }
+        self.tell();
+    }
+
+    /// A program is down after a run of `ran`: when it is started again.
+    fn down(&mut self, i: usize, ran: Duration, why: String, error: Option<String>) {
+        let slot = &mut self.slots[i];
+        let (wait, failed) = self.waits.after(ran, slot.failed);
+        slot.failed = failed;
+        slot.due = Some(Instant::now() + wait);
+        let role = slot.plan.role;
+        let again = if wait.is_zero() {
+            "started again now".to_owned()
+        } else {
+            format!("started again in {} s", wait.as_secs_f64())
+        };
+        let said = (error.as_ref()).map_or(String::new(), |e| format!("; its last error: {e}"));
+        self.log
+            .say("ERROR", &format!("{role} {why}: {again}{said}"));
+        let st = &mut slot.entry.status;
+        st.restarts += 1;
+        st.pid = None;
+        st.starts_again_at =
+            Some((chrono::Utc::now() + wait).to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+        st.text = Some(meaning(role).to_owned());
+        st.ended = Some(ProgramEnd {
+            at: now(),
+            why,
+            error,
+        });
+        self.state(i, ProgramState::Down);
+    }
+
+    fn state(&mut self, i: usize, state: ProgramState) {
+        let st = &mut self.slots[i].entry.status;
+        if st.state != state {
+            st.state = state;
+            st.since = now();
+        }
+    }
+
+    /// Tells every program how all of them do.
+    fn tell(&self) {
+        let all: Vec<Entry> = self.slots.iter().map(|s| s.entry.clone()).collect();
+        *lock(&self.seen) = all.clone();
+        for r in self.slots.iter().filter_map(|s| s.run.as_ref()) {
+            r.out.change(|w| w.programs = Some(all.clone()));
+        }
+    }
+
+    fn stop(&mut self, why: &str) {
+        if self.stopping {
+            self.log
+                .say("WARN", &format!("{why} again: killing what still runs"));
+            for r in self.slots.iter().filter_map(|s| s.run.as_ref()) {
+                r.family.kill();
+            }
+            return;
+        }
+        self.log.say("INFO", &format!("{why}: stopping"));
+        self.stopping = true;
+        for i in 0..self.slots.len() {
+            self.slots[i].due = None;
+            self.slots[i].entry.status.starts_again_at = None;
+            self.slots[i].entry.status.text = None;
+            self.state(i, ProgramState::Stopping);
+        }
+        self.tell();
+    }
+
+    /// Tells the programs of the lowest step still running to stop.
+    fn stop_next(&mut self) {
+        let step = (self.slots.iter())
+            .filter(|s| s.run.is_some())
+            .map(|s| s.plan.step)
+            .min();
+        for s in self.slots.iter_mut().filter(|s| Some(s.plan.step) == step) {
+            if let Some(r) = &mut s.run
+                && r.kill_at.is_none()
+            {
+                r.kill_at = Some(Instant::now() + s.plan.time_to_stop);
+                r.out.change(|w| w.stop = true);
+            }
+        }
+    }
+
+    /// Kills a program that was told to stop and hasn't in its time.
+    fn kill_when_due(&mut self, i: usize, now: Instant) {
+        let s = &mut self.slots[i];
+        let Some(r) = &mut s.run else { return };
+        if r.kill_at.is_some_and(|t| t <= now) {
+            r.family.kill();
+            // (Again should it still be there.)
+            r.kill_at = Some(now + Duration::from_secs(1));
+            self.log.say(
+                "WARN",
+                &format!(
+                    "{} didn't stop within {:?}: killed",
+                    s.plan.role, s.plan.time_to_stop
+                ),
+            );
+        }
+    }
+}
+
+/// What it means that `role` is down.
+fn meaning(role: Role) -> &'static str {
+    match role {
+        Role::Node => {
+            "This server's IDN connection stopped and is starting again. Sound, stream and \
+             screens go on; new IDN connections wait until it is back."
+        }
+        Role::Control => "The server's control stopped and is starting again.",
+    }
+}
+
+/// A line of a program's log.
+fn heard(log: &Log, error: &Mutex<LastError>, role: Role, line: &str) {
+    if line.is_empty() {
+        return;
+    }
+    lock(error).hear(line);
+    log.line(role.as_str(), line);
+}
+
+fn thread(
+    role: Role,
+    what: &str,
+    f: impl FnOnce() + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name(format!("{role}-{what}"))
+        .spawn(f)
+}
+
+/// The longest line taken whole: a longer one comes in pieces.
+const LINE: u64 = 64 << 10;
+
+/// Each line of `from` until its end.
+fn lines(from: impl Read, mut each: impl FnMut(&str)) {
+    let mut from = BufReader::new(from);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match from.by_ref().take(LINE).read_until(b'\n', &mut buf) {
+            Ok(0) => return,
+            Ok(_) => each(String::from_utf8_lossy(&buf).trim_end_matches(['\n', '\r'])),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    }
+}
+
+/// The folder of the programs' sockets, open to this account only. Windows has none: the
+/// programs listen on loopback there.
+struct SocketFolder {
+    path: PathBuf,
+}
+
+impl SocketFolder {
+    /// A new one of this process's own, in the service's runtime folder (`RUNTIME_DIRECTORY`,
+    /// systemd's), else in the user's, else among the temporary files.
+    #[cfg(unix)]
+    fn make() -> std::io::Result<SocketFolder> {
+        use std::os::unix::fs::DirBuilderExt;
+        let name = format!(
+            "vesper-{}-{}",
+            std::process::id(),
+            &Key::random().as_str()[..8]
+        );
+        let mut last = None;
+        // (A socket's path has room for about 100 characters.)
+        for base in [
+            std::env::var_os("RUNTIME_DIRECTORY").and_then(|v| std::env::split_paths(&v).next()),
+            std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
+            Some(std::env::temp_dir()),
+            Some(PathBuf::from("/tmp")),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|b| b.is_absolute() && b.as_os_str().len() < 60)
+        {
+            let path = base.join(&name);
+            // Refused when it is there already: nobody else's folder is ever taken.
+            match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => return Ok(SocketFolder { path }),
+                Err(e) => last = Some(e),
+            }
+        }
+        Err(last.unwrap_or_else(|| std::io::Error::other("no folder for the programs' sockets")))
+    }
+
+    #[cfg(not(unix))]
+    fn make() -> std::io::Result<SocketFolder> {
+        Ok(SocketFolder {
+            path: PathBuf::new(),
+        })
+    }
+
+    fn place(&self, role: Role) -> Place {
+        if cfg!(unix) {
+            Place::Unix(self.path.join(format!("{role}.sock")))
+        } else {
+            Place::Loopback
+        }
+    }
+}
+
+impl Drop for SocketFolder {
+    fn drop(&mut self) {
+        if cfg!(unix) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+/// Stops the starter at SIGTERM or Ctrl-C (Windows: Ctrl-C), from a thread of its own.
+pub fn stop_on_signals(handle: Handle) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("signals".into())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                // (SIGTERM then ends the starter at once, and its programs themselves.)
+                Err(e) => return eprintln!("no signals can be heard: {e}"),
+            };
+            rt.block_on(async {
+                #[cfg(unix)]
+                {
+                    use tokio::signal::unix::{SignalKind, signal};
+                    let (Ok(mut term), Ok(mut int)) = (
+                        signal(SignalKind::terminate()),
+                        signal(SignalKind::interrupt()),
+                    ) else {
+                        return eprintln!("no signals can be heard");
+                    };
+                    loop {
+                        tokio::select! {
+                            _ = term.recv() => handle.stop("SIGTERM"),
+                            _ = int.recv() => handle.stop("Ctrl-C"),
+                        }
+                    }
+                }
+                // (Without a console to send it, the handler may not install: the process runs
+                // until it is ended.)
+                #[cfg(not(unix))]
+                while tokio::signal::ctrl_c().await.is_ok() {
+                    handle.stop("Ctrl-C");
+                }
+            });
+        })?;
+    Ok(())
+}
+
+/// The address of `role` in `entries`, while it answers.
+pub fn address_of(entries: &[Entry], role: Role) -> Option<Address> {
+    entries
+        .iter()
+        .find(|e| e.status.role == role)
+        .and_then(|e| e.address.clone())
+}
+
+/// Opens the log file of a new run: the last run's becomes `<file>.old`.
+pub fn open_log_file(path: &Path) -> std::io::Result<std::fs::File> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    if path.exists() {
+        let mut old = path.as_os_str().to_owned();
+        old.push(".old");
+        let _ = std::fs::rename(path, old);
+    }
+    std::fs::File::create(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_waits_grow_and_start_again_after_a_minute() {
+        let w = Waits::default();
+        let s = Duration::from_secs;
+        let mut failed = 0;
+        let mut waited = Vec::new();
+        for _ in 0..8 {
+            let (wait, f) = w.after(s(3), failed);
+            waited.push(wait.as_secs());
+            failed = f;
+        }
+        assert_eq!(waited, [0, 1, 2, 5, 10, 30, 30, 30]);
+        assert_eq!(w.after(s(59), failed).0, s(30));
+        assert_eq!(w.after(s(60), failed), (s(0), 1), "ran for a minute");
+    }
+
+    fn last(lines: &[&str]) -> Option<String> {
+        let mut e = LastError::default();
+        lines.iter().for_each(|l| e.hear(l));
+        e.text
+    }
+
+    #[test]
+    fn the_last_error_is_found_in_the_log() {
+        assert_eq!(last(&["2026-01-01T00:00:00Z  INFO all is well"]), None);
+        assert_eq!(
+            last(&[
+                "2026-01-01T00:00:00Z ERROR vesper: no disk",
+                "2026-01-01T00:00:00Z  INFO goes on",
+            ])
+            .as_deref(),
+            Some("2026-01-01T00:00:00Z ERROR vesper: no disk")
+        );
+        assert_eq!(
+            last(&[
+                "thread 'main' (7) panicked at src/a.rs:1:2:",
+                "it broke",
+                "note: run with"
+            ])
+            .as_deref(),
+            Some("thread 'main' (7) panicked at src/a.rs:1:2: it broke")
+        );
+        assert_eq!(
+            last(&["Error: the port is taken"]).as_deref(),
+            Some("Error: the port is taken")
+        );
+        let long = last(&[&format!("Error: {}", "ü".repeat(900))]).unwrap();
+        assert!(long.len() <= ERROR_LENGTH + 3 && long.ends_with('…'));
+    }
+
+    #[test]
+    fn lines_come_whole_and_a_long_one_in_pieces() {
+        let mut got = Vec::new();
+        lines(&b"one\r\ntwo\n\xff\nlast"[..], |l| got.push(l.to_owned()));
+        assert_eq!(got, ["one", "two", "\u{fffd}", "last"]);
+        let long = "x".repeat(LINE as usize + 5);
+        got.clear();
+        lines(long.as_bytes(), |l| got.push(l.to_owned()));
+        assert_eq!(
+            got.iter().map(String::len).collect::<Vec<_>>(),
+            [LINE as usize, 5]
+        );
+    }
+}

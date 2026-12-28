@@ -1,6 +1,6 @@
 //! Cantor Live 2 (lane CANTOR-LIVE-2) on IDN's desk, with synthetic tones on the talkback
-//! microphone's input: the auto-mix lowers the quieter of two open channels; a channel follows
-//! a camera of the server's own Transept (refused with no switcher here); a starter keeps the
+//! microphone's input: the auto-mix lowers the quieter of two open channels; a desk or a snapshot
+//! saved with a channel following a camera leaves that channel open; a starter keeps the
 //! desk as it was as a snapshot first and gives its layout, and a new desk offers the starters;
 //! a rising tone on an aux bus raises a feedback warning near its frequency, `notch` places a
 //! notch there and `feedback_clear` lifts it. All on synthetic names and sounds.
@@ -121,8 +121,7 @@ async fn meters(addr: SocketAddr) -> Socket {
         .0
 }
 
-/// The next meters frame's `auto` row (dB per channel: what the auto-mix, the duckers and
-/// audio follows video do to each).
+/// The next meters frame's `auto` row (dB per channel: what the desk's automatics do to each).
 async fn auto_row(ws: &mut Socket) -> Vec<f64> {
     loop {
         let m = tokio::time::timeout(Duration::from_secs(5), ws.next())
@@ -278,24 +277,50 @@ async fn on_program(addr: SocketAddr, scene: &str) {
     );
 }
 
+/// Sets audio follows video on, with channel 1 following "Pulpit cam" of `switcher`, in every
+/// desk settings of the desk's file `path` (as IDN keeps them); how many it found.
+fn follow_in_file(path: &std::path::Path, switcher: &str) -> usize {
+    fn walk(v: &mut Value, switcher: &str) -> usize {
+        match v {
+            Value::Object(m) if m.contains_key("afv") && m.contains_key("channels") => {
+                m["afv"] = json!({"on": true, "switcher": switcher, "off": -144.0, "fade": 100.0});
+                m["channels"][0]["follows"] = json!("Pulpit cam");
+                1
+            }
+            Value::Object(m) => m.values_mut().map(|v| walk(v, switcher)).sum(),
+            Value::Array(a) => a.iter_mut().map(|v| walk(v, switcher)).sum(),
+            _ => 0,
+        }
+    }
+    let mut v: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let found = walk(&mut v, switcher);
+    std::fs::write(path, serde_json::to_vec(&v).unwrap()).unwrap();
+    found
+}
+
+/// Audio follows video isn't offered: its settings are refused, and a desk or a snapshot saved
+/// with a channel following a camera of the server's own Transept has it turned off, so the
+/// channel stays open with another camera on air.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_channel_follows_a_camera_of_this_servers_switcher() {
+async fn a_channel_saved_following_a_camera_stays_open() {
     let fx = fixture("cantor-live-afv");
     let server = start_server(&fx, true, true).await;
     let addr = server.addr;
-    let st = cantor_on(addr).await;
-    assert!(st["status"]["switcher"].is_null(), "{}", st["status"]);
+    cantor_on(addr).await;
     two_open_channels(addr, 0.0).await;
-    // No switcher here: said, nothing changed.
-    let r = patch(
+    for (cmd, body) in [
+        ("channel", json!({"n": 1, "follows": "Pulpit cam"})),
+        ("desk", json!({"afv": {"on": true}})),
+    ] {
+        let r = patch(addr, json!([{"cmd": cmd, "body": body}])).await;
+        assert_eq!(r.status, 400, "{cmd}: {}", text(&r));
+    }
+    patch_ok(
         addr,
-        json!([{"cmd": "channel", "body": {"n": 1, "follows": "Pulpit cam"}}]),
+        json!([{"cmd": "snapshot_save", "body": {"name": "Followed"}}]),
+        "a snapshot",
     )
     .await;
-    assert_eq!(r.status, 409, "{}", text(&r));
-    assert!(text(&r).contains("runs no switcher"), "{}", text(&r));
-
-    // Transept on with two cameras: the status names the switcher and its cameras.
     ok(
         &http(
             addr,
@@ -310,79 +335,72 @@ async fn a_channel_follows_a_camera_of_this_servers_switcher() {
     );
     let pulpit = add_camera(addr, "Pulpit cam").await;
     let wide = add_camera(addr, "Wide cam").await;
-    let st = cantor_until(addr, 20, "the switcher in the status", |st| {
-        st["status"]["switcher"]["cameras"]
-            .as_array()
-            .is_some_and(|c| c.len() == 2)
-    })
-    .await;
-    let sw = st["status"]["switcher"].clone();
-    assert_eq!(sw["cameras"], json!(["Pulpit cam", "Wide cam"]), "{sw}");
-    let name = sw["name"].as_str().unwrap().to_string();
-    assert!(name.ends_with(" (Transept)"), "{name}");
+    server.shutdown().await.unwrap();
 
-    let r = patch(
-        addr,
-        json!([{"cmd": "channel", "body": {"n": 1, "follows": "Balcony cam"}}]),
-    )
-    .await;
-    assert_eq!(r.status, 400, "{}", text(&r));
-    assert!(text(&r).contains("no camera named"), "{}", text(&r));
-    // Channel 1 follows the pulpit camera: the desk's audio follows video points at this
-    // server's switcher.
-    let st = patch_ok(
-        addr,
-        json!([{"cmd": "channel", "body": {"n": 1, "follows": "Pulpit cam"}}]),
-        "follow the pulpit camera",
-    )
-    .await;
+    // The desk and its snapshot as saved while a channel could follow a camera.
+    let switcher = output::idn::full_name(vesper_server::transept::PROGRAM_NAME).unwrap();
+    let dir = fx.dir.join("machine/cantor");
+    for file in ["desk.json", "snapshots.json"] {
+        assert_eq!(follow_in_file(&dir.join(file), &switcher), 1, "{file}");
+    }
+
+    let server = start_server(&fx, true, true).await;
+    let addr = server.addr;
+    let st = cantor_until(addr, 20, "the desk", |st| st["status"]["running"] == true).await;
     let s = &st["desk"]["settings"];
+    assert_eq!(s["channels"][0]["follows"], "Pulpit cam", "read as saved");
+    assert_eq!(s["afv"]["switcher"], switcher.as_str(), "read as saved");
     assert_eq!(
-        s["channels"][0]["follows"], "Pulpit cam",
-        "{}",
-        s["channels"][0]
+        s["afv"]["on"], false,
+        "off once the desk runs: {}",
+        s["afv"]
     );
-    assert_eq!(s["afv"]["on"], true, "{}", s["afv"]);
-    assert_eq!(s["afv"]["switcher"], name.as_str(), "{}", s["afv"]);
-    // Setting the switcher by hand is Vesper's alone.
-    let r = patch(
-        addr,
-        json!([{"cmd": "desk", "body": {"afv": {"switcher": "ELSEWHERE (Switcher)"}}}]),
-    )
-    .await;
-    assert_eq!(r.status, 400, "{}", text(&r));
 
-    // The tone on both; the pulpit camera on air: channel 1 up. The wide camera on air:
-    // channel 1 off, channel 2 (following nothing) untouched. Back: up again.
+    // The tone on both channels: neither is touched, whichever camera is on air.
+    let end = Instant::now() + Duration::from_secs(20);
+    let t = loop {
+        let t = get_json(addr, "/api/v1/transept").await;
+        if t["running"] == true {
+            break t;
+        }
+        assert!(Instant::now() < end, "Transept never ran: {t}");
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    };
+    let (on_pulpit, on_wide) = (scene_of(&t, &pulpit), scene_of(&t, &wide));
     let stop = Arc::new(AtomicBool::new(false));
     let feeder = feed(addr, 1000.0, |_| 0.25, stop.clone());
     let mut ws = meters(addr).await;
-    let t = get_json(addr, "/api/v1/transept").await;
-    let (sp, sw_) = (scene_of(&t, &pulpit), scene_of(&t, &wide));
-    on_program(addr, &sp).await;
-    auto_until(&mut ws, 10, "the pulpit on air: up", |a| a[0] > -1.0).await;
-    on_program(addr, &sw_).await;
-    let a = auto_until(&mut ws, 10, "the wide shot on air: channel 1 off", |a| {
-        a[0] < -60.0
-    })
-    .await;
-    assert!(a[1] > -1.0, "channel 2 follows nothing: {a:?}");
-    on_program(addr, &sp).await;
-    auto_until(&mut ws, 10, "the pulpit back on air: up", |a| a[0] > -1.0).await;
-    // Following nothing again: never touched.
+    on_program(addr, &on_pulpit).await;
+    on_program(addr, &on_wide).await;
+    stays_open(&mut ws, "the saved desk").await;
+
+    // A recall brings audio follows video back with the snapshot: turned off again.
     patch_ok(
         addr,
-        json!([{"cmd": "channel", "body": {"n": 1, "follows": ""}}]),
-        "follow nothing",
+        json!([{"cmd": "snapshot_recall", "body": {"name": "Followed", "fade_s": 0}}]),
+        "the snapshot",
     )
     .await;
-    on_program(addr, &sw_).await;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    let a = auto_row(&mut ws).await;
-    assert!(a[0] > -1.0, "following nothing: {a:?}");
+    cantor_until(addr, 5, "off after the recall", |st| {
+        st["desk"]["settings"]["afv"]["on"] == false
+    })
+    .await;
+    on_program(addr, &on_pulpit).await;
+    on_program(addr, &on_wide).await;
+    stays_open(&mut ws, "the recalled snapshot").await;
     stop.store(true, Ordering::SeqCst);
     feeder.await.unwrap();
     server.shutdown().await.unwrap();
+}
+
+/// Channel 1 is untouched by the desk's automatics for 4 s (IDN's desk hears a switcher within
+/// that).
+async fn stays_open(ws: &mut Socket, what: &str) {
+    let end = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < end {
+        let a = auto_row(ws).await;
+        assert!(a[0] > -1.0, "{what}: channel 1 stays open: {:?}", &a[..2]);
+    }
 }
 
 fn starter_names(desk: &Value) -> Vec<String> {

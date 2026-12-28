@@ -76,7 +76,7 @@ pub fn pairing_only(router: axum::Router) -> axum::Router {
                     tracing::info!(method = %req.method(), path = %req.uri().path(), "refused over the link's pairing service: this machine joined with an off-site join token and isn't paired yet");
                     let e = protocol::ApiError::new(
                         protocol::ErrorCode::Forbidden,
-                        "this PC joined the site's link with an off-site join token and isn't paired yet: until a person approves it (Site ▸ Pairings) or it pairs with a code, it reaches the pairing routes only",
+                        "this PC joined the site's link with an off-site join token and isn't paired yet: until a person approves it (Vesper Site Manager ▸ PCs) or it pairs with a code, it reaches the pairing routes only",
                     );
                     return Ok::<_, std::convert::Infallible>(
                         (

@@ -2,7 +2,7 @@
 
 Requirements: `docs/PRODUCTS.md` "Vesper Launcher". Packaging today: `docs/PACKAGING.md`.
 Round 1 (this plan's first stage, 2026-11-25) builds the service, its API, the site's update
-channel and Oriel's Site ▸ Updates. Round 2 (batch 14) adds per-machine Launcher keys (the join
+channel and Vesper Site Manager ▸ Updates. Round 2 (batch 14) adds per-machine Launcher keys (the join
 round), the first-run wizard, the tray app and the Launcher in the Linux package. Round 3
 (batch 15): the bundled IDN Node, roles that act, the diagnostics page, the Launcher's
 self-update, the headless join and the rest of the packaging ([below](#round-3)).
@@ -12,7 +12,7 @@ self-update, the headless join and the rest of the packaging ([below](#round-3))
 One **Launcher service per machine** (`crates/vesper-launcher`, binary `vesper-launcher`), always
 running, plus a **tray/window UI** (a small Tauri app, round 2) that only talks to the
 service's local API. Servers have no tray: the same service reports to the site, and Oriel's
-**Site ▸ Updates** shows every machine (the "headless mode" of `PRODUCTS.md`).
+**Vesper Site Manager ▸ Updates** shows every machine (the "headless mode" of `PRODUCTS.md`).
 
 ```
  owner ──signed package──▶ Oriel ──upload──▶ site's Vesper server (update channel)
@@ -38,7 +38,7 @@ service's local API. Servers have no tray: the same service reports to the site,
 ## Update channel and signing
 
 - **Where updates come from:** the site's Vesper server (the Site Manager box) is the channel,
-  LAN-only. An admin uploads signed packages in Oriel (Site ▸ Updates), the server keeps them in
+  LAN-only. An admin uploads signed packages in Vesper Site Manager ▸ Updates, the server keeps them in
   `<data>/updates/`, lists them by product, platform and version, and serves the files to the
   site's Launchers. Since the GitHub releases (2026-11-27, [below](#releases-from-github)) the
   server also brings Vesper's signed releases from GitHub into the channel by itself, and a
@@ -159,6 +159,23 @@ model still takes `none` and `copy`, which are only recorded.
   and the setup doesn't open by itself there: it just sees its products.
 - The API (routes and JSON shapes) is in `crates/vesper-launcher/src/api.rs`.
 
+### Apps on a server (2026-12-27)
+
+- **An app never fails a server's setup.** Oriel, Site Manager, Transept or Cantor | Live that
+  can't be had or installed is left out: the setup ends done, with a note naming it (the install
+  page, the Launcher's Products tab, `vesper-launcher status`), and the Launcher tries again every
+  hour and when it starts. A step the server itself needs fails the run as before. On a PC without the server
+  (an operator station) a missing Oriel still fails the setup.
+- **Site Manager needs a desktop.** The roles with the server tick it only on a PC with one:
+  Windows always; Linux when `/etc/systemd/system/display-manager.service` leads to a unit (gdm,
+  lightdm, sddm and greetd make that link when enabled; Ubuntu Server has none, though its
+  default target is `graphical.target` too). Without one the setup's last page and the command
+  line say the address of the same pages for a browser, `http://<server>:5555/admin/`. It can
+  still be ticked by hand, and one that is installed is never removed for want of a desktop.
+- **A server set up before it** gets it as updates are installed (Settings ▸ Updates): at
+  night, or as soon as found; with "ask" (the default), or when the site manages the PC's
+  updates, only when someone adds it.
+
 ## Health
 
 Each report carries: products with version, previous version, state (running, stopped,
@@ -170,13 +187,13 @@ machines that stopped reporting for 90 s as offline.
 
 A Launcher joins the site by **pairing with the site's server**, the same pairing Oriel uses
 (`POST /api/v1/pair`, with `launcher: <machineId>`): with the server's pairing code it pairs at
-once; without one the pairing waits for an admin's approval in Oriel ▸ Site ▸ Pairings, where it
+once; without one the pairing waits for an admin's approval in Vesper Site Manager ▸ PCs, where it
 is named `Vesper Launcher – <machine name>`. What it gets is not a client's key but **its
 machine's Launcher key** (`crates/vesper-site/src/launchers.rs`):
 
 - **From IDN:** a named site API key with its own audience, `app:vesper-launcher` (IDN's
   per-program audience, `app:<name>`), scope `control`, made by the Site Manager (in its audit)
-  and revocable in Site ▸ API keys like any key. The server's other routes take only
+  and revocable in Vesper Site Manager ▸ PCs like any key. The server's other routes take only
   `app:vesper` keys, so a Launcher key controls nothing there.
 - **Here:** IDN has no binding of a key to the machine that holds it (a token's `aud.machine` is
   the machine it may be *used on*), and a Launcher isn't an IDN device (it may run where no
@@ -302,15 +319,15 @@ Done in batch 15 (owner: **the IDN Node is bundled with the Launcher**).
   (`launcher.d/vesper-idn-node.json`, shipped by `vesper-launcher`), a *package of programs*
   (`"healthUrl": ""`: up while dpkg has it installed, healthy once dpkg has the new version, no
   Launch or Stop, kind `package` in the window), so a newer signed `vesper-idn-node` package in
-  Site ▸ Updates is installed by the Launcher like the server's (the smoke test does it through
+  Vesper Site Manager ▸ Updates is installed by the Launcher like the server's (the smoke test does it through
   the local API). Windows: the Node is part of the Launcher's installer, updated with the
   Launcher's self-update. The package ships the marker `idn-updates-managed-by` (first line `Vesper`) beside
   `idn-node` in `/usr/lib/vesper-idn-node/` (a package file: removed with the package; Windows:
   the Launcher's installer puts it in `idn-node\`, its uninstaller removes the folder). The Node
   reports `<update managed_by="Vesper" managed_by_source="package"/>`; the Site Manager leaves the
   machine out of `POST update`, and the machine refuses an offer or a rollback. Oriel shows
-  "Updates managed by Vesper" in Site ▸ Devices (under the IDN version) and on a display box's
-  panel in Site ▸ Displays (`SiteDevice.updateManagedBy`, `MosaicBox.updateManagedBy`). At every
+  "Updates managed by Vesper" in Vesper Site Manager ▸ Devices (under the IDN version) and on a display box's
+  panel in Oriel ▸ Screens (`SiteDevice.updateManagedBy`, `MosaicBox.updateManagedBy`). At every
   check (`idn_node.rs`) the Launcher puts the marker back when it is missing, names another
   product or isn't text, with a warning in its log and on the diagnostics page ("IDN Node" row:
   how this Node is updated, flagged while the marker can't be written or the Node's service runs
@@ -392,7 +409,7 @@ package is refused and removed.
   uploaded it, with "from GitHub" as its source; per product and platform, the one brought in
   last, the newest one older than it and any newer ones (betas, after going back to stable) are
   kept. The release list is read page by page (up to 1,000 releases); a release without a
-  usable `manifest.json` is skipped. A check under way stops when the server stops. Oriel's Site ▸ Updates shows the last check, the error, the next check, what came in,
+  usable `manifest.json` is skipped. A check under way stops when the server stops. Vesper Site Manager ▸ Updates shows the last check, the error, the next check, what came in,
   and the settings (on/off, stable/beta, how often, the repository; admins). Installing stays an
   admin's action (or the install window), with the Launcher's rules and rollback. Errors are
   logged once per kind, not at every try.
@@ -449,7 +466,7 @@ dependency) and the previous version is put back. Not covered here: the first re
   - `trayAtLogin` (on by default): the tray icon starts at sign-in. Its autostart entry stays
     installed; started from there (`--autostart`) the tray asks the Launcher and quits when
     this is off.
-- **Local control of updates** (the site's setting, Oriel's Site ▸ Updates ▸ Starting updates,
+- **Local control of updates** (the site's setting, Vesper Site Manager ▸ Updates ▸ Starting updates,
   on by default; `crates/vesper-launcher/src/local.rs`): on, a person at the PC starts updates
   here (each card's Update, Update everything, Go back) and `updates` above applies. Off, the
   window hides them and says in one sentence that the site manages this PC's updates, This PC's
@@ -459,7 +476,7 @@ dependency) and the previous version is put back. Not covered here: the first re
   the setting with the answer to each report (`LauncherActions.localControl`) and keeps it in
   `site-updates.json` with the server that said it. A PC in no site is always under local
   control.
-- **Open** (each installed app with a window: Oriel, Transept, Cantor | Live): the window's card
+- **Open** (each installed app with a window: Oriel, Site Manager, Transept, Cantor | Live): the window's card
   (in the tray app's window) and the flyout's row ask the tray app (`/tray/do/launch?p=`), which
   starts the program the overview names (`Overview.programs`, from `system.programs`: Linux
   `/usr/bin/<program>`, Windows `%ProgramFiles%\<app>\<program>.exe`) in the person's session;
@@ -472,7 +489,7 @@ dependency) and the previous version is put back. Not covered here: the first re
   Windows' Restart Manager to end it, which can't from the Launcher's session, and gives up). So
   before an app's installer runs the Launcher looks for its programs (by its folder). Open in a
   session with the tray app: the update waits (`needsClose`, "Vesper Oriel is open on <PC>. Close
-  it to update." in the window and Site ▸ Updates) and the PC asks "Vesper Oriel is open. Close it
+  it to update." in the window and Vesper Site Manager ▸ Updates) and the PC asks "Vesper Oriel is open. Close it
   and update now?" (Close and update / Later): Oriel in its own window, the other apps in the
   Launcher's window, which the tray app brings to the front. Close and update: the app is asked to
   close (the tray sends its windows the close message; Oriel closes itself), what is left is ended
@@ -498,14 +515,14 @@ dependency) and the previous version is put back. Not covered here: the first re
     machine:** the Launcher calls the server on loopback, from a program rather than a web page,
     and the server takes such a request as the site's administrator whatever the site's access
     level (as it does for the Launcher's own join and the pairing code). A server started with
-    `--no-trust-localhost` refuses it (`401`); the card then says so and points to Oriel ›
-    Site's **New code**. The Launcher's own API answers only programs on this PC.
+    `--no-trust-localhost` refuses it (`401`); the card then says so and points to Vesper
+    Site Manager's **New code**. The Launcher's own API answers only programs on this PC.
 - **Check code** (L4, replacing L3's code from the machine ID): when a Launcher's pairing waits
   for approval, the site's server makes **6 random digits for that request**
   (`PairPending.checkCode`, the same in every answer while it waits) and lists them with the
   request (`PairingRequest.checkCode`). The Launcher keeps them in its waiting join state
   (`join.checkCode`) and shows them, large in the setup and in the window's waiting alert (which
-  stays in view while the products list scrolls); Oriel's Site ▸ Join requests shows the same
+  stays in view while the products list scrolls); Vesper Site Manager ▸ Join requests shows the same
   with the request, "Approve only if that PC shows the same code". L3 showed the machine ID's
   first six characters, which anyone who knows the ID could repeat in a request of their own;
   a request made with another machine's ID now gets a code of its own. A server before 0.3.0
@@ -513,7 +530,7 @@ dependency) and the previous version is put back. Not covered here: the first re
 
 ## Off-site join (a PC away from the site's network)
 
-An admin makes an **off-site join token** in Oriel ▸ Site ▸ Pairing codes (`IDNJ1-…`, one machine
+An admin makes an **off-site join token** in Vesper Site Manager ▸ Pairing codes (`IDNJ1-…`, one machine
 may ask with it, 1–168 hours, needs remote access's public address; always IDN's token that waits,
 never a plain one). In the Launcher's join step the token goes where the server's address goes
 (pasted, or the text of its QR code); the field says "Off-site join"
@@ -525,7 +542,7 @@ never a plain one). In the Launcher's join step the token goes where the server'
   (remote access, the router or firewall), not a whole token, a pairing code typed as an address
   or typed with the token. A failed join keeps nothing; the token is never logged nor written
   anywhere.
-- Site ▸ Pairings lists it as asking to join from off site, marked with the token's name (from
+- Vesper Site Manager ▸ PCs lists it as asking to join from off site, marked with the token's name (from
   IDN's `join_waiting` event). A person approves it with a role: IDN admits it and it joins within
   seconds. Denied, its token taken back, or unanswered for an hour (the Launcher keeps asking that
   long), it is refused: the Launcher stops at once with a plain message and keeps nothing. Cancel
@@ -534,7 +551,7 @@ never a plain one). In the Launcher's join step the token goes where the server'
   service (`vesper.pairing`: `GET /server`, `POST /pair`, `GET`/`DELETE /pair/{id}`); every other
   request is refused before it reaches a route, whatever key it shows. The Launcher pairs over it
   and, approved already, is paired at once with the role chosen (should the site have lost that
-  approval, a restart say, it waits in Pairings "joined off site with token …" with its check code).
+  approval, a restart say, it waits under PCs "joined off site with token …" with its check code).
 - Paired: the PC's keys as for any PC; its link machine becomes the PC's (`vesper-pc`), its proxy
   opens the Vesper API, and `site.json` names the proxy as the site's server (`viaLink`).
 - Not on a PC whose IDN Node is a Vesper server's or Mosaic Display's (refused, plainly).
@@ -558,7 +575,7 @@ real desktop (round 2 builds it and screenshots its page, not its tray icon).
 2. **Where updates come from:** the site's Vesper server, fed by an admin uploading signed
    packages in Oriel. LAN-only.
 3. **New crate/binary:** yes, `vesper-launcher` (service + local API), plus a Tauri tray UI in
-   `apps/launcher-tray` (round 2); servers use Oriel's Site ▸ Updates instead.
+   `apps/launcher-tray` (round 2); servers use Vesper Site Manager ▸ Updates instead.
 4. **Per-machine credentials (round 2):** IDN's per-program audience (`app:vesper-launcher`)
    plus a binding of key ID → machine ID at the site's server, made by the existing pairing
    (code or approval). Not an IDN enrollment of the Launcher: that would put a second IDN

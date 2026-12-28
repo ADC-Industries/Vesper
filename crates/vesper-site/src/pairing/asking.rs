@@ -4,7 +4,7 @@
 //! person answers here.
 //!
 //! - **Told by the site's events**, never polled: `JoinWaiting` (once, at its first asking)
-//!   lists it in Site ▸ Pairings ([`Site::offsite_asked`]); `JoinWaitingEnded` takes it off
+//!   lists it in Vesper Site Manager ▸ PCs ([`Site::offsite_asked`]); `JoinWaitingEnded` takes it off
 //!   ([`Site::offsite_ask_ended`]). IDN's list of requests (`SiteManager::waiting`) is read
 //!   only when the Site Manager starts and when events were missed ([`Site::read_offsite_asks`]).
 //! - **Approved** (`POST /api/v1/site/pairings/j<n>/approve`, admins): IDN admits it
@@ -37,7 +37,7 @@ pub(super) struct Asking {
     pub n: u64,
     /// IDN's id of the token it asked with.
     pub token: String,
-    /// The token's name, else its id (as Site ▸ Pairings marks it).
+    /// The token's name, else its id (as Vesper Site Manager ▸ PCs marks it).
     pub label: String,
     pub fingerprint: String,
     /// Its name as IDN tells it (the token's, when the token gives one).
@@ -76,7 +76,7 @@ fn offsite_tags(tags: &BTreeMap<String, String>) -> bool {
 
 impl Site {
     /// IDN told that machine `fp` (named `name`) asks to join with waiting token `token`
-    /// (tagged `tags`) at `asked_at`: listed in Site ▸ Pairings, once per token. Only Vesper's
+    /// (tagged `tags`) at `asked_at`: listed in Vesper Site Manager ▸ PCs, once per token. Only Vesper's
     /// off-site joins (tagged [`LINK_OFFSITE_TAG`]). Its `j<n>` (`None`: not one of those).
     pub(crate) fn offsite_asked(
         &self,
@@ -167,7 +167,7 @@ impl Site {
         }
     }
 
-    /// The listed requests, as Site ▸ Pairings shows them (with their `asked_at`).
+    /// The listed requests, as Vesper Site Manager ▸ PCs shows them (with their `asked_at`).
     pub(super) fn offsite_ask_list(&self) -> Vec<(u64, PairingRequest)> {
         lock(&self.pairings)
             .asking

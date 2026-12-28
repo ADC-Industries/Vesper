@@ -113,8 +113,6 @@ export interface ChannelDetail {
   /** In the auto-mix, and its weight there (dB, −12 … +12). */
   automix: boolean;
   automixWeight: number;
-  /** The camera it follows (audio follows video); "" : none. */
-  follows: string;
 }
 
 type Obj = Record<string, unknown>;
@@ -210,7 +208,6 @@ export function readChannel(desk: unknown, n: number): ChannelDetail | null {
     iem: bool(o.iem),
     automix: bool(o.automix),
     automixWeight: num(o.automix_weight, 0),
-    follows: str(o.follows),
     preamp: isObj(arr(obj(desk).preamp)[n - 1]) ? { gainDb: num(pre.gain_db, 0), phantom: bool(pre.phantom), invert: bool(pre.invert) } : null,
   };
 }

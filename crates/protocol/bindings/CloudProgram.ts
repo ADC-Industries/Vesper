@@ -9,6 +9,11 @@ export type CloudProgram = {
  */
 installed: boolean, 
 /**
+ * The setting's location is reached through it. A folder and S3 storage aren't: copies
+ * there run without it.
+ */
+needed: boolean, 
+/**
  * Why not (missing, another version), or why it won't start.
  */
 problem?: string, 

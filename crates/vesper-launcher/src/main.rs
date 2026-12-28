@@ -48,9 +48,9 @@ fn open_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
 #[derive(Subcommand)]
 enum Command {
     /// Joins this machine to the site (a headless box): the running Launcher service pairs
-    /// with the site's server, with its pairing code or an admin's approval in Oriel.
+    /// with the site's server, with its pairing code or an admin's approval in Vesper Site Manager.
     Join {
-        /// The pairing code the site's server shows (Oriel ▸ Site); without it, an admin
+        /// The pairing code the site's server shows (Vesper Site Manager); without it, an admin
         /// approves this machine.
         code: Option<String>,
         /// The site's server's name or address (default: the only Vesper server found on the

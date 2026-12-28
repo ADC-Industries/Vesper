@@ -81,8 +81,8 @@ export function newDesk() {
       main: true, groups: Array(8).fill(false),
       mute_groups: Array.from({ length: 8 }, (_, k) => k === 0 || (k === 1 && drum) || (k === 2 && n >= 8 && n <= 12) || (k === 3 && vox) || (k === 4 && speech) || (k === 5 && (n >= 23 && n <= 25))),
       safe: false, iem: n <= 15 || n === 19 || n === 20 || n === 23 || n === 24 || n === 25,
-      // Cantor Live 2: the speech microphones in the auto-mix; the pulpit follows its camera.
-      automix: speech, automix_weight: n === 16 ? 3 : 0, follows: n === 16 ? "Pulpit cam" : "",
+      // Cantor Live 2: the speech microphones in the auto-mix.
+      automix: speech, automix_weight: n === 16 ? 3 : 0,
     };
   });
   return {
@@ -100,7 +100,6 @@ export function newDesk() {
     stream: bus("Stream"),
     solo_afl: false,
     automix: true,
-    afv: { on: true, switcher: "BOOTH (Transept)", off: -144, fade: 500 },
     outputs: newPatch(),
     output_delay: Array(64).fill(0).map((_, i) => (i === 36 || i === 37 ? 35 : 0)),
     endpoints: [
@@ -202,7 +201,7 @@ export function deskState(c) {
   return {
     name: "Cantor",
     version: c.version,
-    settings: { ...s, player_patch: { ...(c.playerPatch ?? {}) } },
+    settings: s,
     endpoints: s.endpoints.map((e) => ({ id: e.id, name: e.name, source: `BOOTH (Cantor ${e.name})`, channels: e.outputs.length })),
     listeners: {
       desk: [L("Recording PC", "program")],
@@ -231,7 +230,6 @@ export function deskState(c) {
     input_sources: inputs,
     preamp: c.preamps ?? s.channels.map(() => null),
     record: c.record ? { ...c.record, markers: (c.record.markers ?? []).map((m) => ({ id: m.id, at_s: m.at, name: m.name, color: m.color ?? null, kind: m.kind ?? null, by: m.by ?? null })) } : null,
-    player: c.player ? structuredClone(c.player) : null,
     soundcheck: c.soundcheck ? { ...c.soundcheck, live: [...c.soundcheck.live] } : null,
     iem: {
       channels: s.channels.filter((ch) => ch.iem).map((_, i) => i),
@@ -254,9 +252,6 @@ const merge = (into, patch) => {
   }
   return into;
 };
-
-/** The player for a loaded set (cantor.mjs's `playerOf`, kept on the control: no import cycle). */
-const playerOfDesk = (c, list) => c.playerOf(c, list);
 
 /** Applies the Console's commands to the stub's desk (`c.desk`); throws on one it doesn't know. */
 export function applyCommands(c, commands) {
@@ -455,9 +450,13 @@ export function applyCommands(c, commands) {
         if (c.soundcheck) throw Object.assign(new Error(`command ${i + 1} (record_start): a soundcheck plays a recording: end the soundcheck before recording`), { status: 409 });
         const chans = b.channels ?? s.channels.map((ch, k) => (ch.shown !== false ? k + 1 : 0)).filter(Boolean);
         const name = b.name ?? "2026-12-16 10.30";
+        c.recordingStopped = null;
         c.record = { folder: name, seconds: 0, bytes: 0, tracks: chans.length, channels: chans, dropped_blocks: 0, error: null };
         break;
       }
+      case "recording_stopped_dismiss":
+        if (c.recordingStopped?.id === b.id) c.recordingStopped = null;
+        break;
       case "record_stop": {
         const r = c.record;
         if (!r) break;
@@ -495,59 +494,7 @@ export function applyCommands(c, commands) {
         c.soundcheck.section = b.on === false ? null : { from: b.from, to: b.to, speed: b.speed ?? 1 };
         if (c.soundcheck.section && (c.soundcheck.position < b.from || c.soundcheck.position >= b.to)) c.soundcheck.position = b.from;
         break;
-      // Cantor Live 3: the track player (synthetic; no sound) and Vesper's own settings.
-      case "player_load": {
-        const list = b.tracks ?? [];
-        if (list.length && c.soundcheck) throw Object.assign(new Error(`command ${i + 1} (player_load): a soundcheck plays a recording: end the soundcheck before loading tracks`), { status: 409 });
-        c.player = list.length ? playerOfDesk(c, list) : null;
-        break;
-      }
-      case "player_play":
-      case "player_count_in":
-      case "player_pause":
-      case "player_stop":
-      case "player_next":
-      case "player_jump":
-      case "player_loop": {
-        const p = c.player;
-        if (!p) throw new Error(`command ${i + 1} (${cmd}): the player has nothing loaded`);
-        const cur = () => p.tracks[p.current];
-        if (cmd === "player_play") {
-          if (b.track) p.current = Math.max(0, p.tracks.findIndex((t) => t.folder === b.track));
-          p.track = cur().folder;
-          const sec = b.section ? cur().sections.find((x) => x.name === b.section) : null;
-          if (sec) (p.position_s = sec.at_s), (p.section = { id: sec.id, name: sec.name });
-          p.playing = true;
-        }
-        if (cmd === "player_count_in") (p.playing = true), (p.counting_in = true);
-        if (cmd === "player_pause") p.playing = false;
-        if (cmd === "player_stop") (p.playing = false), (p.position_s = 0), (p.looping = null), (p.queued = null);
-        if (cmd === "player_next") {
-          if (p.current >= p.tracks.length - 1) throw new Error(`command ${i + 1} (player_next): this is the set list's last track`);
-          p.current++, (p.track = cur().folder), (p.position_s = 0), (p.section = null);
-        }
-        if (cmd === "player_jump") {
-          const sec = cur().sections.find((x) => x.name === b.section);
-          if (!sec) throw new Error(`command ${i + 1} (player_jump): no section "${b.section}"`);
-          if (b.now) (p.position_s = sec.at_s), (p.section = { id: sec.id, name: sec.name });
-          else p.queued = { id: sec.id, name: sec.name };
-        }
-        if (cmd === "player_loop") {
-          const sec = p.section ? cur().sections.find((x) => x.id === p.section.id) : null;
-          const after = sec ? cur().sections.find((x) => x.at_s > sec.at_s) : null;
-          p.looping = b.on && sec ? { from_s: sec.at_s, to_s: after?.at_s ?? cur().seconds, section: { id: sec.id, name: sec.name } } : null;
-        }
-        break;
-      }
-      case "player_patch":
-        if (c.role !== "admin") throw Object.assign(new Error(`command ${i + 1} (player_patch): for the site's admins`), { status: 403 });
-        if (b.channel == null) delete c.playerPatch[b.role];
-        else c.playerPatch[b.role] = b.channel;
-        if (c.player) c.player.unpatched = c.player.roles.filter((r) => c.playerPatch[r] === undefined);
-        break;
-      case "set_list":
-        c.setList = [...(b.tracks ?? [])];
-        break;
+      // Cantor Live 3: Vesper's own setting.
       case "auto_markers":
         c.autoMarkers = b.on !== false;
         break;
@@ -558,7 +505,7 @@ export function applyCommands(c, commands) {
       default:
         throw new Error(`command ${i + 1} (${cmd}): not taken`);
     }
-    if (!/^(snapshot_|record_|soundcheck|player_|set_list|auto_markers)/.test(cmd)) c.changed = true;
+    if (!/^(snapshot_|record_|soundcheck|auto_markers)/.test(cmd)) c.changed = true;
   });
   c.version++;
 }

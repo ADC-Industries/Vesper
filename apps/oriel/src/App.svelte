@@ -45,7 +45,7 @@
     <MainView conn={session.conn} />
   {/key}
 {:else}
-  <ConnectScreen {booted} link={session.link} {creds} appName={APP_FULL_NAME}>
+  <ConnectScreen {booted} link={session.link} {creds} appName={APP_FULL_NAME} adminApp="Vesper Site Manager">
     {#snippet logo()}<Logo size={40} />{/snippet}
   </ConnectScreen>
 {/if}

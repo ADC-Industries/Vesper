@@ -43,13 +43,11 @@ pub fn finish(uninstaller: &Path) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn fake(dir: &Path, body: &str) -> std::path::PathBuf {
         std::fs::create_dir_all(dir).unwrap();
         let u = dir.join("uninstall.exe");
-        std::fs::write(&u, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&u, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_program(&u, &format!("#!/bin/sh\n{body}\n"));
         u
     }
 

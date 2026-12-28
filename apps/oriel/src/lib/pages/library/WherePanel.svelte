@@ -130,7 +130,7 @@
     if (collapsed) libraryPage.railOpen = true;
   };
   const leave = () => (libraryPage.railOpen = false);
-  function manage() {
+  function showAll() {
     libraryPage.collectionsOpen = false;
     libraryPage.go({ kind: "collections" });
   }
@@ -189,7 +189,7 @@
         <span class="muted">Loading…</span>
       {/each}
       <CodexSwitcher readOnly={card.readOnly} />
-      <button type="button" class="link" onclick={manage}>Manage collections…</button>
+      <button type="button" class="link" onclick={showAll}>All collections…</button>
     </div>
   {/if}
 

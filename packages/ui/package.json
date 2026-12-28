@@ -12,6 +12,7 @@
       "default": "./src/index.ts"
     },
     "./theme.css": "./src/theme.css",
+    "./cards.css": "./src/cards.css",
     "./*.svelte": {
       "types": "./src/*.svelte",
       "svelte": "./src/*.svelte",

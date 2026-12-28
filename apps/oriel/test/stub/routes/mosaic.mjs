@@ -1,4 +1,4 @@
-// Site ▸ Displays' stub routes (see server.mjs's header for the interface): Vesper Mosaic on the
+// Stub routes of the display boxes, for Screens ▸ Displays and Channels (see server.mjs's header for the interface): Vesper Mosaic on the
 // synthetic site of routes/site.mjs, every box running Vesper Mosaic Display. "Lobby Display"
 // (fp-lobby) is a display box with three screens (two follow the "Lobby" channel, one shows a
 // camera), "Side Screen Node" (fp-side) is offline with its last-known screen (a feed change waiting for it). "Stage Wall Node"
@@ -9,7 +9,8 @@
 //
 // Stub control (not part of the API): `POST /api/v1/__stub/mosaic {"reset": true}`;
 // `{"boxGone": "fp-stagewall"}` takes a display box out of the list (removed from the site): its
-// wall keeps its cells, as the server does, and the designer shows them "(not listed now)".
+// wall keeps its cells, as the server does, and the designer shows them "(not listed now)";
+// `{"neverReached": true}` adds a display box the server never reached (no screens known).
 
 const settings = () => ({ fit: "fit", rotation: 0, overscan: 0, fallback: "logo", fallbackAfterSeconds: 5 });
 const HUE = { "BOOTH-PC (Cam 1 Wide)": 205, "STREAM-PC (Program)": 280, "BOOTH-PC (Cam 2 Pulpit)": 28 };
@@ -167,7 +168,7 @@ function boxDiagnostics(box, withIdn) {
       : { id: `screen.${s.number}`, mark: "warn", text: `Screen ${s.number} (${s.name}): connecting to ${s.showing || "its feed"}.`, hint: "Check the source is on and seen on the network (Network (IDN) ▸ Sources below)." },
   );
   const checks = [
-    { id: "box.contact", mark: "warn", text: "The site's server last called 3 min ago.", hint: "Check the site's server runs and reaches the box (its address in Site ▸ Displays, a firewall on port 5557)." },
+    { id: "box.contact", mark: "warn", text: "The site's server last called 3 min ago.", hint: "Check the site's server runs and reaches the box (its address in Vesper Site Manager ▸ Devices, a firewall on port 5557)." },
     { id: "box.enrolled", mark: "ok", text: "In the site (fingerprint fp-foyer…)." },
     { id: "box.lan-cert", mark: "ok", text: "Site LAN certificate valid for 87 more days." },
     { id: "box.displays", mark: "ok", text: "Screens driven by KMS (no desktop)." },
@@ -299,6 +300,11 @@ export default function mosaicRoutes({ json, svg, apiError, push }) {
           for (const w of st.walls) if (w.cells.some((c) => c.machine === b.boxGone)) Object.assign(w, { status: "offline", synced: false, delayMs: undefined, problem: "A screen's display box isn't in the site now" });
           changed();
         }
+        if (b.neverReached) {
+          st.boxes.push({ machine: "fp-new", name: "Balcony Display", health: "online", addressFrom: "site", launcherMachine: "machine-new", reachable: false, problem: "no address known", screens: [] });
+          changed();
+        }
+        if (b.reset) changed();
         json(res, 200, {});
       });
       return true;

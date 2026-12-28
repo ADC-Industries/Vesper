@@ -148,7 +148,7 @@ async function rightAndBin({ page, w, h, settle, shot, step, stub }) {
   });
 }
 
-async function leftAndCentre({ page, w, h, settle, shot, step }) {
+async function leftAndCentre({ page, w, h, settle, shot, step, stub }) {
   const scroller = page.locator("section.slides .scroll");
   const playlists = page.getByRole("list", { name: "Playlists", exact: true });
   await step("open the long playlist", async () => {
@@ -159,6 +159,15 @@ async function leftAndCentre({ page, w, h, settle, shot, step }) {
   await page.mouse.move(w - 5, h - 5);
   await settle(800);
   await shot("show-playlist-top");
+
+  await step("media on their way after a restore: marks, bars and the line over the list", async () => {
+    const arrivals = (on) => fetch(`${stub.url}/api/v1/__stub/arrivals`, { method: "POST", body: JSON.stringify({ on }) });
+    await arrivals(true);
+    await page.getByTestId("playlist-arriving").waitFor({ timeout: 5000 });
+    await shot("show-playlist-arriving");
+    await arrivals(false);
+    await page.getByTestId("playlist-arriving").waitFor({ state: "detached", timeout: 5000 });
+  });
 
   await step("a slide live, the next one marked", async () => {
     const tile = page.getByRole("button", { name: /^Lanterns on the Water, slide 2,/ });

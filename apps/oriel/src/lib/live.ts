@@ -70,7 +70,7 @@ export function createLive(conn: Connection): Live {
     activity: select(s, layerActivity, jsonEqual),
     restorable: select(s, (st) => st?.restorableLayers ?? [], jsonEqual),
     activeLook: select(s, (st) => st?.activeLook ?? null),
-    // Signage channels' screens are no operator screens (Site ▸ Signage shows them).
+    // Signage channels' screens are no operator screens (the Signage page shows them).
     screens: select(s, (st) => (st?.screens ?? []).filter((x) => !x.signage), jsonEqual),
     diagnostics: select(s, (st) => st?.diagnostics ?? null, jsonEqual),
     screensEnabled: select(s, (st) => st?.screensEnabled ?? { audience: true, stage: true }, jsonEqual),

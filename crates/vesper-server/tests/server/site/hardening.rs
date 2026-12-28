@@ -662,7 +662,7 @@ async fn a_site_manager_whose_port_was_taken_starts_once_it_is_free() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_site_manager_whose_api_port_is_taken_runs_and_says_why() {
     let fx = fixture("site-api-port-taken");
-    // Another program holds the API (admin panel) port at boot: the Site Manager runs
+    // Another program holds the API port at boot: the Site Manager runs
     // without its API, and the status says why.
     let blocker = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
     let port = blocker.local_addr().unwrap().port();

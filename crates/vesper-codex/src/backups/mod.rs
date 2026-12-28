@@ -135,6 +135,9 @@ pub struct RestoreTarget {
     pub server_id: String,
     /// Its settings now (its `beforeRestore` snapshot's items).
     pub current: Vec<SnapshotItem>,
+    /// The set's box is lost with its site, and this one takes its place: there is no site
+    /// left to ask whether it was removed ([`Backups::restore_lost`]).
+    pub lost: bool,
 }
 
 /// What `POST …/restore` did: restored this box, or queued the restore for another box.
@@ -224,7 +227,7 @@ fn valid_text(s: &str, max: usize) -> bool {
 }
 
 /// This box's server ID.
-fn own_machine(sh: &Shared) -> String {
+pub(crate) fn own_machine(sh: &Shared) -> String {
     sh.auth().identity().id.to_string()
 }
 
@@ -890,7 +893,16 @@ impl Backups {
         .map_err(join_err)??;
         let replacement = the_set.machine != target.server_id;
         let adopt_server_id = if req.adopt_server_id && replacement {
-            Some(self.check_takeover(sh, &the_set).await?)
+            Some(if target.lost {
+                the_set.machine.parse().map_err(|_| {
+                    api(
+                        ErrorCode::Conflict,
+                        format!("{:?} is not a server ID", the_set.machine),
+                    )
+                })?
+            } else {
+                self.check_takeover(sh, &the_set).await?
+            })
         } else {
             None
         };
@@ -1296,6 +1308,7 @@ impl Backups {
         };
         let target = RestoreTarget {
             server_id: r.target.clone(),
+            lost: false,
             current,
         };
         let prepared = self
@@ -1366,6 +1379,53 @@ impl Backups {
         req: RestoreRequest,
         by: ChangeBy,
     ) -> Result<RestoreResult, ApiError> {
+        self.restore_onto_here(sh, show, set, id, req, by, false)
+            .await
+    }
+
+    /// The newest settings of the lost server `machine` (its server ID) onto this box, which
+    /// takes over its server ID: its Codex and site were just brought from its export
+    /// ([`crate::export::Exports::take_place`]).
+    pub async fn restore_lost(
+        &self,
+        sh: &Arc<Shared>,
+        show: &dyn Show,
+        machine: &str,
+        by: ChangeBy,
+    ) -> Result<RestoreResult, ApiError> {
+        let (store, m) = (Self::store(sh), machine.to_string());
+        let newest = tokio::task::spawn_blocking(move || {
+            let set = find_set(&store, PRODUCT_VESPER, &m)?;
+            let snap = store.snapshots(set.id).into_iter().max_by_key(|s| s.seq)?;
+            Some((set.id, snap.id))
+        })
+        .await
+        .map_err(join_err)?;
+        let Some((set, id)) = newest else {
+            return Err(api(
+                ErrorCode::NotFound,
+                "the file holds no settings of the server it was made on",
+            ));
+        };
+        let req = RestoreRequest {
+            adopt_server_id: true,
+            ..RestoreRequest::default()
+        };
+        self.restore_onto_here(sh, show, set, id, req, by, true)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn restore_onto_here(
+        &self,
+        sh: &Arc<Shared>,
+        show: &dyn Show,
+        set: BackupSetId,
+        id: SnapshotId,
+        req: RestoreRequest,
+        by: ChangeBy,
+        lost: bool,
+    ) -> Result<RestoreResult, ApiError> {
         Self::host(sh)?;
         let _r = self.restoring.lock().await;
         let store = Self::store(sh);
@@ -1409,6 +1469,7 @@ impl Backups {
                 RestoreTarget {
                     server_id: own,
                     current,
+                    lost,
                 },
             )
             .await?;

@@ -113,7 +113,9 @@ pub struct SystemConfig {
     #[serde(default = "default_mosaic_display_addr")]
     pub mosaic_display_addr: SocketAddr,
     /// systemd's folder for administrators' unit files (Linux): the display box role puts a
-    /// drop-in for Vesper Mosaic Display's unit there (the machine ID).
+    /// drop-in for Vesper Mosaic Display's unit there (the machine ID). A desktop's display
+    /// manager has its `display-manager.service` there
+    /// ([`crate::launcher::Launcher::has_desktop`]).
     #[serde(default = "default_systemd_dir")]
     pub systemd_dir: PathBuf,
     /// How long the display box role waits for the box to join the site (its IDN Node to
@@ -128,7 +130,7 @@ pub struct SystemConfig {
     /// product (run with `/S`).
     #[serde(default = "default_uninstallers")]
     pub uninstallers: std::collections::BTreeMap<String, PathBuf>,
-    /// The programs of the apps with a window, by product (Oriel, Transept, Cantor | Live): the
+    /// The programs of the apps with a window, by product (Oriel, Site Manager, Transept, Cantor | Live): the
     /// tray app starts them for "Open" ([`crate::local`]). Linux: `/usr/bin/<program>`;
     /// Windows: `%ProgramFiles%\<app>\<program>.exe`, where their installers put them.
     #[serde(default = "default_programs")]
@@ -219,6 +221,10 @@ fn default_uninstallers() -> std::collections::BTreeMap<String, PathBuf> {
             pf.join("Vesper Oriel").join("uninstall.exe"),
         ),
         (
+            "vesper-site-manager",
+            pf.join("Vesper Site Manager").join("uninstall.exe"),
+        ),
+        (
             "vesper-transept",
             pf.join("Vesper Transept").join("uninstall.exe"),
         ),
@@ -244,6 +250,7 @@ fn default_programs() -> std::collections::BTreeMap<String, PathBuf> {
     // [`default_uninstallers`].)
     let apps = [
         ("vesper-oriel", "Vesper Oriel"),
+        ("vesper-site-manager", "Vesper Site Manager"),
         ("vesper-transept", "Vesper Transept"),
         ("vesper-cantor", "Vesper Cantor"),
     ];

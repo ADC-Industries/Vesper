@@ -18,7 +18,6 @@ function ctx(over: Partial<OrielMenuContext> = {}): OrielMenuContext {
     slideView: "grid",
     mediaVisible: true,
     edit: { can: () => false, run: vi.fn() },
-    updates: false,
     act,
     ...over,
   };
@@ -108,7 +107,7 @@ describe("Oriel menu", () => {
     const settings = items([orielMenu(ctx())[5]!]);
     expect(settings.map((i) => i.label)).toEqual([
       "General…",
-      "Screens & Looks…",
+      "Screens…",
       "Audio…",
       "Captions…",
       "Keyboard Shortcuts…",
@@ -118,7 +117,6 @@ describe("Oriel menu", () => {
       "Slide Labels…",
       "Licenses (CCLI)…",
       "Backup & Import…",
-      "Check for Updates…",
     ]);
     for (const i of settings) if (!i.disabled) expect(i.run).toBeTruthy();
     expect(settings.find((i) => i.id === "s-labels")?.note).toBe(LATER);
@@ -126,12 +124,12 @@ describe("Oriel menu", () => {
   });
 
   it("checks the current page and disables pages the server can't show", () => {
-    const all = items(orielMenu(ctx({ route: "timers", available: (r) => r !== "site" })));
+    const all = items(orielMenu(ctx({ route: "timers", available: (r) => r !== "library" })));
     expect(all.find((i) => i.id === "p-timers")?.checked).toBe(true);
     expect(all.find((i) => i.id === "v-show")?.checked).toBe(false);
-    const site = all.find((i) => i.id === "p-site")!;
-    expect(site.disabled).toBe(true);
-    expect(site.title).toMatch(/site/);
+    const library = all.find((i) => i.id === "p-library")!;
+    expect(library.disabled).toBe(true);
+    expect(library.title).toMatch(/Codex/);
   });
 
   it("shows accelerators from the table, without desktop-only keys in a browser", () => {
@@ -170,25 +168,17 @@ describe("Oriel menu", () => {
     expect(run).toHaveBeenLastCalledWith("selectAll");
   });
 
-  it("opens the media import and Site ▸ Updates where the server has them", () => {
+  it("opens the media import where the server has a library", () => {
     const importMedia = vi.fn();
-    const checkUpdates = vi.fn();
-    const act = new Proxy({}, { get: (_t, k) => (k === "importMedia" ? importMedia : k === "checkUpdates" ? checkUpdates : vi.fn()) }) as OrielMenuContext["act"];
+    const act = new Proxy({}, { get: (_t, k) => (k === "importMedia" ? importMedia : vi.fn()) }) as OrielMenuContext["act"];
     const all = (over: Partial<OrielMenuContext>) => items(orielMenu({ ...ctx(over), act }));
     const media = all({}).find((i) => i.id === "media-files")!;
     expect(media.disabled).toBe(false);
     media.run?.();
     expect(importMedia).toHaveBeenCalledOnce();
     expect(all({ available: (r) => r !== "library" }).find((i) => i.id === "media-files")?.disabled).toBe(true);
-    // Without the Launcher's update channel: disabled, saying why (not "coming later").
-    const off = all({}).find((i) => i.id === "updates")!;
-    expect(off.disabled).toBe(true);
-    expect(off.note).toBeUndefined();
-    expect(off.title).toMatch(/Launcher/);
-    const on = all({ updates: true }).find((i) => i.id === "updates")!;
-    expect(on.disabled).toBe(false);
-    on.run?.();
-    expect(checkUpdates).toHaveBeenCalledOnce();
+    // Looking after the site is Vesper Site Manager's.
+    expect(all({}).some((i) => i.id === "updates" || i.id === "site")).toBe(false);
   });
 
   it("offers Import ▸ ProPresenter Library… on the desktop only, refused as the Codex export file is", () => {

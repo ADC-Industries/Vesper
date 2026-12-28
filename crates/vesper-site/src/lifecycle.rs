@@ -117,7 +117,7 @@ impl Site {
         // The Node this server hosts beside it, as the site's own machine.
         let host_node = self.host_config();
         let cfg = host::Config {
-            dir: self.idn_dir.clone(),
+            // No passphrase: machines join by approval or a code.
             passphrase: None,
             discovery_port: self.cfg.discovery_port,
             api_port: Some(self.cfg.api_port),
@@ -133,6 +133,14 @@ impl Site {
             voice: true,
             // The link component ([`super::remote`]): always; remote access adds the outside.
             link: self.link_component(),
+            // Text messages stay as the site has them set.
+            messaging: None,
+            // Set for the whole process already (`vesper_idn_host::programs`).
+            programs_dir: None,
+            log_name: None,
+            // The Node beside it is at its usual endpoint.
+            node: None,
+            ..host::Config::new(&self.idn_dir)
         };
         // Never over a Site Manager that hasn't ended yet (a request still held it when its
         // stop gave up waiting): it still owns the site's folder and ports.
@@ -183,11 +191,11 @@ impl Site {
             }
         }
         let a = handle.authority();
-        // It runs without its API (the admin panel) when that port can't be bound; no other
+        // It runs without its API when that port can't be bound; no other
         // port is tried. Shown in the status until a start with the API.
         let api_error = handle.api().is_none().then(|| match handle.api_error() {
             Some(why) => format!("{why} (API port {})", self.cfg.api_port),
-            None => format!("the admin panel port {} is in use", self.cfg.api_port),
+            None => format!("the site service's port {} is in use", self.cfg.api_port),
         });
         {
             let mut st = lock(&self.state);
@@ -411,17 +419,17 @@ impl Site {
                 SitePart::Devices,
             ]);
         }
+        let entries: Vec<events::Entry> = batch.events.into_iter().map(Into::into).collect();
         let now = unix_now();
         let mut out = Vec::new();
         let mut seen = false;
-        let coded = batch
-            .events
+        let coded = entries
             .iter()
             .any(|e| events::coded_key_request(e).is_some());
-        let joined = batch.missed || batch.events.iter().any(events::joined);
+        let joined = batch.missed || entries.iter().any(events::joined);
         {
             let mut st = lock(&self.state);
-            for entry in &batch.events {
+            for entry in &entries {
                 let (e, p) = events::convert(entry);
                 parts.extend(p);
                 if let Some(id) = events::code_ended(entry) {
@@ -447,8 +455,8 @@ impl Site {
             }
         }
         // Machines asking off site to join, and their requests ending: listed in (and taken
-        // off) Site ▸ Pairings before clients are told to read it again.
-        for (entry, e) in batch.events.iter().zip(out.iter_mut()) {
+        // off) Vesper Site Manager ▸ PCs before clients are told to read it again.
+        for (entry, e) in entries.iter().zip(out.iter_mut()) {
             if let Some((token, fp, name, tags)) = events::join_waiting(entry)
                 && let Some(n) = self.offsite_asked(token, fp, name, tags, entry.at)
                 && let Some(d) = e.detail.as_object_mut()
@@ -481,6 +489,7 @@ impl Site {
         self.expire_sessions();
         self.expire_minted();
         self.expire_pairings();
+        self.restore_drive_tick();
         self.follow_membership();
         self.start_again();
         self.refresh_relay_code(false);

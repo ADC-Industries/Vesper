@@ -328,7 +328,7 @@ impl Site {
             return Err(api_err(
                 ErrorCode::Conflict,
                 format!(
-                    "{} is built into Vesper (the Codex's own membership of its site): it can't be removed, it would join again at the next start",
+                    "{} is built into Vesper (a service of this server): it can't be removed, it would join again at the next start",
                     d.name
                 ),
             ));
@@ -403,7 +403,7 @@ impl Site {
             },
             &SiteCommand::Apply {
                 to: vec![fingerprint.to_string()],
-                settings,
+                settings: idn_site_manager::typed::Settings(settings),
             },
         )
         .map_err(from_idn)
@@ -431,7 +431,7 @@ impl Site {
             .node_reports()
             .into_iter()
             .find(|r| r.fingerprint == fingerprint)
-            .map(|r| r.report)
+            .map(|r| std::sync::Arc::unwrap_or_clone(r.report))
     }
 
     /// Restarts a service on a machine.

@@ -1,4 +1,4 @@
-// Site ▸ Signage's stub routes (see server.mjs's header for the interface): the site's signage
+// The Signage page's stub routes (see server.mjs's header for the interface): the site's signage
 // on the synthetic site of routes/site.mjs. Three channels ("Lobby" on a schedule with a
 // weekend slot past midnight, "Hallway" with a feed in its playlist, "Kids Wing" with nothing
 // scheduled), three playlists, an events feed (a made-up published sheet address) and a news

@@ -30,6 +30,8 @@
 //   every socket), `push(msg)` (a server message to every socket), `json(res, status, body)`, `svg(res, body)` and `apiError(res, status, code,
 //   message)`. `startStub({ routes: ["library"] })` loads only those areas' routes (a second stub
 //   in a shot script, so the other areas' route state isn't set up again).
+// - Vesper Site Manager's shots (apps/site-manager/scripts/shots.mjs) use this stub as it is, with
+//   their own `dist`: the site's routes (`routes/site.mjs`, `updates.mjs`, `admin.mjs`…) are here.
 // - Another app's shots (apps/transept/scripts/shots.mjs) serve their own `dist` with
 //   `startStub({ dist, routes: [], addRoutes: [(ctx) => handler] })`: no Oriel area's routes,
 //   their own (made like a `routes/<area>.mjs`'s) before the stub's.
@@ -494,9 +496,7 @@ export async function startStub({ port = 0, host = "127.0.0.1", dist = resolve(H
   function serveStatic(res, urlPath) {
     const rel = normalize(decodeURIComponent(urlPath)).replace(/^([/\\])+/, "");
     let file = join(dist, rel);
-    // As the server (`UI_PAGES`): /admin and its client routes get the admin panel's page.
-    const page = /^\/admin(\/|$)/.test(urlPath) ? "admin.html" : "index.html";
-    if (!file.startsWith(dist) || !existsSync(file) || statSync(file).isDirectory()) file = join(dist, page);
+    if (!file.startsWith(dist) || !existsSync(file) || statSync(file).isDirectory()) file = join(dist, "index.html");
     if (!existsSync(file)) {
       res.writeHead(404, { "Content-Type": "text/plain" });
       return res.end("dist/ not built: run npm run build");
@@ -524,7 +524,7 @@ export async function startStub({ port = 0, host = "127.0.0.1", dist = resolve(H
     const peer = new WsPeer(socket, onText, (p) => peers.delete(p));
     peers.add(peer);
     peer.send(hello);
-    // `?stream=events` (the admin panel): no show state.
+    // `?stream=events` (Vesper Site Manager): no show state.
     if (u.searchParams.get("stream") === "events") peer.eventsOnly = true;
     else peer.send(state);
   });

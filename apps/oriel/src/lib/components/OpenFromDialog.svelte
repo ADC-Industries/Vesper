@@ -44,7 +44,7 @@
       </div>
       <p class="note">
         {#if s.scanning}<Loader size={12} class="spin" /> Looking for the site's Codexes…
-        {:else if !s.sources.length}No other Codex in the site. A Vesper offers its own once it is set to show it (Site ▸ Devices).
+        {:else if !s.sources.length}No other Codex in the site. A Vesper offers its own once it is set to show it (in Vesper Site Manager, under Devices).
         {/if}
         <button type="button" class="link" disabled={s.scanning} onclick={() => void s.scan()}><RefreshCw size={12} /> Look again</button>
       </p>

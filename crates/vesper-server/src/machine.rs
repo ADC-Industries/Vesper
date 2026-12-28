@@ -1,4 +1,4 @@
-//! What the server tells a web admin panel about its machine (`GET /api/v1/server/machine`):
+//! What the server tells Vesper Site Manager about its machine (`GET /api/v1/server/machine`):
 //! the GPU it renders on (the renderer's adapter, read when the renderer started: no second GPU
 //! device is made), the network interfaces and the ports it listens on, and the volumes
 //! holding its folders. Linux and Windows.

@@ -17,6 +17,6 @@ done: number,
  */
 of: number, 
 /**
- * The copy it reads now (its folder in the remote).
+ * The copy it reads now (its folder in the location).
  */
 copy?: string, };

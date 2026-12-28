@@ -4,7 +4,7 @@ The operator UI. It is being redesigned after the owner's canvas
 (`docs/ORIEL-REDESIGN-PLAN.md`): round 1 brought the new look (tokens, Inter, shared
 components), round 2 the shell: one compact header (the Oriel menu, Show / Edit / Reflow, the page
 buttons, the Look picker, "?" and the connection pill) over full-screen pages, and the later rounds rebuilt the pages one by one (Show, Library,
-Reflow, Timers, Stage, Screens & Looks, Site, Settings; the slide editor and Bible have their own
+Reflow, Timers, Stage, Screens, Signage, Site, Settings; the slide editor and Bible have their own
 rounds). It is a Svelte 5 + TypeScript web app that talks
 to the server only through the public API (`crates/protocol/README.md`), wrapped in a Tauri v2 shell
 for the desktop. The same build runs in a browser.
@@ -48,15 +48,16 @@ src/
     shell.svelte.ts            page and mode (URL hash), dialogs, popovers, prompts, app actions
     show.svelte.ts             the Show page's view: slide view and size, selections, bin, panel sizes
     library.svelte.ts          libraries, the selected one and its items, search; the Library
-                               page's state (`libraryPage`: tree view, collections, trash, search)
+                               page's state (`libraryPage`: tree view, collections, search)
     screens.svelte.ts          screen configuration list, previewed screen, the Screens page's guard
     screens.ts                 screen configuration logic (pure, unit tested)
-    site.svelte.ts             capabilities, the box's Codex status (GET /codex); the Site page's
-                               state (`sitePage`: lists, admin actions with the PIN / sign-in
-                               prompt on 403, the side connection for backups and exports) and
+    site.svelte.ts             capabilities, the box's Codex status (GET /codex); the
+                               site's status and admin actions (`sitePage`, a `SiteAdmin` of
+                               `@vesper/client/site`: the password / sign-in prompt on 403, the
+                               side connection to the Codex box) and
                                Oriel's preferences backup (`orielPrefs`)
-    mosaic.svelte.ts           Site ▸ Displays: the display boxes, their screens and channels, this
-                               server's own displays (read-only), the actions
+    mosaic.svelte.ts           Screens ▸ Displays and Channels: the display boxes, their screens and
+                               channels, this server's own displays, the actions
     events.ts                  one dispatcher: documentChanged / codexChanged / siteChanged
   lib/live.ts                  per-slice stores of the show state (live slide, cursor, layers, ...)
   lib/edit/                    content editing logic (plain TS, unit tested): editor, undo, the
@@ -87,9 +88,14 @@ src/
     timers/                    TimersPage: timer cards, system clock, the big readout, settings
     stage/                     StagePage: layout cards, stage screens, live picture, stage message,
                                "On this layout" checkboxes (compose.ts, unit tested), Design freely…
-    screens/                   ScreensPage: Screens | Looks; ConfigureScreens (staging, Apply /
-                               Revert, test patterns, output tabs), LooksView (list, Make Live)
-    site/                      SitePage: Devices, Join requests, Displays (Mosaic: mosaic.ts), Codex (export, nightly exports,
+    screens/                   ScreensPage: Screens | Displays | Channels | Looks (tabs.ts);
+                               ConfigureScreens (staging, Apply / Revert, test patterns, output
+                               tabs), DisplaysTab (every display in one grid: displayGrid.ts, the
+                               boxes' screens: mosaic.ts; walls, power, site logo), ChannelsTab,
+                               LooksView (list, Make Live)
+    signage/                   SignagePage: Channels (week calendar), Playlists, Feeds & weather,
+                               the Override (signage.ts, weather.ts: unit tested)
+    site/                      SitePage: Devices, Join requests, Codex (export, nightly exports,
                                import), Backups (restore previews, queued restores), Security;
                                the unlock / sign-in prompt; logic.ts (unit tested)
     bible/                     BiblePage (empty state until the scripture module, G11)
@@ -99,7 +105,9 @@ src/
     PageFrame.svelte           a page's toolbar row (name, controls, Done / Close) and content
   lib/components/              shared dialogs: connect screen, prompts, context menu, About,
                                Diagnostics, conflicts, the logo
-scripts/shots.mjs              screenshots of every screen against the stub server
+scripts/shots.mjs              screenshots of every screen against the stub server (all pages side by
+                               side; SHOTS_PICTURES=failed keeps only failed steps' pictures)
+scripts/shotsRun.mjs           what the three apps' shots.mjs share: jobs side by side, pictures
 scripts/shots/<page>.mjs       each page's own screenshots (picked up by shots.mjs; dialogs.mjs: the
                                shared dialogs)
 test/stub/                     stub server (REST fixtures, scripted WebSocket) and its fixture capture;
@@ -128,16 +136,16 @@ packages/client/               @vesper/client: rest.ts (typed REST client over /
 
 - **Header** (every page): the Oriel menu (logo button; File, Edit, View, Import, Export, Settings,
   Help; F10 opens it from the keyboard), Show / Edit / Reflow, the page buttons Bible · Library ·
-  Stage · Timers · Screens · Site, the Look picker (`setLook`; "Every layer" is `null`), "?" and
+  Stage · Timers · Screens · Signage · Site, the Look picker (`setLook`; "Every layer" is `null`), "?" and
   the connection pill (its popover: the server, the Codex role and collection, Reconnect, screens
   and diagnostics). There is no Open, Save or Save As: the server saves every edit. Menu items for
   later features are disabled with "coming later".
-- **Routing**: `shell.page` (show, bible, library, stage, timers, screens, site, settings) plus `shell.mode`
+- **Routing**: `shell.page` (show, bible, library, stage, timers, screens, signage, site, settings) plus `shell.mode`
   (show, edit, reflow), mirrored in the URL hash (`#/library`, `#/edit`), so browser Back works and
   a page can be bookmarked. `shell.go(route)` navigates; Done / Close (`shell.close()`) go back the
   way the operator came. Leaving the Screens page with unsaved changes asks first. Pages a server
-  can't show are disabled with the reason (Library needs `codex`, Screens `screenConfig`, Site
-  `site`). Esc closes menus and dialogs but never leaves a page.
+  can't show are disabled with the reason (Library needs `codex`, Screens `screenConfig`,
+  Signage `signage`, Site `site`). Esc closes menus and dialogs but never leaves a page.
 - **Connection**: a red banner while the server can't be reached ("Slides and edits wait until the
   connection is back": commands are never queued), a green one for 3.5 s once it is back. A
   socket closed with 4003 (the key was revoked) goes back to the connect screen: "This computer was
@@ -329,12 +337,12 @@ hands its arguments to the running Oriel (single instance), which comes to the f
 | Link | Does |
 | --- | --- |
 | `vesper-oriel://open` | Oriel to the front, nothing else |
-| `vesper-oriel://site` | the Site page (also any other page: `library`, `screens`, `settings`, …) |
-| `vesper-oriel://site?server=127.0.0.1:5555` | the same; when not connected yet, connects to that server first |
+| `vesper-oriel://library` | the Library (also any other page: `bible`, `screens`, `settings`, …) |
+| `vesper-oriel://library?server=127.0.0.1:5555` | the same; when not connected yet, connects to that server first |
 
 Not connected, a page link connects (to `server`, else `127.0.0.1:5555`) and the page opens once
 connected; if nothing answers, the connect screen shows and the page opens after the operator
-connects. The browser build's pages have stable addresses too: `http://<server>:5555/#/site`.
+connects. The browser build's pages have stable addresses too: `http://<server>:5555/#/library`.
 
 **Desktop build and CORS:** the packaged app's pages come from `tauri://localhost`, so its REST
 calls to `http://<server>:5555` are cross-origin; the server answers them with CORS headers on
@@ -344,16 +352,9 @@ calls to `http://<server>:5555` are cross-origin; the server answers them with C
 `http://<server>:5555/` when started from the repository root (or with `--ui-dir <dist>`), so
 any browser on the LAN can open the control app without installing anything.
 
-**The web admin panel** (`admin.html`, `src/admin/`) is a second page of the same Vite build
-(`PAGES` in `vite.config.ts`), served at `http://<server>:5555/admin` (and `/admin/<page>`): the
-site's administration (Setup, Security, PCs, Pairing codes, Users, Codex, Updates) and the
-server's maintenance and status (Server machine, Storage, GPU & network, Machines online, Logs),
-none of the show. It reuses the Site tabs: they read their state from Svelte's context
-(`provideSite` / `useSite` in `src/lib/site/host.ts`), over Oriel's main connection or the
-panel's own (`src/admin/admin.svelte.ts`). A browser on the server machine is the site's admin
-without pairing; any other pairs like Oriel does. The setup wizard (`SetupWizard.svelte`) is
-shared: Oriel shows it on connecting to a site whose setup it holds, the panel as its Setup
-page.
+**Looking after the site** is Vesper Site Manager's (`apps/site-manager`; in a browser at
+`http://<server>:5555/admin/`). Oriel keeps what a service needs of it: an admin's action asks for
+the admin password or a sign-in, and a line under the header says when the site isn't set up yet.
 
 ## Behaviour notes
 
@@ -397,14 +398,19 @@ page.
   the server is back. If someone else changed the slide meanwhile, the editor shows both
   texts: Keep mine (overwrite) or Use theirs. Other operators' edits appear without a reload
   (`documentChanged`).
-- **Site page** (Ctrl+Alt+M): tabs Devices, Join requests (badge: machines and Oriel computers
-  waiting), Codex, Backups and Security; Updates stay hidden until the Launcher's API exists. The
-  toolbar shows the site code with its countdown and New code. Lists refetch on `siteChanged` /
-  `codexChanged`; "Recently" takes each `siteEvent` as it comes, and everything is read again
-  after a reconnect. Admin actions refused with 403 ask for the site's PIN (access `pin`) or a
-  sign-in (`users`) and run again. On a show box, backups and exports go to the Codex box over the
-  side connection (asked once; never from the background). Export downloads go through the
-  browser's (or WebView's) download.
+- **Screens page** (Ctrl+Alt+S): every screen in one place. **Screens** is what this server renders
+  and sends: changes there wait for Apply. **Displays** is one grid of this server's displays and
+  the display boxes' screens (`mosaic`), with a side panel for the one picked, Identify and test
+  patterns for one, a box or all, the video walls (the grid's screens drag into the designer), the
+  power schedule and the site logo; **Channels** the named feeds they follow. Those two are live at
+  once, so Apply shows only on Screens; changes waiting there are named on the other tabs. A display
+  box's address, program and diagnostics are Vesper Site Manager's.
+- **Signage page** (Ctrl+Alt+G, `signage`): the channels with their week calendars, the playlists,
+  the feeds and weather, and the Override.
+- **Library's collections**: seen, opened, shown on this box and created here; renaming, deleting and
+  what they take on disk are Vesper Site Manager's. One line above the library says when the Codex
+  can't be reached (the local copy shows, read only) or its storage is almost full (`codexNotice`;
+  only on the server that holds the Codex: a show box knows only its own disk).
 - **Settings page** (Ctrl+,; the Oriel menu's Settings pane; `#/settings`): a page like the
   others (registered in `pages.ts`, not a header button: the Oriel menu's button is lit while it
   is open) with General, Audio, Network & IDN, Keyboard (read-only, from the shortcut table),

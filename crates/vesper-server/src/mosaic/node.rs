@@ -1,14 +1,13 @@
 //! The IDN Nodes Mosaic works with (`docs/MOSAIC-PLAN.md`), behind one trait so tests can stand
 //! in for them:
 //!
-//! - **This machine's own Node** ([`Nodes::own`]): the one the server hosts in its own process,
-//!   or the one already running on the machine it is a client of ([`vesper_idn_host`],
-//!   `docs/MOSAIC-DISPLAY-PLAN.md` §6a). Its fingerprint says which Node is this Vesper's (the
+//! - **This machine's own Node** ([`Nodes::own`]): the one the server hosts, in its node
+//!   program ([`crate::programs`]) or in this process, or the one already running on the
+//!   machine it is a client of ([`vesper_idn_host`], `docs/MOSAIC-DISPLAY-PLAN.md` §6a). Its fingerprint says which Node is this Vesper's (the
 //!   hosted Node's enrollment, else the connection's `enrollment().fingerprint()`, as the IDN
 //!   maintainers advised), so that machine is never offered as a display box; on the site's
 //!   server its routers carry Mosaic's channels ([`Nodes::source_name`]; the Node's
-//!   `routers.list` setting, which the Node runs in its own process, so in the server's when
-//!   hosted).
+//!   `routers.list` setting, which the Node runs in its own process).
 //! - **Node settings and reports by fingerprint** ([`Nodes::apply`], [`Nodes::report`]) through
 //!   the Site Manager this server hosts (`SiteCommand::Apply`, run as the server): the
 //!   channels' routers on this server's own Node.
@@ -16,23 +15,42 @@
 //! Blocking: call from `spawn_blocking` or a thread of its own.
 
 use crate::lock;
+use crate::programs::{NodeState, OwnNode};
 use crate::site::Site;
 use idn_open_protocol::node::Node;
+use idn_open_protocol::node::folders::OwnFolder;
 use idn_open_protocol::xml::Element;
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use vesper_idn_host::{Hosting, MachineNode, Mode};
+use vesper_idn_host::{Hosting, MachineNode};
 
 /// The name this server connects to its Node with (the Node's panel shows it).
 pub const APP_NAME: &str = "Vesper";
 /// A Node not there is looked for again after this.
 const RETRY: Duration = Duration::from_secs(30);
 
+/// A stream the site opened to a link service of this machine's Node, wherever that is hosted.
+pub struct LinkIncoming {
+    /// The machine that opened it (fingerprint, name), for one relayed by the site's server.
+    pub from: Option<(String, String)>,
+    /// The bytes both ways.
+    pub stream: Box<dyn vesper_codex::link_stream::LinkDuplex>,
+}
+
+impl From<vesper_idn_host::LinkIncoming> for LinkIncoming {
+    fn from(i: vesper_idn_host::LinkIncoming) -> LinkIncoming {
+        LinkIncoming {
+            from: i.from_machine(),
+            stream: Box::new(i.stream),
+        }
+    }
+}
+
 /// What takes the streams the site opens to a link service of this machine's Node
-/// ([`Nodes::serve_link`]): called once per stream on the link's runtime.
-pub type LinkService = Arc<dyn Fn(vesper_idn_host::LinkIncoming) + Send + Sync>;
+/// ([`Nodes::serve_link`]): called once per stream, on a runtime (spawn anything long).
+pub type LinkService = Arc<dyn Fn(LinkIncoming) + Send + Sync>;
 
 /// What Mosaic asks of IDN Nodes.
 pub trait Nodes: Send + Sync + std::fmt::Debug {
@@ -50,6 +68,11 @@ pub trait Nodes: Send + Sync + std::fmt::Debug {
     /// own (`doctor::Options::node`; `None`: no Node here, or not reached).
     fn doctor_node(&self) -> Option<Arc<Node>> {
         None
+    }
+    /// Whether this machine is to have a Node, running now or not (`false`: none is used here,
+    /// `IDN_NODE=off`): what is sent with its encryption waits for it, never goes out without.
+    fn awaited(&self) -> bool {
+        false
     }
     /// The Node this server hosts, for the site's Site Manager beside it
     /// (`host::Config::host`): its device key (SPKI, hex) and its own name (empty when it
@@ -108,6 +131,12 @@ pub trait Nodes: Send + Sync + std::fmt::Debug {
     fn open_codex_stream(&self, _bulk: bool) -> vesper_codex::link_stream::LinkOpening {
         Box::pin(async { Err(no_own_link()) })
     }
+    /// Tells this machine's Node the folder of the Codex's encrypted exports, for the site's
+    /// cloud backup (job [`vesper_codex::export::schedule::CLOUD_JOB`]). The Node keeps it.
+    /// Blocking.
+    fn tell_exports(&self, _folder: &std::path::Path) -> Result<(), String> {
+        Err("no IDN Node is used on this server".into())
+    }
     /// Why this server has no Node though it should host one (starting it failed, or the Node
     /// it used went away; `None`: one is in use, or none is wanted). Doesn't connect.
     fn hosting_failed(&self) -> Option<String> {
@@ -160,6 +189,7 @@ pub fn host_options(data_dir: PathBuf, hosting: Hosting) -> vesper_idn_host::Opt
         auto_switch: None,
         // The machine's one link, offered to the machine's other programs (the Launcher).
         link_api: Some(vesper_idn_host::LINK_API),
+        endpoint: None,
     }
     .never_auto_switch()
 }
@@ -211,7 +241,7 @@ pub enum OwnSiteStep {
     /// In it and active already: nothing to do (the code isn't sent).
     InIt,
     /// It remembers this site as joined (not revoked as far as it knows) though the site
-    /// doesn't list it (removed in Site ▸ Devices): that membership is revoked, and the Node
+    /// doesn't list it (removed in Vesper Site Manager ▸ Devices): that membership is revoked, and the Node
     /// only learns so for its active site. Never switched to (a switch would leave the site
     /// it is in for one that refuses its certificate); the server forgets it (`slot`, never
     /// the active one: [`forget_revoked`]) and joins with a code.
@@ -258,13 +288,13 @@ pub fn forget_revoked(
             tracing::info!(
                 slot = %slot,
                 "site: the hosted IDN Node forgot its revoked membership of this server's site \
-                 (removed in Site ▸ Devices); it joins again with a code"
+                 (removed in Vesper Site Manager ▸ Devices); it joins again with a code"
             );
             Ok(())
         }
         Err(e) => Err(format!(
             "it remembers this site ({slot}) as joined, but the site no longer lists it \
-             (removed in Site ▸ Devices), so that membership is revoked; the server couldn't \
+             (removed in Vesper Site Manager ▸ Devices), so that membership is revoked; the server couldn't \
              forget it to join again: {e}"
         )),
     }
@@ -286,9 +316,10 @@ pub fn switch_back_slot(
 /// The real ones: the Site Manager, and this machine's IDN Node (when the server uses it).
 #[derive(Debug)]
 pub struct IdnNodes {
-    machine: Option<Arc<MachineNode>>,
+    machine: Option<Arc<dyn OwnNode>>,
     node: Mutex<Option<Arc<Node>>>,
-    tried: Mutex<Option<Instant>>,
+    /// When it was last tried, and at which of the Node's starts ([`OwnNode::starts`]).
+    tried: Mutex<Option<(Instant, u64)>>,
     fingerprint: Mutex<Option<String>>,
     /// When the hosted Node was last switched back to this server's site (one try per
     /// [`RETRY`]: a switch the Node refuses, such as away from a site that locked it, isn't
@@ -297,7 +328,7 @@ pub struct IdnNodes {
 }
 
 /// This server's own Node runs no link here.
-fn no_own_link() -> std::io::Error {
+pub(crate) fn no_own_link() -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "this server's IDN Node runs no link here (it isn't hosted by this server)",
@@ -316,18 +347,18 @@ impl IdnNodes {
             )));
             // Its auto-switch held while connected, again after the Node restarts.
             MachineNode::keep_every(&m, std::time::Duration::from_secs(1));
-            m
+            m as Arc<dyn OwnNode>
         });
         Self::with_machine(machine)
     }
 
-    /// With the machine's Node as the server opened it (hosted here, or a client of one
-    /// running).
-    pub fn hosting(machine: Arc<MachineNode>) -> Self {
+    /// With the machine's Node as the server opened it (hosted here, in the node program, or a
+    /// client of one running).
+    pub fn hosting(machine: Arc<dyn OwnNode>) -> Self {
         Self::with_machine(Some(machine))
     }
 
-    fn with_machine(machine: Option<Arc<MachineNode>>) -> Self {
+    fn with_machine(machine: Option<Arc<dyn OwnNode>>) -> Self {
         IdnNodes {
             machine,
             node: Mutex::new(None),
@@ -346,17 +377,16 @@ impl IdnNodes {
         let mut node = lock(&self.node);
         if node.is_none() {
             let mut tried = lock(&self.tried);
-            if tried.is_some_and(|t| t.elapsed() < RETRY) {
+            let starts = machine.starts();
+            if tried.is_some_and(|(t, n)| t.elapsed() < RETRY && n == starts) {
                 return Err("no IDN Node on this machine".into());
             }
-            *tried = Some(Instant::now());
-            match machine.connect(APP_NAME) {
+            *tried = Some((Instant::now(), starts));
+            match machine.connect() {
                 Ok(n) => {
                     // The hosted Node's own membership when it has one (the same machine).
-                    let fp = machine
-                        .enrollment()
-                        .map(|e| e.fingerprint())
-                        .unwrap_or_else(|| n.enrollment().fingerprint());
+                    let fp =
+                        (machine.now().fingerprint).unwrap_or_else(|| n.enrollment().fingerprint());
                     *lock(&self.fingerprint) = Some(fp);
                     *node = Some(Arc::new(n));
                 }
@@ -377,12 +407,7 @@ impl Nodes for IdnNodes {
         if let Some(fp) = lock(&self.fingerprint).clone() {
             return Some(fp);
         }
-        if let Some(fp) = self
-            .machine
-            .as_ref()
-            .and_then(|m| m.enrollment())
-            .map(|e| e.fingerprint())
-        {
+        if let Some(fp) = self.machine.as_ref().and_then(|m| m.now().fingerprint) {
             *lock(&self.fingerprint) = Some(fp.clone());
             return Some(fp);
         }
@@ -416,41 +441,58 @@ impl Nodes for IdnNodes {
                 ..Default::default()
             };
         };
-        let mode = match m.mode() {
-            Mode::Hosted => protocol::IdnNodeMode::Hosted,
-            Mode::Client => protocol::IdnNodeMode::Client,
-            Mode::Unavailable => protocol::IdnNodeMode::Unavailable,
-        };
-        // Not held across the Node's calls below.
+        let NodeState {
+            mode,
+            reason,
+            client_only,
+            fingerprint: hosted,
+            site_address,
+            site,
+            clock_locked,
+            sites,
+            site_notice,
+            ..
+        } = m.now();
+        // Not held across the Node's calls.
         let fingerprint = lock(&self.fingerprint).clone();
-        let (sites, site_notice) = m.sites_wire();
         protocol::IdnNodeStatus {
             mode,
-            reason: m.reason(),
-            client_only: m.hosting() == Hosting::ClientOnly,
-            fingerprint: fingerprint.or_else(|| m.enrollment().map(|e| e.fingerprint())),
-            site_address: m.site_address().map(|a| a.to_string()),
-            site_state: m.site_status().map(|s| s.state),
-            clock_locked: m.clock().map(|c| c.usable()),
+            reason,
+            client_only,
+            fingerprint: fingerprint.or(hosted),
+            site_address,
+            site_state: site.map(|s| s.state),
+            clock_locked,
             admission_problem: None,
-            sites,
+            sites: sites.iter().map(vesper_idn_host::site_to_wire).collect(),
             site_notice,
         }
     }
 
+    fn tell_exports(&self, folder: &std::path::Path) -> Result<(), String> {
+        let told = OwnFolder {
+            name: vesper_codex::export::schedule::CLOUD_JOB.into(),
+            path: folder.to_path_buf(),
+            leave_out: Vec::new(),
+        };
+        // A refusal (not allowed yet) is no broken connection: the others keep theirs.
+        self.with(|n| Ok(n.tell_folders(std::slice::from_ref(&told))))?
+            .map_err(|e| e.to_string())
+    }
+
     fn hosting_failed(&self) -> Option<String> {
-        self.machine.as_ref()?.hosting_failed()
+        self.machine.as_ref()?.now().hosting_failed
     }
 
     fn link_library(&self, timeout: Duration) -> std::io::Result<idn_library::Library> {
-        match self.machine.as_ref().and_then(|m| m.link()) {
-            Some(link) => link.library(timeout),
-            None => Err(no_own_link()),
-        }
+        self.machine
+            .as_ref()
+            .ok_or_else(no_own_link)?
+            .library(timeout)
     }
 
     fn open_codex_stream(&self, bulk: bool) -> vesper_codex::link_stream::LinkOpening {
-        let Some(link) = self.machine.as_ref().and_then(|m| m.link()) else {
+        let Some(m) = &self.machine else {
             return Box::pin(async { Err(no_own_link()) });
         };
         let class = if bulk {
@@ -458,22 +500,17 @@ impl Nodes for IdnNodes {
         } else {
             vesper_idn_host::StreamClass::Normal
         };
-        Box::pin(async move {
-            let s = link
-                .open_stream(protocol::LINK_CODEX_SERVICE, class)
-                .await?;
-            Ok(Box::new(s) as Box<dyn vesper_codex::link_stream::LinkDuplex>)
-        })
+        m.open_stream(protocol::LINK_CODEX_SERVICE, class)
     }
 
     fn serve_library_on_link(
         &self,
         library: &Arc<idn_library::server::LibraryServer>,
     ) -> std::io::Result<()> {
-        match self.machine.as_ref().and_then(|m| m.link()) {
-            Some(link) => link.serve_library(library),
-            None => Err(no_own_link()),
-        }
+        self.machine
+            .as_ref()
+            .ok_or_else(no_own_link)?
+            .serve_library(library)
     }
 
     fn serve_link(
@@ -482,27 +519,18 @@ impl Nodes for IdnNodes {
         class: vesper_idn_host::StreamClass,
         handler: LinkService,
     ) -> Result<(), String> {
-        let m = self
-            .machine
+        self.machine
             .as_ref()
-            .ok_or("no IDN Node is used on this server")?;
-        m.serve_link(name, class, move |i| handler(i))
+            .ok_or("no IDN Node is used on this server")?
+            .serve(name, class, handler)
             .map_err(|e| e.to_string())
     }
 
     fn enrol_link(&self, token: &str) -> Result<(), String> {
-        let link =
-            self.machine.as_ref().and_then(|m| m.link()).ok_or(
-                "this server's IDN Node runs no link here (it isn't hosted by this server)",
-            )?;
-        let st = link.enrol(token).map_err(|e| e.to_string())?;
-        if st.enrolled {
-            Ok(())
-        } else {
-            Err(st
-                .last_error
-                .unwrap_or_else(|| "the site didn't take the token".into()))
-        }
+        self.machine
+            .as_ref()
+            .ok_or_else(|| no_own_link().to_string())?
+            .enrol(token)
     }
 
     fn own_site_manager(&self, sm: Option<(&std::path::Path, &str)>) -> Result<(), String> {
@@ -519,12 +547,13 @@ impl Nodes for IdnNodes {
         let Some(h) = site.handle() else {
             return Err("the site's Site Manager isn't running".into());
         };
-        let Some(st) = m.site_status() else {
+        let now = m.fresh();
+        let Some(st) = now.site else {
             // Says why: a client of another program's Node, or none.
             return m.join_with_code(code);
         };
         let site_id = h.authority().site_id();
-        match own_site_step(&m.sites(), &site_id, st.state == "enrolled") {
+        match own_site_step(&now.sites, &site_id, st.state == "enrolled") {
             OwnSiteStep::InIt => return Ok(()),
             OwnSiteStep::Revoked(slot) => forget_revoked(&slot, |s| m.forget_site(s))?,
             OwnSiteStep::Join => {}
@@ -532,7 +561,7 @@ impl Nodes for IdnNodes {
         let ca = h.authority().ca_fingerprint();
         if let Some(server) = own_site_address(
             st.server.as_deref(),
-            &m.sites_found(),
+            &now.sites_found,
             &ca,
             h.discovery_port(),
         ) {
@@ -545,11 +574,12 @@ impl Nodes for IdnNodes {
     fn own_site_back(&self, site: &Site) {
         let Some(m) = &self.machine else { return };
         let Some(h) = site.handle() else { return };
-        if m.site_status().is_none() {
+        let now = m.now();
+        if now.site.is_none() {
             // Not hosted here: another program's Node is switched there.
             return;
         }
-        let Some(slot) = switch_back_slot(&m.sites(), &h.authority().site_id()) else {
+        let Some(slot) = switch_back_slot(&now.sites, &h.authority().site_id()) else {
             return;
         };
         {
@@ -576,8 +606,12 @@ impl Nodes for IdnNodes {
         lock(&self.node).clone()
     }
 
+    fn awaited(&self) -> bool {
+        self.machine.as_ref().is_some_and(|m| m.awaited())
+    }
+
     fn host_identity(&self) -> Option<(String, String)> {
-        let spki = self.machine.as_ref()?.host_spki()?;
+        let spki = self.machine.as_ref()?.now().host_spki?;
         let name = self
             .with(|n| Ok(n.device_name().to_string()))
             .unwrap_or_default();
@@ -660,6 +694,7 @@ mod tests {
             found: true,
             locked: false,
             revoked: false,
+            damaged: false,
             joined: true,
             last_active: 0,
             via: vesper_idn_host::SiteVia::Lan,

@@ -1283,15 +1283,19 @@ mod tests {
             groups.list(),
             [("Front".to_string(), vec!["A".to_string(), "B".to_string()])]
         );
-        // The sender ticks: both go out, A before B on each tick.
+        // The sender ticks: both go out, A before B on each tick. (It runs from A's joining, so
+        // the first ticks may be A's alone.)
+        let sent_b = || log.lock().unwrap().iter().filter(|s| s.0 == "B").count();
         let t0 = std::time::Instant::now();
-        while log.lock().unwrap().len() < 4 && t0.elapsed() < std::time::Duration::from_secs(5) {
+        while sent_b() < 2 && t0.elapsed() < std::time::Duration::from_secs(5) {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         {
             let l = log.lock().unwrap();
-            assert!(l.len() >= 4, "the group's sender sends");
-            for pair in l.chunks(2).filter(|c| c.len() == 2) {
+            let first = l.iter().position(|s| s.0 == "B");
+            let first = first.expect("the group's sender sends") - 1;
+            assert!(l.len() >= first + 4, "the group's sender goes on");
+            for pair in l[first..].chunks(2).filter(|c| c.len() == 2) {
                 assert_eq!((pair[0].0.as_str(), pair[1].0.as_str()), ("A", "B"));
                 assert_eq!(pair[0].1, pair[1].1, "one tick, one timecode");
             }

@@ -19,7 +19,7 @@
 //! turned on by Vesper) and are no machine service, so nothing starts them. Started with one of
 //! those names, or any other, the process says so on stderr and exits [`UNKNOWN_EXIT`].
 //!
-//! `idn-codec` (and FFmpeg's `ffmpeg` and `ffprobe`) stay programs of their own in IDN's
+//! `idn-codec` stays a program of its own in IDN's
 //! programs folder ([`crate::programs`]). The captions worker is no helper by name: the server
 //! serves it before this (`idn_captions::worker::serve_if_asked`, the very first call of `main`).
 

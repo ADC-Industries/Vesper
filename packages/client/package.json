@@ -13,6 +13,10 @@
     "./controllers": {
       "types": "./src/controllers/index.ts",
       "default": "./src/controllers/index.ts"
+    },
+    "./site": {
+      "types": "./src/site/index.ts",
+      "default": "./src/site/index.ts"
     }
   },
   "scripts": {

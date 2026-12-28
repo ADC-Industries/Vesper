@@ -13,7 +13,7 @@ export type AppActionId =
   | "pageBible"
   | "pageTimers"
   | "pageScreens"
-  | "pageSite"
+  | "pageSignage"
   | "toggleMediaBin"
   | "thumbLarger"
   | "thumbSmaller"
@@ -90,8 +90,8 @@ export const SHORTCUT_TABLE: ShortcutRow[] = [
   { keys: ["Ctrl+L"], action: "Library", group: "Pages", id: "pageLibrary", bindings: [ctrl("KeyL")] },
   { keys: ["Ctrl+B"], action: "Bible", group: "Pages", id: "pageBible", bindings: [ctrl("KeyB")] },
   { keys: ["Ctrl+Alt+T"], action: "Timers", group: "Pages", id: "pageTimers", bindings: [ctrl("KeyT", { alt: true })] },
-  { keys: ["Ctrl+Alt+S"], action: "Screens & Looks", group: "Pages", id: "pageScreens", bindings: [ctrl("KeyS", { alt: true })] },
-  { keys: ["Ctrl+Alt+M"], action: "Site management", group: "Pages", id: "pageSite", bindings: [ctrl("KeyM", { alt: true })] },
+  { keys: ["Ctrl+Alt+S"], action: "Screens", group: "Pages", id: "pageScreens", bindings: [ctrl("KeyS", { alt: true })] },
+  { keys: ["Ctrl+Alt+G"], action: "Signage", group: "Pages", id: "pageSignage", bindings: [ctrl("KeyG", { alt: true })] },
   { keys: ["Ctrl+F"], action: "Find in the library", group: "Pages", id: "findInLibrary", bindings: [ctrl("KeyF")] },
   {
     keys: ["Ctrl+N"],

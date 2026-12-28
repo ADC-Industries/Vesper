@@ -3,7 +3,7 @@
 // is open (the dialog may close meanwhile: a notice says when it's done).
 
 import type { PptxImportJob } from "$protocol";
-import { CodexBoxError } from "../server/codexBox";
+import { CodexBoxError } from "@vesper/client/site";
 import { type RestClient, errorText } from "@vesper/client";
 import { fileProblem, finished, importJob, nameFromFile, pollFailure, startImport } from "../server/slidesImport";
 import { libraryPage, libraryState } from "./library.svelte";

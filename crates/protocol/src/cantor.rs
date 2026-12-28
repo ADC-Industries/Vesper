@@ -280,15 +280,6 @@ pub struct CantorStatus {
     /// with `auto_markers {on: false}`.
     #[serde(default)]
     pub auto_markers: bool,
-    /// The track player's set list as the Tracks page keeps it (track folders in order;
-    /// operators set it, `set_list {tracks}`); `player_load` loads it into the player.
-    #[serde(default)]
-    pub set_list: Vec<String>,
-    /// The switcher this server runs (Vesper Transept), for audio follows video; absent while
-    /// none runs here (a channel can't follow a camera then).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub switcher: Option<CantorSwitcher>,
     /// The buses ringing now or holding feedback notches (the desk's feedback detection).
     #[serde(default)]
     pub feedback: Vec<CantorFeedback>,
@@ -303,6 +294,100 @@ pub struct CantorStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub behind: Option<CantorBehind>,
+    /// The last recording that stopped by itself, or didn't start (absent: none, a person put
+    /// the warning aside, or a recording runs again). Kept across a restart of the server. A
+    /// stop a person asked for is never here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub recording_stopped: Option<CantorRecordingStopped>,
+    /// What is wrong on the desk now that a person should know of, as long as it lasts.
+    #[serde(default)]
+    pub problems: Vec<CantorProblem>,
+}
+
+/// A recording that stopped by itself (the disk full or gone, a write error), or one that a
+/// person asked for and the desk couldn't start.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CantorRecordingStopped {
+    /// Which warning this is (`recording_stopped_dismiss {id}` puts it aside).
+    pub id: i64,
+    /// The recording's name (its folder); empty: one that didn't start and had no name.
+    pub recording: String,
+    /// It had started (false: it didn't start).
+    pub started: bool,
+    /// When Vesper heard of it (ms since 1970, Vesper's clock; the desk tells within about a
+    /// second).
+    pub at_ms: i64,
+    /// Why, in the desk's words.
+    pub why: String,
+    /// Free space then where recordings go, bytes (absent: that folder can't be reached).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub free_bytes: Option<u64>,
+    /// How much of it can be played, seconds, as the desk lists it once its files are finished
+    /// (absent: not known, or not yet); it may be about 2 seconds short.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub kept_seconds: Option<f64>,
+}
+
+/// Something wrong on the desk now (IDN's desk state's `problems`), said until it is over.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum CantorProblem {
+    /// A file of the desk's own (its settings, snapshots, presets) couldn't be saved.
+    NotSaved {
+        /// The file.
+        file: String,
+        /// Why, in the desk's words.
+        error: String,
+    },
+    /// A plugin doesn't work, or the plugins of a strip or of the whole desk don't. When one
+    /// can't be loaded its strip plays without any of its plugins (the desk tries again by
+    /// itself, ever more seldom); one that crashed while playing is bypassed alone. The desk
+    /// doesn't tell the two apart.
+    PluginFailed {
+        /// The strip as the desk names it (`channel 3`, `aux 2`, `group 1`, `fx 4`,
+        /// `matrix 1`, `main`, …); empty: the desk didn't name one.
+        strip: String,
+        /// The plugin's name (absent: not one plugin, or not known).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        plugin: Option<String>,
+        /// Why, in the desk's words.
+        error: String,
+    },
+    /// The recording being made goes on, but part of it may not be on the disk.
+    RecordingTrouble {
+        /// The recording's name (its folder).
+        recording: String,
+        /// Why, in the desk's words.
+        error: String,
+    },
+    /// The disk of the recording being made is getting full (the desk's `disk_low`: under 5 GB
+    /// or a twentieth free; it tells this only while it records).
+    DiskLow {
+        /// The recording's name (its folder).
+        recording: String,
+        /// Free space there now, bytes, rounded down (to 100 MB; under 1 GB to 10 MB), so that
+        /// it doesn't change all the time (absent: not known).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        free_bytes: Option<u64>,
+    },
+    /// The desk started before this machine's IDN Node was there: its outputs on the network
+    /// take no receiver (they would be unencrypted). The sound cards work. Once the Node is
+    /// there the desk opens them by itself within seconds, nothing interrupted.
+    WaitingForNode {
+        /// The Node is there, but the desk couldn't take its encryption yet (it tries again
+        /// every few seconds; turning Cantor off and on does it too).
+        node_here: bool,
+    },
 }
 
 /// The desk falling behind real time (IDN's desk clock, §M.39), as its `behind` events said
@@ -359,16 +444,6 @@ pub struct CantorOscCount {
     /// A key of the refused senders' addresses (0: none): it changes when a new address is
     /// refused, also once `refused` stays at 16, and not when one already there sends again.
     pub refused_key: u32,
-}
-
-/// The switcher this server runs, as audio follows video uses it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct CantorSwitcher {
-    /// Its program on the network (`HOST (Transept)`): the desk's `afv.switcher`.
-    pub name: String,
-    /// The cameras a channel can follow, by name (a channel's `follows`).
-    pub cameras: Vec<String>,
 }
 
 /// One bus's feedback: the rings heard now and the notches placed (IDN's `feedback` state).
@@ -606,141 +681,6 @@ pub struct CantorMarkerChange {
     #[ts(optional)]
     pub color: Option<String>,
 }
-
-/// A stem of a track: one WAV file of the track's folder and what it is.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct CantorTrackStem {
-    /// Its file in the track's folder (absent from a track as the desk read it).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub file: String,
-    /// What it is, lower case (`click`, `guide`, `drums`, `bass`, `keys`, …): the player patch
-    /// puts a role on a desk channel.
-    pub role: String,
-    /// Its name.
-    #[serde(default)]
-    pub name: String,
-    /// Its channels: 1 (mono) or 2 (stereo).
-    #[serde(default)]
-    pub channels: u16,
-}
-
-/// A section of a track (verse, chorus, bridge…).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct CantorTrackSection {
-    /// Its name ("Chorus").
-    pub name: String,
-    /// Where it starts, seconds from the track's start.
-    pub at: f64,
-    /// What it is, free text (`verse`, `chorus`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub kind: Option<String>,
-    /// Its colour (`#rrggbb`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub color: Option<String>,
-}
-
-/// Where a track's count-in comes from: its own (counted in its click stem), or the desk's
-/// click.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum CantorCountIn {
-    /// The track counts itself in (its click stem starts with the count).
-    Own,
-    /// The desk's click counts in on the click role's channel.
-    #[default]
-    Desk,
-}
-
-/// One backing track in the desk's tracks folder (`GET /cantor/tracks`): a folder of WAV stems
-/// and its `track.json`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct CantorTrack {
-    /// Its folder (what the player and a slide's "Start track" name it by).
-    pub folder: String,
-    /// Its name (`track.json`'s, else the folder's).
-    pub name: String,
-    /// Its length, seconds.
-    #[serde(default)]
-    pub seconds: f64,
-    /// Its tempo, beats a minute (none: no bars, jumps go at once).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub tempo_bpm: Option<f64>,
-    /// Beats a bar, and the note a beat is.
-    #[serde(default)]
-    pub time_signature: [u32; 2],
-    /// Where its count-in comes from.
-    #[serde(default)]
-    pub count_in: CantorCountIn,
-    /// Its stems.
-    #[serde(default)]
-    pub stems: Vec<CantorTrackStem>,
-    /// Its sections, in order.
-    #[serde(default)]
-    pub sections: Vec<CantorTrackSection>,
-    /// The WAV files in its folder.
-    #[serde(default)]
-    pub files: Vec<String>,
-    /// Its folder has a `track.json`.
-    #[serde(default)]
-    pub described: bool,
-    /// Why the player can't play it (no `track.json` yet, a stem missing, …).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub problem: Option<String>,
-}
-
-/// `GET /cantor/tracks`: the desk's tracks folder.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct CantorTracks {
-    /// The tracks, by folder name.
-    pub tracks: Vec<CantorTrack>,
-    /// Where the folder is on the server.
-    #[serde(default)]
-    pub folder: String,
-    /// Why there is nothing to list (the desk doesn't run).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub problem: Option<String>,
-}
-
-/// `PUT /cantor/tracks/{folder}`: the track's `track.json` written from what the operator
-/// entered (its stems must be WAV files of the folder).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct PutCantorTrack {
-    /// Its name (empty: the folder's).
-    pub name: String,
-    /// Its tempo, beats a minute (20–400).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub tempo_bpm: Option<f64>,
-    /// Beats a bar (1–16), and the note a beat is (2, 4, 8 or 16).
-    pub time_signature: [u32; 2],
-    /// Where its count-in comes from.
-    #[serde(default)]
-    pub count_in: CantorCountIn,
-    /// Its stems (at least one; each a WAV file of the folder, once).
-    pub stems: Vec<CantorTrackStem>,
-    /// Its sections.
-    #[serde(default)]
-    pub sections: Vec<CantorTrackSection>,
-}
-
-/// The most stems a track has.
-pub const CANTOR_MAX_STEMS: usize = 32;
-
-/// The most sections a track has.
-pub const CANTOR_MAX_SECTIONS: usize = 64;
-
-/// The largest stem file taken (bytes): 2 GiB.
-pub const CANTOR_MAX_STEM_BYTES: u64 = 2 << 30;
 
 /// The OSC port Config offers first (the admin may choose another from 1024).
 pub const CANTOR_OSC_PORT: u16 = 9000;

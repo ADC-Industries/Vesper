@@ -57,6 +57,9 @@
     </div>
   </section>
 {/if}
+{#if run?.state === "done"}
+  {#each run.notes ?? [] as n (n)}<p class="p" data-testid="run-note">{n}</p>{/each}
+{/if}
 {#if j.state === "joined" && ov.channel.problem}
   <section role="alert" class="alert bad">
     <span class="t" style="font-size:14px">Can't reach {site}'s server</span>
@@ -64,7 +67,7 @@
     <ul style="margin:0;padding-left:18px;color:var(--text-3);line-height:1.6;font-size:12.5px">
       <li>Is the server PC switched on? It's {j.server}.</li>
       <li>Is this PC's network cable in, or its Wi-Fi connected?</li>
-      {#if moved}<li>Did the server get replaced or renamed? Leave the site, then join the new server: this PC asks to join again and someone approves it in Oriel.</li>{/if}
+      {#if moved}<li>Did the server get replaced or renamed? Leave the site, then join the new server: this PC asks to join again and someone approves it in Vesper Site Manager.</li>{/if}
     </ul>
     <span class="details">{ov.channel.problem}</span>
     <div class="row">
@@ -81,7 +84,7 @@
 {:else if j.state === "waiting"}
   <section class="alert warn sticky" aria-label="Waiting for approval">
     <span class="t">Waiting for approval</span><span class="b"
-      >Ask someone to open Oriel › Site › Pairings on {j.serverName || j.server} and approve {ov.setup.machineName}{#if j.checkCode}{" "}if they see this request's check code there: <strong class="mono" style="color:var(--text);letter-spacing:.08em">{L.spaced(j.checkCode)}</strong>{/if}.</span
+      >Ask someone to open Vesper Site Manager › PCs on {j.serverName || j.server} and approve {ov.setup.machineName}{#if j.checkCode}{" "}if they see this request's check code there: <strong class="mono" style="color:var(--text);letter-spacing:.08em">{L.spaced(j.checkCode)}</strong>{/if}.</span
     >
     <div class="row"><button type="button" class="btn sm" data-act="join-cancel" onclick={() => run_(() => st.cancelJoin())}>Cancel</button></div>
   </section>

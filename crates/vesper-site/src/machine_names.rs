@@ -192,7 +192,7 @@ impl Site {
         for fp in nodes {
             let cmd = SiteCommand::Node {
                 fingerprint: fp.clone(),
-                settings: name_settings(name),
+                settings: idn_site_manager::typed::Settings(name_settings(name)),
             };
             match self.run(&actor, &cmd) {
                 Ok(_) => {
@@ -265,7 +265,7 @@ mod tests {
     fn the_name_is_the_nodes_name_setting() {
         let cmd = SiteCommand::Node {
             fingerprint: "fp-a".into(),
-            settings: name_settings("Booth Laptop"),
+            settings: idn_site_manager::typed::Settings(name_settings("Booth Laptop")),
         };
         let body = cmd.body();
         assert_eq!(body["fingerprint"], "fp-a");

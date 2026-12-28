@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CodexStatus, CollectionSummary } from "$protocol";
+import type { CodexStatus } from "$protocol";
 import type { Connection } from "@vesper/client";
 import { libraryPage } from "../../state/library.svelte";
 import { session, type OpenPresentation } from "../../state/session.svelte";
@@ -53,39 +53,5 @@ describe("typing kept from a lost edit lock (D09-1)", () => {
     await libraryPage.endEdit();
     expect(libraryPage.editState).toBeNull();
     expect(notices).toContainEqual(["error", "Typing not saved: someone else took over editing. What you typed: “The lantern sways”"]);
-  });
-});
-
-describe("a collection's details", () => {
-  it("are saved one after the other, each with the newest revision (A15-4)", async () => {
-    let rev = 1;
-    const sent: string[] = [];
-    const summary = () => ({ collection: { id: "c1", name: "Example" }, revision: `r${rev}` }) as unknown as CollectionSummary;
-    session.conn = {
-      rest: new Proxy(
-        {
-          request: async (method: string, _path: string, _body: unknown, _q: unknown, opts?: { ifMatch?: string }) => {
-            if (method !== "PUT") return undefined;
-            sent.push(opts?.ifMatch ?? "");
-            if (opts?.ifMatch !== `r${rev}`) throw new Error("stale revision");
-            rev += 1;
-            await new Promise((r) => setTimeout(r, 5));
-            return summary();
-          },
-          get: async (path: string) => (path === "/codex/collections" ? [summary()] : []),
-        } as Record<string, unknown>,
-        { get: (t, k) => t[k as string] ?? (() => Promise.resolve([])) },
-      ),
-      socket: { isOnline: true },
-      pushNotice: () => {},
-    } as unknown as Connection;
-    libraryPage.collections = [summary()];
-    const stale = libraryPage.collections[0]!;
-    // A rename on blur, then a colour clicked at once (both with the summary shown then).
-    const a = libraryPage.updateCollection(stale, { name: "Renamed" }, "Renaming");
-    const b = libraryPage.updateCollection(stale, { color: null }, "Changing the colour");
-    expect(await a).toBe(true);
-    expect(await b).toBe(true);
-    expect(sent).toEqual(["r1", "r2"]);
   });
 });

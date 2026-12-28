@@ -1,5 +1,8 @@
 # Vesper Oriel: redesign plan
 
+*(2026-12-27: the Site page left Oriel for an app of its own, Vesper Site Manager; what this plan
+says of it is history.)*
+
 Approved by the owner on 2026-11-23: every recommended answer in [section 7](#7-questions-for-the-owner)
 is accepted. Round 1 started the same day.
 

@@ -180,27 +180,45 @@ async fn position(addr: SocketAddr) -> (f64, f64) {
     (at, desk_secs(&st))
 }
 
-/// How fast the soundcheck goes, recording seconds a second of the desk's own clock, over
-/// `secs` of it (a turn of a section `len` long counted).
+/// How fast the soundcheck goes round a section `len` seconds long, in recording seconds a
+/// second of the desk's own clock, over at least `secs` of it. The way gone is added up from
+/// read to read, so any number of turns counts. A read so late that the desk ran most of a
+/// turn since the last one can't tell how many turns went by: the measure starts again.
 async fn speed(addr: SocketAddr, secs: f64, len: f64) -> f64 {
-    let (p0, c0) = position(addr).await;
     let end = Instant::now() + Duration::from_secs(30);
-    let (mut p1, c1) = loop {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let (p1, c1) = position(addr).await;
-        if c1 - c0 >= secs {
-            break (p1, c1);
-        }
+    let (mut p0, mut c0) = position(addr).await;
+    let (mut gone, mut ran) = (0.0, 0.0);
+    while ran < secs {
         assert!(
             Instant::now() < end,
-            "the desk ran {:.2} s in 30 s",
-            c1 - c0
+            "no {secs} s of the desk's clock read closely enough in 30 s ({ran:.2} s so far)"
         );
-    };
-    if p1 < p0 {
-        p1 += len;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let (p1, c1) = position(addr).await;
+        if c1 - c0 > len * 0.5 {
+            (gone, ran) = (0.0, 0.0);
+        } else {
+            // A small step back is no turn (the place is read a block early or late).
+            let step = p1 - p0;
+            gone += if step < -len * 0.5 { step + len } else { step };
+            ran += c1 - c0;
+        }
+        (p0, c0) = (p1, c1);
     }
-    (p1 - p0) / (c1 - c0)
+    gone / ran
+}
+
+/// Waits until the desk's own clock has run `secs` since `since`.
+async fn desk_runs(addr: SocketAddr, since: f64, secs: f64) {
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        let ran = desk_secs(&get_json(addr, "/api/v1/cantor").await) - since;
+        if ran >= secs {
+            return;
+        }
+        assert!(Instant::now() < end, "the desk ran {ran:.2} s in 30 s");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -239,11 +257,11 @@ async fn a_recording_is_listed_played_back_looped_renamed_and_deleted() {
     let stop = Arc::new(AtomicBool::new(false));
     let feeder = feed_tone(addr, stop.clone());
     tokio::time::sleep(Duration::from_millis(500)).await;
-    // The desk's clock just before the start and the stop, and in each one's answer (read once
-    // the command ran; the stop finishes the files first): the recording starts and stops
-    // within those, so it is no shorter than the desk ran from the start's answer to just
-    // before the stop, and no longer than from just before the start to the stop's answer.
-    let before_start = desk_secs(&get_json(addr, "/api/v1/cantor").await);
+    // The recording keeps real time: what the desk's clock skipped on a busy machine is in it
+    // as silence (`record.silence_s`). So it is no shorter than the desk ran from the start's
+    // answer to just before the stop with the silence by then, and no longer than the time that
+    // passed from just before the start to the stop's answer.
+    let before_start = Instant::now();
     let started = patch_ok(
         addr,
         json!([{"cmd": "record_start", "body": {"channels": [talk], "name": NAME}}]),
@@ -263,13 +281,16 @@ async fn a_recording_is_listed_played_back_looped_renamed_and_deleted() {
         "{}",
         text(&refused)
     );
-    tokio::time::sleep(Duration::from_millis(1700)).await;
-    let before_stop = desk_secs(&get_json(addr, "/api/v1/cantor").await);
-    let stopped = patch_ok(addr, json!([{"cmd": "record_stop"}]), "stop").await;
-    let (least, most) = (
-        before_stop - desk_secs(&started),
-        desk_secs(&stopped) - before_start,
-    );
+    // 2.5 s of the desk's own clock: by the wall clock a loaded machine records less.
+    desk_runs(addr, desk_secs(&started), 2.5).await;
+    let before_stop = get_json(addr, "/api/v1/cantor").await;
+    patch_ok(addr, json!([{"cmd": "record_stop"}]), "stop").await;
+    let most = before_start.elapsed().as_secs_f64();
+    let ran = desk_secs(&before_stop) - desk_secs(&started);
+    let silence = before_stop["desk"]["record"]["silence_s"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("the silence: {}", before_stop["desk"]["record"]));
+    let least = ran + silence;
     // The stage goes silent.
     stop.store(true, Ordering::SeqCst);
     feeder.await.unwrap();
@@ -298,15 +319,15 @@ async fn a_recording_is_listed_played_back_looped_renamed_and_deleted() {
     );
     let secs = r["seconds"].as_f64().unwrap();
     assert!(
-        least > 0.0,
-        "the desk's clock stood still while it recorded: {least} s"
+        ran > 0.0,
+        "the desk's clock stood still while it recorded: {ran} s"
     );
     // A block or two either way (the clock is counted on the desk's output, a block behind
     // its mixing; `seconds` in hundredths).
     assert!(
         least - 0.02 <= secs && secs <= most + 0.02,
-        "recorded {secs:.3} s; the desk ran {least:.3} s to {most:.3} s from the start to the \
-         stop: {r}"
+        "recorded {secs:.3} s; the desk ran {ran:.3} s and filled {silence:.3} s with silence \
+         before the stop, {most:.3} s passed: {r}"
     );
     // A 32-bit float mono track of that length, at least.
     assert!(
@@ -323,7 +344,7 @@ async fn a_recording_is_listed_played_back_looped_renamed_and_deleted() {
         "the media browser lists the recording: {lib}"
     );
 
-    // Its waveform: the tone at half scale (about 64 of 127).
+    // Its waveform: the tone at half scale (about 64 of 127), but for the silence filled in.
     let w = get_json(
         addr,
         &format!("/api/v1/cantor/peaks?recording={NAME_Q}&points=100"),
@@ -337,7 +358,7 @@ async fn a_recording_is_listed_played_back_looped_renamed_and_deleted() {
         .collect();
     assert!(!max.is_empty() && max.len() <= 101, "{w}");
     assert!(
-        max.iter().filter(|m| **m >= 50).count() > max.len() / 2,
+        max.iter().filter(|m| **m >= 50).count() as f64 > max.len() as f64 * ran / secs / 2.0,
         "{w}"
     );
     let one = get_json(
@@ -421,7 +442,8 @@ async fn a_recording_is_listed_played_back_looped_renamed_and_deleted() {
     // The section loop at 0.5×: half the speed of 1×, so a turn lasts twice as long.
     // Both speeds are measured on the section loop, so the playback never reaches the
     // recording's end while a busy box catches up (seen: 0.014 s/s at 1×, the playback over).
-    let (from, to) = (0.1, secs - 0.1);
+    // The section is as long however much silence a busy machine's recording took in.
+    let (from, to) = (0.1, (secs - 0.1).min(2.6));
     patch_ok(
         addr,
         json!([{"cmd": "soundcheck_loop", "body": {"from": from, "to": to, "speed": 1.0, "on": true}}]),

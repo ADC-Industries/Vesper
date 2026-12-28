@@ -1,5 +1,5 @@
-//! What a web admin panel reads about the server and its machine (README, "The server's
-//! machine (for a web admin panel)"): its outputs' live status (`GET /api/v1/outputs/status`),
+//! What Vesper Site Manager reads about the server and its machine (README, "The server's
+//! machine (for Vesper Site Manager)"): its outputs' live status (`GET /api/v1/outputs/status`),
 //! the machine's GPU, network and storage (`GET /api/v1/server/machine`, admins) and logs
 //! (`GET /api/v1/server/log`, the Launcher's through `GET /api/v1/server-machine/log`).
 

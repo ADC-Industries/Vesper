@@ -22,11 +22,11 @@
 //! pages which apps are open in this session ([`tell_open_apps`]: every two seconds, when either
 //! is shown and after a Launch or Open), from a process list read in-process (Linux: `/proc`;
 //! Windows: the process snapshot, this Windows session's only) matched against the apps' own
-//! programs; the pages then say "Open" for those and their button opens the window. `open-url` (Site settings, from the flyout or the window) opens the
-//! site's settings on the desktop with the system's opener: the service runs as SYSTEM/root and
-//! can't, so the tray, in the person's session, does. It opens only Oriel's `vesper-oriel://site`
-//! and `vesper-oriel://open` links and the server's web control (`http(s)://<server>:<port>/…`),
-//! at the server on this PC or the site's server this PC is joined to ([`open_target`]). The
+//! programs; the pages then say "Open" for those and their button opens the window. `open-url`
+//! (Site settings, from the flyout or the window) opens the site's settings on the desktop with
+//! the system's opener: the service runs as SYSTEM/root and can't, so the tray, in the person's
+//! session, does. It opens only `vesper-site-manager://open` links and the server's own copy of
+//! that app (`http(s)://<server>:<port>/admin/`), at the server on this PC or the site's server this PC is joined to ([`open_target`]). The
 //! window's page is loaded with `?in=tray` so that it sends its links here.
 //!
 //! An app's update that waits until the app is closed (Windows: `needsClose`, the overview's
@@ -168,7 +168,7 @@ fn post_json(addr: SocketAddr, path: &str, body: &str) -> bool {
 
 /// Where `product`'s installer puts its program (`windows`: under `program_files`, the 64-bit
 /// Program Files folder, in the app's own folder; Linux: `/usr/bin`), for the apps the tray
-/// opens: Vesper Oriel, Vesper Transept, Vesper Cantor | Live. `None`: no app the tray knows.
+/// opens: Vesper Oriel, Vesper Site Manager, Vesper Transept, Vesper Cantor | Live. `None`: no app the tray knows.
 fn known_program_in(
     product: &str,
     windows: bool,
@@ -177,6 +177,7 @@ fn known_program_in(
     // (Cantor | Live's installer keeps the product name "Vesper Cantor".)
     let folder = match product {
         "vesper-oriel" => "Vesper Oriel",
+        "vesper-site-manager" => "Vesper Site Manager",
         "vesper-transept" => "Vesper Transept",
         "vesper-cantor" => "Vesper Cantor",
         _ => return None,
@@ -212,7 +213,12 @@ fn same_program(a: &std::path::Path, b: &std::path::Path, windows: bool) -> bool
 }
 
 /// The apps the tray opens and tells apart as open ([`known_program_in`]).
-const APPS: [&str; 3] = ["vesper-oriel", "vesper-transept", "vesper-cantor"];
+const APPS: [&str; 4] = [
+    "vesper-oriel",
+    "vesper-site-manager",
+    "vesper-transept",
+    "vesper-cantor",
+];
 
 /// Which of the apps are open: those whose own program ([`known_program_in`]: the installer's,
 /// never another copy of it) is among `running` (the programs running in this session).
@@ -641,9 +647,10 @@ fn is_site_server(host: &str, port: u16, site: Option<&(String, u16)>) -> bool {
 }
 
 /// What `/tray/do/open-url?u=<link>` may open (`site`: the site's server, [`site_server`]):
-/// Oriel's `vesper-oriel://site` or `vesper-oriel://open` (its `?server=`, when given, the
-/// server on this PC or the site's), or the web control of the server on this PC or the site's
-/// (`http(s)://<server>:<port>/`, any `#/page`). Nothing else: no other scheme, host, port, path
+/// Vesper Site Manager's `vesper-site-manager://open` (its `?server=`, when given, the server on
+/// this PC or the site's), or Vesper Site Manager in the browser, from the server on this PC or the
+/// site's (`http(s)://<server>:<port>/admin/`), or Google's sign-in page (a restore from Google
+/// Drive: `https://accounts.google.com/o/oauth2/…`). Nothing else: no other scheme, host, port, path
 /// or user name. `None`: refused.
 fn open_target(link: &str, site: Option<&(String, u16)>) -> Option<Url> {
     let url = Url::parse(link).ok()?;
@@ -651,9 +658,9 @@ fn open_target(link: &str, site: Option<&(String, u16)>) -> Option<Url> {
         return None;
     }
     match url.scheme() {
-        "vesper-oriel" => {
+        "vesper-site-manager" => {
             let page = url.host_str()?;
-            if !matches!(page, "site" | "open") || !matches!(url.path(), "" | "/") {
+            if page != "open" || !matches!(url.path(), "" | "/") {
                 return None;
             }
             for (k, v) in url.query_pairs() {
@@ -670,10 +677,13 @@ fn open_target(link: &str, site: Option<&(String, u16)>) -> Option<Url> {
             }
             Some(url)
         }
+        "https" if url.host_str() == Some("accounts.google.com") => {
+            (url.port().is_none() && url.path().starts_with("/o/oauth2/")).then_some(url)
+        }
         "http" | "https" => {
             let host = url.host_str()?;
             let port = url.port_or_known_default()?;
-            (url.path() == "/" && url.query().is_none() && is_site_server(host, port, site))
+            (url.path() == "/admin/" && url.query().is_none() && is_site_server(host, port, site))
                 .then_some(url)
         }
         _ => None,
@@ -1154,47 +1164,59 @@ mod tests {
     }
 
     #[test]
-    fn open_url_opens_only_oriel_and_the_servers_web_control() {
+    fn open_url_opens_only_vesper_site_manager() {
         let site = ("192.0.2.10".to_string(), 5555);
         let ok = |l: &str| open_target(l, Some(&site)).is_some();
         let alone = |l: &str| open_target(l, None).is_some();
-        // Oriel's links (the page's, with `?server=` encoded or not).
-        assert!(ok("vesper-oriel://site?server=192.0.2.10%3A5555"));
-        assert!(ok("vesper-oriel://site?server=127.0.0.1%3A5555"));
-        assert!(ok("vesper-oriel://site?server=192.0.2.10"));
-        assert!(ok("vesper-oriel://site"));
-        assert!(ok("vesper-oriel://open"));
-        assert!(alone("vesper-oriel://site?server=127.0.0.1:5555"));
-        // The web control of this PC's server or the site's.
-        assert!(ok("http://127.0.0.1:5555/#/site"));
-        assert!(ok("http://192.0.2.10:5555/#/site"));
-        assert!(ok("https://192.0.2.10:5555/#/site"));
-        assert!(alone("http://127.0.0.1:5555/#/site"));
+        // Site Manager's links (the page's, with `?server=` encoded or not).
+        assert!(ok("vesper-site-manager://open?server=192.0.2.10%3A5555"));
+        assert!(ok("vesper-site-manager://open?server=127.0.0.1%3A5555"));
+        assert!(ok("vesper-site-manager://open?server=192.0.2.10"));
+        assert!(ok("vesper-site-manager://open"));
+        assert!(alone("vesper-site-manager://open?server=127.0.0.1:5555"));
+        // In the browser, from this PC's server or the site's.
+        assert!(ok("http://127.0.0.1:5555/admin/"));
+        assert!(ok("http://192.0.2.10:5555/admin/"));
+        assert!(ok("https://192.0.2.10:5555/admin/"));
+        assert!(alone("http://127.0.0.1:5555/admin/"));
+        // Google's sign-in page.
+        assert!(alone(
+            "https://accounts.google.com/o/oauth2/auth?client_id=x&scope=drive.file"
+        ));
         // Nothing else.
         for bad in [
+            "https://accounts.google.com/",
+            "http://accounts.google.com/o/oauth2/auth",
+            "https://accounts.google.com:8443/o/oauth2/auth",
+            "https://accounts.google.com.example.com/o/oauth2/auth",
             "https://example.com/",
             "http://192.0.2.10:5555/api/v1/site",
-            "http://192.0.2.10:5555/?x=1#/site",
-            "http://192.0.2.10:8080/#/site",
-            "http://192.0.2.10/#/site",
-            "http://192.0.2.11:5555/#/site",
-            "http://user@192.0.2.10:5555/#/site",
-            "http://127.0.0.1:5556/#/site",
+            "http://192.0.2.10:5555/admin/?x=1",
+            "http://192.0.2.10:8080/admin/",
+            "http://192.0.2.10/admin/",
+            "http://192.0.2.11:5555/admin/",
+            "http://user@192.0.2.10:5555/admin/",
+            "http://127.0.0.1:5556/admin/",
             "file:///etc/passwd",
             "javascript:alert(1)",
-            "vesper-oriel://site?server=203.0.113.5%3A5555",
-            "vesper-oriel://site?server=192.0.2.10%3A9999",
-            "vesper-oriel://site?other=1",
-            "vesper-oriel://library",
-            "vesper-oriel://site/x",
+            "vesper-site-manager://open?server=203.0.113.5%3A5555",
+            "vesper-site-manager://open?server=192.0.2.10%3A9999",
+            "vesper-site-manager://open?other=1",
+            "vesper-site-manager://pcs",
+            "vesper-oriel://open",
+            "http://192.0.2.10:5555/",
+            "http://192.0.2.10:5555/admin",
+            "vesper-site-manager://open/x",
             "ms-settings:network",
             "not a url",
         ] {
             assert!(!ok(bad), "{bad} was allowed");
         }
         // Without a site, only this PC's server.
-        assert!(!alone("http://192.0.2.10:5555/#/site"));
-        assert!(!alone("vesper-oriel://site?server=192.0.2.10%3A5555"));
+        assert!(!alone("http://192.0.2.10:5555/admin/"));
+        assert!(!alone(
+            "vesper-site-manager://open?server=192.0.2.10%3A5555"
+        ));
     }
 
     #[test]
@@ -1247,6 +1269,11 @@ mod tests {
         assert_eq!(
             known_program_in("vesper-transept", false, pf).unwrap(),
             std::path::PathBuf::from("/usr/bin/vesper-transept")
+        );
+        assert_eq!(
+            known_program_in("vesper-site-manager", true, pf).unwrap(),
+            pf.join("Vesper Site Manager")
+                .join("vesper-site-manager.exe")
         );
         assert_eq!(known_program_in("vesper", true, pf), None);
         let w = |s: &str| std::path::PathBuf::from(s);

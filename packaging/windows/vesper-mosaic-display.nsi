@@ -69,7 +69,7 @@ VIAddVersionKey "LegalCopyright" "MIT OR Apache-2.0; FFmpeg: LGPL"
 
 !define MUI_ICON "${STAGE}\vesper-mosaic-display.ico"
 !define MUI_UNICON "${STAGE}\vesper-mosaic-display.ico"
-!define MUI_FINISHPAGE_TEXT "Vesper Mosaic Display starts when $DisplayUser signs in (scheduled task $\"${TASK}$\") and shows its screens full screen on this PC's monitors. Add it to the site in Vesper Oriel (Site > Displays), or let the Vesper Launcher's display box role do it.$\r$\n$\r$\nAutomatic sign-in is needed: Windows shows no picture from a service, so after a restart this PC must sign in to $DisplayUser by itself. Set it in Windows' account settings (netplwiz: untick $\"Users must enter a user name and password$\"), or with Sysinternals Autologon.$\r$\n$\r$\nDiagnostics and the log are in the Start menu ($\"Vesper Mosaic Display$\")."
+!define MUI_FINISHPAGE_TEXT "Vesper Mosaic Display starts when $DisplayUser signs in (scheduled task $\"${TASK}$\") and shows its screens full screen on this PC's monitors. Add it to the site in Vesper Site Manager > Displays, or let the Vesper Launcher's display box role do it.$\r$\n$\r$\nAutomatic sign-in is needed: Windows shows no picture from a service, so after a restart this PC must sign in to $DisplayUser by itself. Set it in Windows' account settings (netplwiz: untick $\"Users must enter a user name and password$\"), or with Sysinternals Autologon.$\r$\n$\r$\nDiagnostics and the log are in the Start menu ($\"Vesper Mosaic Display$\")."
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_NOTCHECKED
 !define MUI_FINISHPAGE_RUN_TEXT "Open Windows' account settings to set up the automatic sign-in"

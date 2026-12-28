@@ -108,7 +108,7 @@ pub enum CodexRole {
     Unknown,
 }
 
-/// Which Codex a Vesper box in a site shows (set per box in Site ▸ Devices on the site's
+/// Which Codex a Vesper box in a site shows (set per box in Vesper Site Manager ▸ Devices on the site's
 /// server; a newly joined box uses the site server's until set otherwise). Every Vesper keeps
 /// its own Codex either way: `site` copies one collection of the site server's Codex and shows
 /// it (role `client`, its own Codex dormant meanwhile); `own` shows its own Codex (role `host`)

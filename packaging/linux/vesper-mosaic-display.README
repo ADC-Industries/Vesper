@@ -2,7 +2,7 @@ Vesper Mosaic Display: the program on a Mosaic display box.
 
 It shows the site's sources (IDN Open Protocol, compatible with NDI(R)) full screen on the
 box's displays with kernel mode setting (no desktop), and is managed by the site's Vesper
-server (Site > Displays) through its API: https://<box>:5557/api/v1/ (site tokens only) and
+server (Oriel > Screens) through its API: https://<box>:5557/api/v1/ (site tokens only) and
 http://127.0.0.1:5558/api/v1/ (read-only for the Vesper Launcher, and the join code).
 
   systemctl enable --now vesper-mosaic-display   the Launcher's display box role does this

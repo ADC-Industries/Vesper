@@ -65,7 +65,7 @@ export interface LinkOptions {
   /**
    * On the server machine itself (the server answers `GET /server` without a key with
    * `auth: "local"`), connect as the trusted local machine, without a key, even when a key is
-   * saved for the server: the web admin panel opened there is the site's admin as the server
+   * saved for the server: Vesper Site Manager opened there is the site's admin as the server
    * machine, whatever PC role a key saved in that browser has. Oriel keeps using its key (its
    * PC's identity: its name and role in the site, its presence) and leaves this off.
    */

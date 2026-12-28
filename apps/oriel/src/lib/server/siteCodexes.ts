@@ -1,6 +1,6 @@
 // Several Codexes in one site (crates/protocol/README.md, "Several Codexes"): every Vesper
 // server keeps its own Codex; the site's are the site server's and those of the boxes set to
-// show their own (Site ▸ Devices). There is no main Codex: each Oriel picks the one its
+// show their own (Vesper Site Manager ▸ Devices). There is no main Codex: each Oriel picks the one its
 // library works on, by connecting to the server that holds it (the site key works on every
 // server of the site), and remembers the choice on this computer. Plain TypeScript, unit
 // tested.

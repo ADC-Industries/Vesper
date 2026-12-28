@@ -1,5 +1,5 @@
-//! What the web admin panel reads about the server and its machine (README, "The server's
-//! machine (for a web admin panel)"):
+//! What Vesper Site Manager reads about the server and its machine (README, "The server's
+//! machine (for Vesper Site Manager)"):
 //!
 //! - `GET /outputs/status`: every output binding (switched off too) and command-line output,
 //!   with its screen and live status; any client;

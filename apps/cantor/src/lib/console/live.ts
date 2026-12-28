@@ -1,11 +1,10 @@
-// Cantor Live 2 on the Console: the auto-mix, a channel following a camera (audio follows
-// video), the starters and feedback detection. Commands are the engine's own (`desk
-// {automix}`, a channel's `automix`, `automix_weight`, `follows`; a bus's `feedback`,
-// `feedback_clear`, `starter`) and Vesper's `starters_dismiss`; the switcher, the feedback and
-// the new desk's offer come in Vesper's status (`CantorStatus.switcher`, `.feedback`,
-// `.offerStarters`). Pure (unit tested).
+// Cantor Live 2 on the Console: the auto-mix, the starters and feedback detection. Commands are
+// the engine's own (`desk {automix}`, a channel's `automix`, `automix_weight`; a bus's
+// `feedback`, `feedback_clear`, `starter`) and Vesper's `starters_dismiss`; the feedback and the
+// new desk's offer come in Vesper's status (`CantorStatus.feedback`, `.offerStarters`). Pure
+// (unit tested).
 
-import type { CantorCommand, CantorFeedback, CantorSwitcher } from "$protocol";
+import type { CantorCommand, CantorFeedback } from "$protocol";
 import { busAddress, channelCmd } from "./commands";
 import type { BusKind } from "./desk";
 
@@ -39,8 +38,6 @@ export const automixCmd = (on: boolean): CantorCommand => ({ cmd: "desk", body: 
 export const channelAutomixCmd = (n: number, on: boolean): CantorCommand => channelCmd(n, { automix: on });
 /** A channel's weight in the auto-mix, dB (−12 … +12, whole dB). */
 export const automixWeightCmd = (n: number, db: number): CantorCommand => channelCmd(n, { automix_weight: Math.round(Math.max(-12, Math.min(12, db))) });
-/** The camera channel `n` follows ("" : none). */
-export const followsCmd = (n: number, camera: string): CantorCommand => channelCmd(n, { follows: camera });
 export function feedbackModeCmd(kind: BusKind, index: number, mode: FeedbackMode): CantorCommand {
   const { cmd, address } = busAddress(kind, index);
   return { cmd, body: { ...address, feedback: mode } };
@@ -101,20 +98,3 @@ export function readStarters(desk: unknown): Starter[] {
 
 /** The snapshot the server keeps of the desk before starter `name` (its first choice). */
 export const beforeStarterName = (name: string) => `Before ${name.trim()}`;
-
-/** Channel `n`'s camera control: what it shows and whether it can be used. */
-export function cameraChoice(switcher: CantorSwitcher | null | undefined, follows: string): { cameras: string[]; disabled: boolean; note: string } {
-  if (!switcher) {
-    return {
-      cameras: follows ? [follows] : [],
-      disabled: true,
-      note: follows ? `Follows “${follows}”, but this server runs no switcher now: the channel stays up. Turn Transept on to switch it with the camera.` : "This server runs no switcher (Transept is off), so a channel can’t follow a camera.",
-    };
-  }
-  const cameras = follows && !switcher.cameras.includes(follows) ? [...switcher.cameras, follows] : switcher.cameras;
-  return {
-    cameras,
-    disabled: false,
-    note: switcher.cameras.length ? "The channel opens while its camera is on air and closes when it isn’t." : "Transept has no cameras yet.",
-  };
-}

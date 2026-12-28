@@ -29,6 +29,8 @@
 //   {"restoreConflict": true|false}       a version's restore with `rev` answers that `409` too
 //   {"duplicates": "some"|"none"}         `GET /codex/library/duplicates`: two files with copies
 //                                          (one on a read-only share), or none
+//   {"storageLeft": 12000000000|null}     the disk's room for media before the server's reserve
+//                                          (`GET /codex/storage`); null: plenty
 // Lane LIB-UI: Booth A's media carry library item states ("Soft Bokeh" not on this box,
 // "Meadow Haze" fetching), `GET /codex/library/{id}[/versions]`, a version's restore, the
 // duplicates and the merge.
@@ -435,6 +437,7 @@ export default function libraryRoutes(ctx) {
   let relinkConflict = false;
   let restoreConflict = false;
   let dupMode = "some";
+  let storageLeft = null;
   let dupMerged = new Set();
   /** G15: this show box's own, dormant collection and its upload (null: none). */
   let dormant = null;
@@ -716,6 +719,7 @@ export default function libraryRoutes(ctx) {
         if (typeof b.relinkConflict === "boolean") relinkConflict = b.relinkConflict;
         if (typeof b.restoreConflict === "boolean") restoreConflict = b.restoreConflict;
         if (b.duplicates) dupMode = b.duplicates;
+        if (b.storageLeft !== undefined || b.reset) storageLeft = b.storageLeft ?? null;
         if (b.reset) {
           relinkConflict = restoreConflict = false;
           dupMode = "some";
@@ -967,7 +971,7 @@ export default function libraryRoutes(ctx) {
       }
       if (path === "/codex/storage" && m === "GET") {
         return json(res, 200, {
-          disk: { total: 2_000_000_000_000, available: 1_400_000_000_000, keepFree: 100_000_000_000 },
+          disk: { total: 2_000_000_000_000, available: storageLeft === null ? 1_400_000_000_000 : 100_000_000_000 + storageLeft, keepFree: 100_000_000_000 },
           collections: codex.collections.map((c) => {
             const media = codex.content[c.id].media;
             return { collection: c.id, name: c.name, documents: 40, documentBytes: 300_000, mediaBytes: media.length * 48_000_000, uniqueMediaBytes: media.length * 30_000_000, assets: media.length, missing: media.filter((x) => x.availability === "missing").length };

@@ -3,7 +3,6 @@
 // the site-wide channels, and the video walls.
 
 import type {
-  DiagReport,
   DisplayMode,
   MosaicChannel,
   MosaicFeed,
@@ -14,14 +13,13 @@ import type {
   MosaicTestPattern,
   MosaicWall,
   PostMosaicTv,
-  PutMosaicBox,
   PutMosaicChannel,
   PutMosaicPower,
   PutMosaicPowerSchedule,
   PutMosaicWall,
 } from "$protocol";
 import type { RestClient } from "@vesper/client";
-import { raw, type RawAuth } from "./codexBackups";
+import { raw, type RawAuth } from "@vesper/client/site";
 
 const enc = encodeURIComponent;
 
@@ -33,7 +31,6 @@ export class MosaicClient {
   }
 
   state = () => this.rest.get<MosaicState>("/mosaic");
-  putBox = (machine: string, body: PutMosaicBox) => this.rest.request<MosaicState>("PUT", `/mosaic/boxes/${enc(machine)}`, body);
   forgetBox = (machine: string) => this.rest.request<void>("DELETE", `/mosaic/boxes/${enc(machine)}`);
   setFeed = (machine: string, n: number, feed: MosaicFeed) => this.rest.request<MosaicState>("PUT", this.screen(machine, n, "feed"), feed);
   setSettings = (machine: string, n: number, s: MosaicScreenSettings) => this.rest.request<MosaicState>("PUT", this.screen(machine, n, "settings"), s);
@@ -67,10 +64,6 @@ export class MosaicClient {
   askTv = (machine: string, n: number, body: PostMosaicTv) => this.rest.request<MosaicState>("POST", this.screen(machine, n, "tv"), body);
   setPowerSchedule = (body: PutMosaicPowerSchedule) => this.rest.request<MosaicState>("PUT", "/mosaic/power-schedule", body);
   deleteLogo = () => this.rest.request<void>("DELETE", "/mosaic/logo");
-  /** A Vesper Mosaic Display box's diagnostics, fetched from the box now (operators):
-   * its "Display box" section and IDN's network checks on it (`idnPending`: ask again soon). */
-  boxDiagnostics = (machine: string) =>
-    this.rest.request<DiagReport>("GET", `/mosaic/boxes/${enc(machine)}/diagnostics`, undefined, undefined, { timeoutMs: 20_000 });
   /** A Vesper Mosaic Display box's sound cards, fetched from the box now (operators; `409`:
    * the box can't play sound), for a screen's sound. */
   soundDevices = (machine: string) => this.rest.request<MosaicSoundDevices>("GET", `/mosaic/boxes/${enc(machine)}/sound/devices`);

@@ -3702,10 +3702,10 @@ async fn the_site_server_gives_its_own_node_a_code_on_a_code_site() {
     drop(server);
 }
 
-/// The server's own Node removed in Site ▸ Devices: the server hands it a new code by itself
+/// The server's own Node removed in Vesper Site Manager ▸ Devices: the server hands it a new code by itself
 /// (no admin call; on the real hosted Node `join_own_site` first forgets the revoked
 /// membership it still remembers, `mosaic::forget_revoked`). The Site Manager refuses a
-/// removed machine until an admin allows it again (Site ▸ Devices ▸ Allow), and the server
+/// removed machine until an admin allows it again (Vesper Site Manager ▸ Devices ▸ Allow), and the server
 /// doesn't undo the admin's removal: once allowed, the Node gets in with the server's code.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_site_server_lets_its_own_node_in_again_after_it_was_removed() {
@@ -3764,7 +3764,7 @@ async fn the_site_server_lets_its_own_node_in_again_after_it_was_removed() {
         matches!(s, TrustState::Enrolled { .. })
     })
     .await;
-    // Removed in Site ▸ Devices.
+    // Removed in Vesper Site Manager ▸ Devices.
     ok(
         &call(
             addr,

@@ -116,6 +116,28 @@ impl<W: Write> Write for Tee<W> {
     }
 }
 
+/// The log writer of one of the server's programs: `1` is its name, before each line kept in
+/// [`global`] (the starter writes it before each line it writes).
+pub struct Named<W>(pub W, pub &'static str);
+
+impl<W: Write> Write for Named<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.0.write(buf)?;
+        // (The log writes whole lines.)
+        let mut kept = Vec::with_capacity(n + 16);
+        for line in buf[..n].split_inclusive(|b| *b == b'\n') {
+            kept.extend_from_slice(format!("[{}] ", self.1).as_bytes());
+            kept.extend_from_slice(line);
+        }
+        global().push(&kept);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

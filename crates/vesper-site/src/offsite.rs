@@ -5,8 +5,8 @@
 //!
 //! - **Made by IDN as a token that waits** (`link::server::SiteManager::mint_token_waiting`;
 //!   never a plain `mint_token`, which would be an approval in itself): the machine that uses
-//!   it gets no certificate and is sent nothing; its join is a request, listed in Site ▸
-//!   Pairings (`j<n>`, [`crate::pairing`]) from IDN's `JoinWaiting` event. Approved there,
+//!   it gets no certificate and is sent nothing; its join is a request, listed in Vesper Site Manager ▸
+//!   PCs (`j<n>`, [`crate::pairing`]) from IDN's `JoinWaiting` event. Approved there,
 //!   IDN admits it (`admit_waiting`) and it joins at its next asking; denied, its token taken
 //!   back while it asks, or unanswered for an hour, IDN refuses it (`refuse_waiting`) and it
 //!   stops asking. One machine may ask with a token, only until it ends
@@ -169,12 +169,12 @@ impl Site {
             if !self.has_public_link_url(&link.public_urls()) {
                 return Err(api_err(
                     ErrorCode::Conflict,
-                    "Set up remote access first (Site ▸ Remote access: a public address): without one, a machine outside the site's network can't reach the site with the token",
+                    "Set up remote access first (Vesper Site Manager ▸ Remote access: a public address): without one, a machine outside the site's network can't reach the site with the token",
                 ));
             }
             let tags = BTreeMap::from([(LINK_OFFSITE_TAG.to_string(), "admin".to_string())]);
             // A token that waits: the machine that uses it only asks, and joins once a
-            // person approves it in Site ▸ Pairings. Never a plain token here.
+            // person approves it in Vesper Site Manager ▸ PCs. Never a plain token here.
             let (token, rec) = link
                 .mint_token_waiting(name, tags, Duration::from_secs(u64::from(hours) * 3600))
                 .map_err(|e| api_err(ErrorCode::BadRequest, e.to_string()))?;
@@ -365,7 +365,7 @@ fn offsite_verdict(listed: Option<(bool, &BTreeMap<String, String>)>) -> Result<
 pub struct OffSiteMachine {
     /// Its fingerprint.
     pub fingerprint: String,
-    /// The token's name (its id when it has none), as Site ▸ Pairings marks the request.
+    /// The token's name (its id when it has none), as Vesper Site Manager ▸ PCs marks the request.
     pub token: String,
 }
 

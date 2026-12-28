@@ -40,7 +40,7 @@ pcId: string,
  */
 role?: PcRole, 
 /**
- * The id of this machine's Launcher key in the site (Site ▸ API keys).
+ * The id of this machine's Launcher key in the site (Vesper Site Manager ▸ Security).
  */
 launcherKey: string, 
 /**

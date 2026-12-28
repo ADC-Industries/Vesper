@@ -13,9 +13,5 @@ export const APP_FULL_NAME = `${FAMILY_NAME} ${APP_NAME}`;
 /** localStorage key prefix. */
 export const STORAGE_PREFIX = "oriel.";
 
-/** The prefix used before the rename; keys found under it are moved to `STORAGE_PREFIX`.
- * TODO: drop one release after the rename. */
-export const LEGACY_STORAGE_PREFIX = "stage.";
-
 /** Client name sent with `hello` and pairing requests. */
 export const CLIENT_NAME = APP_FULL_NAME;

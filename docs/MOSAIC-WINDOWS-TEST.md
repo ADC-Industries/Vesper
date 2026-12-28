@@ -88,7 +88,7 @@ has run it on Windows yet. Plan about 45 minutes. Note what fails, with the box'
    adapter, "screen saver off while the box runs", the loopback and HTTPS ports, no errors.
    Start menu ▸ Vesper Mosaic Display ▸ diagnostics opens the box's report in the browser
    (open it from the administrator account, or from `display` with a keyboard).
-3. Oriel ▸ Site ▸ Displays: add the box to the site (or part 3 does it), give a screen a feed.
+3. Oriel ▸ Screens ▸ Displays: add the box to the site (or part 3 does it), give a screen a feed.
    **Look for:** the source full screen; Fit / Fill / Stretch, rotation and overscan as on
    Linux; the box panel shows no warning (`http://127.0.0.1:5558/api/v1/state` on the box says
    `"displays": "window"`).
@@ -117,12 +117,12 @@ has run it on Windows yet. Plan about 45 minutes. Note what fails, with the box'
 
 1. Uninstall the box (part 1 step 10 left the state folder: that's fine). With the
    automatic sign-in to `display` set, install the Vesper Launcher as the administrator and
-   join the site in its wizard. Upload the box's installer and its `.minisig` to Oriel ▸ Site ▸
+   join the site in its wizard. Upload the box's installer and its `.minisig` to Vesper Site Manager ▸
    Updates (or let the server bring the release from GitHub).
 2. Choose the role "Display box". **Look for:** the role's text and its note ask for the
    automatic sign-in; the steps: stop the Vesper server, install Vesper Mosaic Display, start
    it "(at the display account's automatic sign-in)", join the site. All done within about two
-   minutes, the box in Oriel's Site ▸ Displays with the Launcher's machine ID
+   minutes, the box in Oriel's Screens ▸ Displays with the Launcher's machine ID
    (`%ProgramData%\Vesper Mosaic Display\launcher\launcher-machine-id` holds it).
 3. The task runs for `display` (the installer, run silently by the Launcher as SYSTEM, took the
    automatic sign-in's account). If `display` isn't signed in at that moment, the start step

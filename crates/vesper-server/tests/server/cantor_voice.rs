@@ -82,11 +82,14 @@ async fn voice_channel(server: &RunningServer, name: &str) -> Value {
     let site = server.shared.site.clone();
     let name = name.to_string();
     tokio::task::spawn_blocking(move || {
-        vesper_server::cantor::voice::VoiceApi::of(&site)
-            .expect("Voice's API")
-            .channel(&name)
-            .expect("Voice's channels")
-            .unwrap_or(Value::Null)
+        vesper_server::cantor::voice::VoiceApi::of(
+            site.voice_admin()
+                .map(|(base, key)| vesper_server::cantor::VoiceAdmin { base, key }),
+        )
+        .expect("Voice's API")
+        .channel(&name)
+        .expect("Voice's channels")
+        .unwrap_or(Value::Null)
     })
     .await
     .unwrap()

@@ -59,7 +59,8 @@
 //! features, render notes) and one missing-media summary per presentation opened or
 //! triggered, instead of one notice per file ([`Diagnostics`]). Audience / stage screens can be
 //! switched off per role: they keep sending, black (see [`show`]). The built control UI can be
-//! served at `/` ([`ServerConfig::ui_dir`]).
+//! served at `/` ([`ServerConfig::ui_dir`]), and Vesper Site Manager at `/admin/`
+//! ([`ServerConfig::site_manager_ui`]).
 //!
 //! - [`playback`]: video playback (players decoding ahead with VA-API, media clocks, end
 //!   behaviour, fades, transport); the engine renders video screens every tick and runs layer
@@ -93,13 +94,14 @@
 pub mod actor;
 pub mod api;
 pub mod audio_inputs;
-pub mod cantor;
 pub mod captions;
 pub mod ccli;
+pub mod cloud_restore;
 pub mod codex;
 pub mod communication;
 pub mod config;
 pub mod content;
+pub mod desk;
 pub mod displays;
 pub mod doc_times;
 pub mod edit;
@@ -119,14 +121,17 @@ pub mod live_sources;
 pub mod log_tail;
 pub mod look_import;
 pub mod machine;
+pub mod media_worker;
 pub mod mosaic;
 pub mod outputs;
 pub mod own_address;
 pub mod playback;
 pub mod presence;
 pub mod preview;
+pub mod programs;
 pub mod releases;
 pub mod remote_compat;
+pub mod service_on;
 pub mod show;
 pub mod showdocs;
 pub mod signage;
@@ -148,6 +153,8 @@ pub mod ws;
 pub use vesper_core::lock;
 pub use vesper_site as site;
 pub use vesper_site::auth;
+// Vesper Cantor's desk has its own crate (`crates/vesper-desk`); this server's side is [`desk`].
+pub use vesper_desk as cantor;
 // The Codex's crate (`crates/vesper-codex`) holds the documents' loading and atomic writes too.
 pub use vesper_codex::{data, store};
 
@@ -192,6 +199,9 @@ pub struct ServerConfig {
     pub mdns: bool,
     /// Built control UI to serve at `/` (`None` = no UI; `/` answers 404).
     pub ui_dir: Option<PathBuf>,
+    /// Built Vesper Site Manager to serve at `/admin/` (`None` = `admin` in [`Self::ui_dir`], as
+    /// the packages have it).
+    pub site_manager_ui: Option<PathBuf>,
     /// Audio device to use instead of the machine's audio device configuration (`""` = none).
     pub audio_device: Option<String>,
     /// The site's Site Manager module (see [`site`]).
@@ -230,6 +240,8 @@ pub struct ServerConfig {
     /// The IDN Nodes Mosaic works with (`None`: the Site Manager's only, never this machine's
     /// own Node, as in tests; the `vesper` binary passes [`mosaic::IdnNodes`] with it).
     pub mosaic_nodes: Option<Arc<dyn mosaic::Nodes>>,
+    /// How the server's programs do ([`programs`]; `None`: this process is all of it).
+    pub programs: programs::Programs,
     /// How PowerPoint imports draw slide pictures for what isn't editable (default: LibreOffice
     /// when installed, see [`pptx_import::render::Renderer::Auto`]).
     pub slide_pictures: pptx_import::render::Renderer,
@@ -262,6 +274,7 @@ impl ServerConfig {
             trust_localhost: true,
             mdns: true,
             ui_dir: None,
+            site_manager_ui: None,
             audio_device: None,
             site: site::SiteConfig::default(),
             codex: codex::CodexOptions::default(),
@@ -276,6 +289,7 @@ impl ServerConfig {
             open_meteo: None,
             mosaic_poll: mosaic::DEFAULT_POLL,
             mosaic_nodes: None,
+            programs: None,
             slide_pictures: pptx_import::render::Renderer::Auto,
             translation: translate::TranslateOptions::default(),
             captions: captions::CaptionsOptions::default(),
@@ -538,11 +552,16 @@ impl ScreenRuntime {
     }
 }
 
+/// How often what waits for the machine's IDN Node is looked at ([`Shared::look_for_node`]).
+const NODE_LOOK: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Notices kept for clients that connect later.
 const RECENT_NOTICES: usize = 20;
 
 /// State shared by the API, the show actor and the render thread.
 pub struct Shared {
+    /// How the server's programs do (see [`programs`]).
+    pub programs: programs::Programs,
     data: RwLock<Arc<ShowData>>,
     codex: RwLock<Arc<codex::CodexState>>,
     /// The one serialized writer of every Codex collection (see [`codex::writer`]).
@@ -565,6 +584,8 @@ pub struct Shared {
     pub backups: codex::backups::Backups,
     /// The Codex's encrypted exports and imports (see [`codex::export`]).
     pub exports: codex::export::Exports,
+    /// A lost server brought back from the cloud copies ([`cloud_restore`]).
+    pub cloud_restore: cloud_restore::CloudRestore,
     /// A show box's upload of its dormant collection to the site's Codex (G15).
     pub adopt: codex::adopt::Adopter,
     /// The server is announced over mDNS (the `mdns` capability).
@@ -655,6 +676,8 @@ pub struct Shared {
     pub ccli: ccli::CcliLog,
     /// When this server last showed each presentation and playlist live (see [`last_used`]).
     pub last_used: last_used::LastUsed,
+    /// When a client last put something live ([`service_on`]).
+    pub cues: service_on::Cues,
     /// The site's update channel and its Launchers (see [`updates`]).
     pub updates: updates::Updates,
     /// Vesper's releases on GitHub, brought into the update channel (see [`releases`]).
@@ -718,23 +741,24 @@ impl Shared {
                 .filter(|(_, _, a)| !a.is_software)
                 .map(|(d, q, _)| (d, q)),
             node: self.mosaic.machine_node(),
+            node_awaited: self.mosaic.node_awaited(),
         }
     }
 
-    /// What Cantor's desk is handed at a start: where it announces itself and the machine's
-    /// IDN Node (see [`cantor::Discovery`]).
-    pub fn cantor_discovery(&self) -> cantor::Discovery {
-        cantor::Discovery {
-            mdns: self.mdns_on.load(Ordering::Relaxed),
-            server: live_sources::discovery_server(self),
-            node: self.mosaic.machine_node(),
+    /// Gives the machine's IDN Node to what started without it: Transept's running outputs
+    /// and Cantor's desk take it as they run (blocking; every
+    /// [`NODE_LOOK`]).
+    fn look_for_node(&self) {
+        if self.transept.waits_for_node()
+            && let Some(node) = self.mosaic.machine_node()
+        {
+            self.transept.node_came(node);
         }
-    }
-
-    /// Cantor's recordings go into the Codex's media library: this box hosts the Codex and its
-    /// library is open ([`cantor::Cantor::set_library`]).
-    pub fn cantor_library(&self) -> bool {
-        self.codex_is_host() && self.library.is_open()
+        if self.cantor.looks_again() {
+            // A stream or recording of Transept's may carry the desk's sound.
+            let streaming = self.transept_streams.status().busy;
+            self.cantor.look_again(streaming);
+        }
     }
 
     /// This box holds the site's Codex (role `host`).
@@ -885,6 +909,13 @@ impl Shared {
             r.push_back(m.clone());
         }
         let _ = self.events.send(m);
+    }
+
+    /// Forgets the notice with `key`: clients that connect from now on aren't told of it.
+    pub fn drop_notice(&self, key: &str) {
+        lock(&self.recent_notices).retain(
+            |old| !matches!(old.as_ref(), ServerMessage::Notice { key: Some(o), .. } if o == key),
+        );
     }
 
     /// The most recent notices (oldest first).
@@ -1498,6 +1529,7 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         events.clone(),
     ));
     let shared = Arc::new(Shared {
+        programs: config.programs.clone(),
         decoder: std::sync::OnceLock::new(),
         show: Mutex::new(initial.clone()),
         data: RwLock::new(data.clone()),
@@ -1544,7 +1576,6 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         transept_video: Arc::new(transept_video::VideoHub::new()),
         cantor: Arc::new(cantor::Cantor::load(
             &config.data_dir,
-            events.clone(),
             config.cantor_phone_port,
         )),
         signage: Arc::new(signage::Signage::load(
@@ -1576,6 +1607,8 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         gateways: gateways::Gateways::load(&config.data_dir),
         ccli: ccli::CcliLog::new(&config.data_dir),
         last_used: last_used::LastUsed::new(&config.data_dir),
+        cues: service_on::Cues::default(),
+        cloud_restore: cloud_restore::CloudRestore::load(&config.data_dir),
         translate: translate::Translation::new(&data.root, &config.translation),
         launcher_api: config.launcher_api.clone(),
         idn_doctor: idn_doctor::IdnDoctor::new(
@@ -1599,7 +1632,11 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         ),
     });
     shared.live_sources.bind(Arc::downgrade(&shared));
+    programs::watch(&shared);
     shared.captions.bind(Arc::downgrade(&shared));
+    // (Before anything asks the desk: it asks this server for the site and the library.)
+    let host = desk::DeskHost::new(&shared, &config.data_dir);
+    shared.cantor.set_host(Arc::new(host));
     if let Some(look) = initial
         .look
         .and_then(|id| data.looks.iter().find(|l| l.id == id))
@@ -1654,6 +1691,11 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         ui_dir: config
             .ui_dir
             .clone()
+            .filter(|d| d.join("index.html").is_file()),
+        site_manager_ui: config
+            .site_manager_ui
+            .clone()
+            .or_else(|| config.ui_dir.as_ref().map(|d| d.join("admin")))
             .filter(|d| d.join("index.html").is_file()),
         media_thumbs: Arc::new(tokio::sync::Semaphore::new(4)),
         media_jobs,
@@ -1834,7 +1876,7 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         // The Codex joins its own site (at once: the Site Manager runs beside it).
         sh.codex_member.follow(&sh.site, sh.codex_is_host());
         // So does Cantor's desk while Cantor is on (its phones' tokens and port).
-        sh.cantor.follow_site(&sh.site);
+        sh.cantor.follow_site();
         sh.codex_link
             .follow(&sh.codex_server(), sh.codex_member.enrollment());
     })
@@ -1871,8 +1913,8 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
             let ticked = tokio::task::spawn_blocking(move || {
                 s.site.tick();
                 s.codex_member.follow(&s.site, s.codex_is_host());
-                s.cantor.follow_site(&s.site);
-                s.cantor.set_library(s.cantor_library());
+                s.cantor.follow_site();
+                s.cantor.follow_library();
                 s.codex_link
                     .follow(&s.codex_server(), s.codex_member.enrollment());
                 s.adopt.resume(&s.codex_server());
@@ -1914,19 +1956,6 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     shared.transept_streams.start();
     shared.transept_sound.start(shared.sound.engine.tap());
     shared.transept_sound.set_cantor(&shared.cantor);
-    // Cantor's audio follows video: the switcher this server runs (Transept), while it runs.
-    let weak = Arc::downgrade(&shared);
-    shared.cantor.set_switcher(Arc::new(move || {
-        let sh = weak.upgrade()?;
-        let st = sh.transept.status();
-        if !st.running {
-            return None;
-        }
-        Some(protocol::CantorSwitcher {
-            name: output::idn::full_name(transept::PROGRAM_NAME).ok()?,
-            cameras: st.cameras.into_iter().map(|c| c.camera.name).collect(),
-        })
-    }));
     shared.transept.set_host(Arc::new(TranseptHost(
         Arc::downgrade(&shared),
         transept_show.downgrade(),
@@ -1938,20 +1967,30 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     });
 
     // Vesper Cantor: the desk takes Vesper's program sound, and starts when the setting is on.
-    let weak = Arc::downgrade(&shared);
-    shared.cantor.set_tap(Arc::new(move || {
-        weak.upgrade().map(|sh| sh.sound.engine.tap())
-    }));
     let sh = shared.clone();
     tokio::task::spawn_blocking(move || {
-        let discovery = sh.cantor_discovery();
         // Recordings into the Codex's media library while this box hosts it.
-        sh.cantor.set_library(sh.cantor_library());
-        sh.cantor.start_saved(&discovery);
+        sh.cantor.follow_library();
+        sh.cantor.start_saved();
+    });
+
+    // What started without the machine's IDN Node (nothing of it goes out until the Node is
+    // there), and a desk whose folder another one still held: looked at again.
+    let weak = Arc::downgrade(&shared);
+    let mut stop_waits = stx.subscribe();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(NODE_LOOK) => {}
+                _ = stop_waits.wait_for(|s| *s) => break,
+            }
+            let Some(sh) = weak.upgrade() else { break };
+            let _ = tokio::task::spawn_blocking(move || sh.look_for_node()).await;
+        }
     });
 
     // Cantor's phones: their expiry dates, looked at every second.
-    cantor::voice::start(&shared, stx.subscribe());
+    cantor::voice::start(&shared.cantor, stx.subscribe());
 
     // Mosaic: the site's display boxes, read every few seconds (on the site's server).
     mosaic::start(&shared, stx.subscribe());
@@ -1986,17 +2025,59 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     });
 
     // Scheduled Codex exports: the schedule looked at every `tick` (and uploaded imports that
-    // waited too long dropped).
+    // waited too long dropped). Their folder is told to the machine's IDN Node, whose part of
+    // the site's cloud backup copies it: at the first look, again until it was taken, then
+    // every ten minutes (a Node whose state was cleared learns it anew).
     let sh = shared.clone();
     let mut stop_exports = stx.subscribe();
+    let nodes = mosaic_nodes.clone();
     tokio::spawn(async move {
+        const TOLD_AGAIN: std::time::Duration = std::time::Duration::from_secs(600);
         let tick = sh.exports.options().tick;
+        let folder =
+            vesper_codex::export::Paths::new(&sh.codex_server().data().root).default_folder();
+        let mut told: Option<std::time::Instant> = None;
         loop {
             tokio::select! {
                 _ = tokio::time::sleep(tick) => {}
                 _ = stop_exports.wait_for(|s| *s) => break,
             }
             sh.exports.tick(&sh.codex_server()).await;
+            // Once they are on, though the first isn't made yet: the backup then lists them.
+            if told.is_none_or(|t| t.elapsed() >= TOLD_AGAIN)
+                && (folder.is_dir()
+                    || (sh.exports.status(&sh.codex_server()).await).is_ok_and(|s| s.active))
+            {
+                let (nodes, folder) = (nodes.clone(), folder.clone());
+                match tokio::task::spawn_blocking(move || nodes.tell_exports(&folder)).await {
+                    Ok(Ok(())) => told = Some(std::time::Instant::now()),
+                    Ok(Err(e)) => tracing::debug!("the exports' folder for the cloud backup: {e}"),
+                    Err(e) => tracing::warn!("the exports' folder for the cloud backup: {e}"),
+                }
+            }
+        }
+    });
+
+    // A lost server restored here: its media, once the server started as it.
+    tokio::spawn(cloud_restore::run(shared.clone(), stx.subscribe()));
+
+    // The site's transfers to and from storage are paused while a service is on.
+    let sh = shared.clone();
+    let mut stop_service = stx.subscribe();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(service_on::EVERY) => {}
+                _ = stop_service.wait_for(|s| *s) => break,
+            }
+            let sh = sh.clone();
+            let told = tokio::task::spawn_blocking(move || {
+                let restoring = sh.library.restoring();
+                sh.site.service_on(service_on::on(&sh), restoring);
+            });
+            if let Err(e) = told.await {
+                tracing::warn!("pausing transfers for a service: {e}");
+            }
         }
     });
 

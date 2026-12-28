@@ -27,12 +27,12 @@
 //!   SHA-256.
 
 use super::{Exports, Opened, Paths, api, is_document, join_err, newest_change};
-use crate::Shared;
 use crate::backups::store::{Store, sha256, valid_sha};
 use crate::collection_trash::{DELETION, DeletedState};
 use crate::log::NewChange;
 use crate::writer::{codex_changed, diff};
 use crate::{LoadedCollection, write_doc};
+use crate::{Shared, Show};
 use futures_util::StreamExt as _;
 use model::{
     BackupSet, ChangeBy, Collection, CollectionDeletion, CollectionId, DocChange, SettingsSnapshot,
@@ -40,7 +40,7 @@ use model::{
 use protocol::{
     ApiError, CodexPart, DocumentChange, ErrorCode, ExportedCollection, ImportBackupSet,
     ImportCollection, ImportComparison, ImportPreview, ImportRequest, ImportResult, ImportUpload,
-    MEDIA_NOTE, ServerMessage,
+    MEDIA_NOTE, ServerMessage, TakePlaceRequest, TakePlaceResult,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -575,6 +575,109 @@ impl Exports {
             "Codex export imported"
         );
         Ok(result)
+    }
+
+    /// `POST /codex/export/imports/{id}/take-place`: this new server takes the place of the
+    /// lost one whose export it is. The site first (staged, as in [`Exports::apply`]; refused
+    /// before anything changes once other machines are in this server's site), its collections
+    /// (unless it was put in place another way: `without_site`)
+    /// and settings backups, then the collection it showed and its own settings with its
+    /// server ID, and the passphrase for its nightly exports. The collection this server started with goes to the collection trash while
+    /// it holds nothing. A restart is needed.
+    ///
+    /// Once the import is in, what fails is said ([`TakePlaceResult::problem`]) rather than
+    /// undone: the songs are back, and the rest can be restored by hand.
+    pub async fn take_place(
+        &self,
+        sh: &Arc<Shared>,
+        show: &dyn Show,
+        id: &str,
+        req: TakePlaceRequest,
+        by: ChangeBy,
+    ) -> Result<TakePlaceResult, ApiError> {
+        let TakePlaceRequest {
+            passphrase,
+            without_site,
+        } = req;
+        super::host(sh)?;
+        let opened = self.open_upload(id, passphrase.clone()).await?;
+        let keep = passphrase.clone();
+        let m = opened.manifest;
+        if opened.site.is_none() && !without_site {
+            return Err(ApiError::invalid(
+                "file",
+                "the file holds no site: use a scheduled backup made on the site's server",
+            ));
+        }
+        let started_with = sh.codex().active;
+        let imported = self
+            .apply(
+                sh,
+                id,
+                ImportRequest {
+                    passphrase,
+                    replace: Vec::new(),
+                    skip: Vec::new(),
+                    backups: true,
+                    site: !without_site,
+                },
+                by.clone(),
+            )
+            .await?;
+        let mut problems = Vec::new();
+        if let Some(show_this) = m.active.filter(|a| *a != started_with) {
+            match sh.codex_writer().assign(sh, show, show_this, true).await {
+                Ok(_) => {
+                    let empty = sh
+                        .codex()
+                        .collection(started_with)
+                        .and_then(|c| c.content.as_ref())
+                        .is_some_and(|c| c.hashes.is_empty());
+                    if empty
+                        && let Err(e) = sh
+                            .codex_writer()
+                            .delete_collection(sh, started_with, None, by.clone())
+                            .await
+                    {
+                        tracing::info!("the empty collection stays: {}", e.error.message);
+                    }
+                }
+                Err(e) => problems.push(format!("the collection it showed: {}", e.error.message)),
+            }
+        }
+        let settings = match sh.backups().restore_lost(sh, show, &m.server_id, by).await {
+            Ok(r) => {
+                problems.extend(r.not_restored);
+                true
+            }
+            Err(e) => {
+                problems.push(format!("its settings: {}", e.message));
+                false
+            }
+        };
+        // Its nightly exports go on, with the passphrase the admin just typed.
+        if !self.status(sh).await.is_ok_and(|s| s.passphrase_set)
+            && let Err(e) = self.set_passphrase(sh, Some(keep)).await
+        {
+            problems.push(format!(
+                "the passphrase of its nightly exports: {}",
+                e.message
+            ));
+        }
+        tracing::warn!(
+            server = %m.server_name,
+            made = %m.created_at,
+            settings,
+            "this server takes the place of a lost one at its next start"
+        );
+        Ok(TakePlaceResult {
+            server_name: m.server_name,
+            created_at: m.created_at,
+            imported,
+            active: Some(sh.codex().active),
+            settings,
+            problem: (!problems.is_empty()).then(|| problems.join("; ")),
+        })
     }
 
     /// The writer's part: new collections moved in, replaced ones swapped (their current copy

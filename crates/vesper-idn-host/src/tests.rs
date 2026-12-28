@@ -94,7 +94,6 @@ thread_local! {
 fn notice(event: &str, fields: serde_json::Value) -> Notice {
     Notice {
         event: event.into(),
-        level: idn_node::host::Level::Info,
         text: format!("{event} happened"),
         at: 1_800_000_000,
         fields,
@@ -113,6 +112,7 @@ fn remembered(slot: &str, name: &str, active: bool) -> RememberedSite {
         found: true,
         locked: false,
         revoked: false,
+        damaged: false,
         joined: true,
         last_active: 0,
         via: SiteVia::Lan,
@@ -866,6 +866,23 @@ fn site_notices_read_exactly() {
 }
 
 #[test]
+fn a_revocation_is_shown_until_the_site_lets_the_machine_in_again() {
+    let told = |kept: &mut Option<SiteNotice>, fields| {
+        SiteNotice::told(kept, &notice("site_revoked", fields), &[]);
+    };
+    let mut kept = None;
+    told(&mut kept, serde_json::json!({"site": "a1"}));
+    assert_eq!(kept.as_ref().unwrap().site.as_deref(), Some("a1"));
+    // Another site's end leaves it; its own ends it, and is nothing to show itself.
+    told(&mut kept, serde_json::json!({"site": "b2", "over": true}));
+    assert!(kept.is_some());
+    told(&mut kept, serde_json::json!({"site": "a1", "over": true}));
+    assert!(kept.is_none());
+    told(&mut kept, serde_json::json!({"site": "a1", "over": true}));
+    assert!(kept.is_none());
+}
+
+#[test]
 fn remembered_sites_and_notices_go_on_the_wire() {
     let mut r = remembered("site-3", "Chapel", false);
     r.revoked = true;
@@ -1080,11 +1097,11 @@ fn a_client_reads_sites_and_notices() {
     assert!(n.switch_site("site-2").unwrap_err().starts_with(NOT_HOSTED));
 }
 
-/// A client's remembered sites and notices as a hosted Node's.
+/// A client's remembered sites as a hosted Node's.
 #[test]
 // IDN's client type is non-exhaustive: built from its default.
 #[allow(clippy::field_reassign_with_default)]
-fn client_sites_and_notices_map_to_the_hosted_types() {
+fn client_sites_map_to_the_hosted_type() {
     let mut r = idn_open_protocol::node::sites::RememberedSite::default();
     r.slot = "site-3".into();
     r.id = "00000000000000c3".into();
@@ -1102,34 +1119,6 @@ fn client_sites_and_notices_map_to_the_hosted_types() {
     assert_eq!(m.last_address.as_deref(), Some("192.0.2.3"));
     assert!(m.found && m.joined && !m.active && !m.revoked && !m.locked);
     assert_eq!(m.last_active, 1_800_000_000);
-
-    for (level, want) in [
-        ("error", idn_node::host::Level::Error),
-        ("warning", idn_node::host::Level::Warning),
-        ("ok", idn_node::host::Level::Ok),
-        ("info", idn_node::host::Level::Info),
-        ("", idn_node::host::Level::Info),
-    ] {
-        let n = notice_of(
-            "site_revoked".into(),
-            level,
-            "revoked".into(),
-            7,
-            serde_json::json!({"site": "00000000000000c3"}),
-        );
-        assert_eq!(n.level, want, "{level}");
-        assert_eq!(
-            (n.event.as_str(), n.text.as_str(), n.at),
-            ("site_revoked", "revoked", 7)
-        );
-        assert_eq!(
-            SiteNotice::of(&n, std::slice::from_ref(&m))
-                .unwrap()
-                .site
-                .as_deref(),
-            Some("Chapel")
-        );
-    }
 }
 
 /// A release the Site Manager offers a hosted Node is refused with why (the install fails

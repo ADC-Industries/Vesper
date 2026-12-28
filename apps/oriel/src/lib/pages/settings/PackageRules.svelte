@@ -9,7 +9,7 @@
   import { Select } from "@vesper/ui";
   import { ApiRequestError } from "@vesper/client";
   import { PACKAGE_ROLE_CHOICES, PackagesClient } from "../../server/packages";
-  import { boxName } from "../../server/codexBox";
+  import { boxName } from "@vesper/client/site";
   import { session } from "../../state/session.svelte";
   import { packages } from "../../state/packages.svelte";
   import { sitePage, siteState } from "../../state/site.svelte";
@@ -77,7 +77,7 @@
       <Select id="pkg-import" options={PACKAGE_ROLE_CHOICES} value={settings.import} disabled={notAdmin || busy} onchange={(v) => void save("import", v)} />
     </div>
     {/key}
-    <p class="meta">Site viewers may do neither. Anyone may package a playlist (File ▸ Package Playlist…). The encrypted Codex export (Site Management ▸ Codex) stays with the site's admins.</p>
+    <p class="meta">Site viewers may do neither. Anyone may package a playlist (File ▸ Package Playlist…). The encrypted Codex export (Vesper Site Manager ▸ Codex) stays with the site's admins.</p>
     {#if notAdmin}
       <p class="meta" data-testid="package-rules-admin">Only the site's admins change these: you're signed in as {role === "viewer" ? "a viewer" : "an operator"}.</p>
     {/if}

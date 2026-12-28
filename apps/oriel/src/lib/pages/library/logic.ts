@@ -2,7 +2,7 @@
 // the name filter, what is live (for the switch confirmation), the connection card's words and
 // small formatters.
 
-import type { CodexStatus, MediaAsset, MediaKind, MediaMatchReport, Presentation, RelinkReport, ShowState, Slide } from "$protocol";
+import type { CodexStatus, DiskUsage, MediaAsset, MediaKind, MediaMatchReport, Presentation, RelinkReport, ShowState, Slide } from "$protocol";
 import type { Status } from "@vesper/ui";
 
 /** A media asset's kind: the server leaves `kind` out for images (the default). */
@@ -108,6 +108,31 @@ export function connectionCard(codex: CodexStatus | null, online: boolean, serve
     };
   }
   return { status: "ok", title: "Connected", detail: `${serverName} shows a copy of the site's Codex.`, readOnly: false };
+}
+
+/** The Codex's disk is nearly down to what the server keeps free (then it refuses uploads). */
+export function storageLow(disk: DiskUsage): boolean {
+  return disk.available < disk.keepFree * 1.5;
+}
+
+/**
+ * The Library's status line: what about the Codex touches the operator and isn't theirs to put
+ * right (`null`: nothing). Not connected at all: the header's red banner says so. The storage
+ * is the Codex's own only on the server that holds it.
+ */
+export function codexNotice(codex: CodexStatus | null, disk: DiskUsage | null, online: boolean): string | null {
+  if (!online || !codex) return null;
+  if (codex.role === "dormant") return "The first copy of the site's Codex is on its way. Until then this is this server's own library, read only.";
+  if (codex.sync && !codex.sync.reachable) {
+    const who = codex.sync.name ? ` on ${codex.sync.name}` : "";
+    return `The Codex${who} can't be reached. This is the copy on this server: you can use it, but not change it. Ask whoever manages the site.`;
+  }
+  if (codex.role === "host" && disk && storageLow(disk)) {
+    return disk.available <= disk.keepFree
+      ? "The library's storage is full: new media can't be added. Ask whoever manages the site."
+      : `The library's storage is almost full: ${formatBytes(disk.available - disk.keepFree)} left for new media. Ask whoever manages the site.`;
+  }
+  return null;
 }
 
 /** "14:05" today, else "23 Nov". */

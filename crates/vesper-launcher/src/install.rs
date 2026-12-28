@@ -475,7 +475,8 @@ pub fn service(kind: &InstallKind, start: bool) -> Result<(), String> {
 }
 
 /// The PowerShell command that ends every program run from `dir` (Windows), the product's
-/// own first and the helpers beside it after, and waits up to 30 s until none is left. A
+/// own first (the server's: the one that starts its other programs, `vesper.exe --role …`,
+/// before those) and the helpers beside it after, and waits up to 30 s until none is left. A
 /// product's task may run it through another program (the server in a person's session runs
 /// under Windows' console host), and ending the task then leaves the product itself running:
 /// Stop showed it "running" again, as if restarted. Matched by the executable's path under
@@ -489,7 +490,7 @@ pub fn end_programs_command(dir: &Path) -> String {
         "$p='{prefix}'; $until=(Get-Date).AddSeconds(30); while ($true) {{ \
          $left=@(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | \
          Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.ToLowerInvariant().StartsWith($p) }} | \
-         Sort-Object @{{ Expression = {{ if ($_.Name -ieq 'vesper.exe') {{ 0 }} else {{ 1 }} }} }}); \
+         Sort-Object @{{ Expression = {{ if ($_.Name -ieq 'vesper.exe' -and \"$($_.CommandLine)\" -notmatch '--idn-helper|--role') {{ 0 }} else {{ 1 }} }} }}); \
          if ($left.Count -eq 0) {{ exit 0 }}; \
          $left | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}; \
          if ((Get-Date) -gt $until) {{ exit 1 }}; Start-Sleep -Milliseconds 300 }}"
@@ -650,6 +651,7 @@ mod tests {
         );
         // The product's own program first, waited for, and said when something is left.
         assert!(c.contains("vesper.exe") && c.contains("exit 1") && c.contains("Stop-Process"));
+        assert!(c.contains("-notmatch '--idn-helper|--role'"), "{c}");
         // A quote in a folder name stays inside the PowerShell string.
         let q = super::end_programs_command(std::path::Path::new(r"C:\It's here"));
         assert!(q.contains(r"$p='c:\it''s here\';"), "{q}");
@@ -745,16 +747,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn dpkg_query_is_read_in_the_c_locale() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let query = dir.path().join("dpkg-query");
         // English only in the C locale, as dpkg's translations do.
-        std::fs::write(
+        crate::test_program(
             &query,
             "#!/bin/sh\ncase \"$LC_ALL\" in\n  C|C.*) echo \"dpkg-query: no packages found matching $3\" >&2 ;;\n  *) echo \"dpkg-query: keine Pakete gefunden, die auf $3 passen\" >&2 ;;\nesac\nexit 1\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&query, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let dpkg = DpkgConfig {
             query,
             ..DpkgConfig::default()

@@ -1,4 +1,4 @@
-// Site ▸ Signage (docs/SIGNAGE-PLAN.md): the site's signage channels, playlists, feeds, settings
+// The Signage page (docs/SIGNAGE-PLAN.md): the site's signage channels, playlists, feeds, settings
 // and the override (`GET /signage`), read while the tab is shown: again on `siteChanged`
 // (`signage`) and every few seconds (now/next, the thumbnails). Also the library's presentations
 // and media for the playlist editor's pickers. Changes go through `sitePage.admin`, so a 403 asks
@@ -10,7 +10,7 @@ import { session } from "./session.svelte";
 import { sitePage } from "./site.svelte";
 import { errorText } from "@vesper/client";
 import { SignageClient } from "../server/signage";
-import { setSignageSources } from "../pages/site/signage";
+import { setSignageSources } from "../pages/signage/signage";
 
 export const SIGNAGE_POLL_MS = 4000;
 

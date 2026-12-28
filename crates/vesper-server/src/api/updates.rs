@@ -11,7 +11,7 @@
 //! | `POST /updates/launchers/{machineId}/actions` | a `LauncherAction` (admins) → `202 LauncherEntry` |
 //! | `POST /updates/launchers/{machineId}/join-code` | (that machine's Launcher key only) → `LauncherJoinCode`: a join code for its display box (Vesper Mosaic Display's embedded IDN Node, or an earlier release's IDN Node) ([`join_code`]) |
 //! | `DELETE /updates/launchers/{machineId}` | (that machine's Launcher key only) → `204`: the machine leaves the site, its PC row removed with every key ([`leave`]) |
-//! | `POST /updates/launchers/{machineId}/app-key/{app}` | (that machine's Launcher key only) → `201 PairedKey`: the PC's key for `app` (`oriel`, `transept`, `cantor`; another is `404`), made or re-issued (the one before revoked) ([`app_key`]) |
+//! | `POST /updates/launchers/{machineId}/app-key/{app}` | (that machine's Launcher key only) → `201 PairedKey`: the PC's key for `app` (`oriel`, `site-manager`, `transept`, `cantor`; another is `404`), made or re-issued (the one before revoked) ([`app_key`]) |
 //! | `GET  /updates/github` | `GithubReleases`: checking Vesper's releases on GitHub (settings, last check, errors, what it brought in) |
 //! | `PUT  /updates/github` | `GithubSettings` (admins) → `GithubReleases`; checks at once when on |
 //! | `POST /updates/github/check` | (admins) → `202 GithubReleases`: checks now; `409` when off |
@@ -117,7 +117,7 @@ async fn settings(State(app): State<AppState>) -> ApiResult<protocol::UpdateSett
 }
 
 /// "Local control of updates" (admins): whether a person at a PC may start updates from its
-/// Launcher. Updates queued here in Site ▸ Updates run either way.
+/// Launcher. Updates queued here in Vesper Site Manager ▸ Updates run either way.
 async fn set_settings(
     State(app): State<AppState>,
     axum::Extension(access): axum::Extension<Access>,
@@ -369,7 +369,7 @@ async fn remove(
 }
 
 /// A Launcher's report, and the actions queued for it (given out once). A report takes the
-/// machine's queued update or rollback and sets what Site ▸ Updates shows and offers for it,
+/// machine's queued update or rollback and sets what Vesper Site Manager ▸ Updates shows and offers for it,
 /// so it is taken only with **that machine's own Launcher key** (made as the Launcher joined
 /// the site, bound to its machine ID: [`crate::site::launchers`]), from the server machine
 /// itself, or with a key that may administer the site. A Launcher key of another machine is
@@ -442,7 +442,7 @@ async fn report(
 /// `idn-node join` refuses a hosted Node), so the volunteer setting the box up types the server's pairing code
 /// once (to join the Launcher) and nothing else. Only that machine's Launcher key: another
 /// machine's is `403`, and a client's key or an admin gets `403` too (admins make codes in
-/// Site ▸ Machines).
+/// Vesper Site Manager ▸ Devices).
 async fn join_code(
     State(app): State<AppState>,
     axum::Extension(peer): axum::Extension<SocketAddr>,
@@ -452,7 +452,7 @@ async fn join_code(
     let Some(axum::Extension(k)) = launcher else {
         return Err(err(
             ErrorCode::Forbidden,
-            "only a machine's own Vesper Launcher asks for its join code; make a code in Site ▸ Machines",
+            "only a machine's own Vesper Launcher asks for its join code; make a code in Vesper Site Manager ▸ Join requests",
         ));
     };
     if k.machine_id != machine {
@@ -491,7 +491,7 @@ async fn app_key(
     let Some(pc_app) = protocol::PcApp::parse(&which) else {
         return Err(err(
             ErrorCode::NotFound,
-            format!("no app {which:?} holds a PC key (oriel, transept, cantor)"),
+            format!("no app {which:?} holds a PC key (oriel, site-manager, transept, cantor)"),
         ));
     };
     let Some(axum::Extension(k)) = launcher else {
@@ -533,7 +533,7 @@ async fn leave(
     let Some(axum::Extension(k)) = launcher else {
         return Err(err(
             ErrorCode::Forbidden,
-            "only a machine's own Vesper Launcher takes it out of the site (admins remove a PC in Site ▸ PCs)",
+            "only a machine's own Vesper Launcher takes it out of the site (admins remove a PC in Vesper Site Manager ▸ PCs)",
         ));
     };
     if k.machine_id != machine {

@@ -73,7 +73,8 @@ describe("keyboard shortcuts", () => {
     expect(k("KeyB")).toEqual({ kind: "app", id: "pageBible" });
     expect(k("KeyT", { altKey: true })).toEqual({ kind: "app", id: "pageTimers" });
     expect(k("KeyS", { altKey: true })).toEqual({ kind: "app", id: "pageScreens" });
-    expect(k("KeyM", { altKey: true })).toEqual({ kind: "app", id: "pageSite" });
+    expect(k("KeyG", { altKey: true })).toEqual({ kind: "app", id: "pageSignage" });
+    expect(k("KeyM", { altKey: true })).toBeNull();
     // Dropped: Ctrl+Alt+1 (now Ctrl+Alt+S), Ctrl+Shift+V (now Ctrl+M), the panel keys, Ctrl+O, Ctrl+P.
     expect(k("Digit1", { altKey: true })).toBeNull();
     expect(k("KeyV", { shiftKey: true })).toBeNull();
@@ -101,7 +102,7 @@ describe("keyboard shortcuts", () => {
     const altGr = (key: string, code: string, target = body) =>
       keyAction(ev(key, target, { ctrlKey: true, altKey: true, code } as Partial<KeyboardEvent>), ctx);
     expect(altGr("ę", "KeyE")).toBeNull();
-    // Outside a text field Ctrl+Alt+S is Screens & Looks, whatever the layout types for it.
+    // Outside a text field Ctrl+Alt+S is Screens, whatever the layout types for it.
     expect(altGr("ś", "KeyS")).toEqual({ kind: "app", id: "pageScreens" });
     // In a text field AltGr types: Ctrl+Alt+S, T and M stay with the field.
     const input = { tagName: "INPUT", type: "text" } as Partial<HTMLInputElement>;

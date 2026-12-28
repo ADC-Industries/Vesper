@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CodexStatus, Presentation, ShowState } from "$protocol";
 import {
+  codexNotice,
   overrideLabel,
   slideOverrides,
   songThemeState,
@@ -87,6 +88,44 @@ describe("the connection card", () => {
     expect(connectionCard(codex({ role: "dormant" }), true, "Booth").readOnly).toBe(true);
     expect(connectionCard(codex({}), false, "Booth")).toMatchObject({ status: "error", title: "Not connected" });
     expect(connectionCard(null, true, "Booth").status).toBe("off");
+  });
+});
+
+describe("the status line", () => {
+  const codex = (o: Partial<CodexStatus>) => ({ id: "c", role: "host", collection: "a", ...o }) as CodexStatus;
+  const sync = (reachable: boolean, name?: string) => ({ role: "client", sync: { reachable, ...(name ? { name } : {}) } }) as unknown as Partial<CodexStatus>;
+  const disk = (left: number) => ({ total: 1000e9, available: 100e9 + left, keepFree: 100e9 });
+
+  it("is quiet while nothing touches the operator", () => {
+    expect(codexNotice(codex({}), disk(500e9), true)).toBeNull();
+    expect(codexNotice(codex({}), null, true)).toBeNull();
+    expect(codexNotice(codex(sync(true)), disk(500e9), true)).toBeNull();
+    expect(codexNotice(null, null, true)).toBeNull();
+  });
+
+  it("says the Codex can't be reached and this is the copy here", () => {
+    expect(codexNotice(codex(sync(false, "Hall Server")), null, true)).toBe(
+      "The Codex on Hall Server can't be reached. This is the copy on this server: you can use it, but not change it. Ask whoever manages the site.",
+    );
+    expect(codexNotice(codex(sync(false)), null, true)).toMatch(/^The Codex can't be reached\./);
+    // Without a connection the red banner speaks.
+    expect(codexNotice(codex(sync(false)), null, false)).toBeNull();
+  });
+
+  it("says the storage is almost full, then full", () => {
+    expect(codexNotice(codex({}), disk(50e9), true)).toBeNull();
+    expect(codexNotice(codex({}), disk(12e9), true)).toMatch(/almost full: 12 GB left for new media\. Ask whoever manages the site\.$/);
+    expect(codexNotice(codex({}), disk(-1e9), true)).toBe("The library's storage is full: new media can't be added. Ask whoever manages the site.");
+  });
+
+  it("doesn't take a show box's own disk for the Codex's", () => {
+    expect(codexNotice(codex(sync(true)), disk(1e9), true)).toBeNull();
+  });
+
+  it("a first copy on its way is no one's to fix", () => {
+    const line = codexNotice(codex({ role: "dormant" }), null, true);
+    expect(line).toMatch(/on its way/);
+    expect(line).not.toMatch(/Ask/);
   });
 });
 

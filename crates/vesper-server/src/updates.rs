@@ -1,6 +1,6 @@
 //! The site's update channel (G10, `docs/LAUNCHER-PLAN.md`): signed product packages an admin
 //! uploaded, served to the site's Vesper Launchers, and what each Launcher last reported with
-//! the actions queued for it in Oriel (Site ▸ Updates).
+//! the actions queued for it in Vesper Site Manager ▸ Updates.
 //!
 //! Packages live in `<data>/updates/packages/<id>/` (the file, `package.minisig`,
 //! `package.json`). A package is accepted only when its minisign signature holds for one of

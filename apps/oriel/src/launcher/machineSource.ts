@@ -1,10 +1,10 @@
 // This PC's products as the Launcher's window reads them: the shared machine state
-// (lib/site/machine.svelte.ts) on the Launcher's local API instead of the site server's
+// (`@vesper/client/site`) on the Launcher's local API instead of the site server's
 // pass-through. The window is on the machine itself and needs no admin: it may do everything
 // (uninstalling the Vesper server too, as the Launcher allows only from this machine).
 
 import type { CatalogueProduct, UpdateOutcome } from "$protocol";
-import type { MachineAct, MachineSnapshot, MachineSource } from "../lib/site/machine.svelte";
+import type { MachineAct, MachineSnapshot, MachineSource } from "@vesper/client/site";
 import { LauncherError, type LauncherApi } from "./api";
 import type { Overview } from "./types";
 

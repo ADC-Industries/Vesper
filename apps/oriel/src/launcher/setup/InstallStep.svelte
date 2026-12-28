@@ -31,12 +31,21 @@
   let details = $derived(
     [failed?.details ?? (run?.steps ?? []).find((s) => s.state === "failed")?.details, failed ? "attempt " + failed.attempt : ""].filter(Boolean).join(" · "),
   );
-  let installedNames = $derived(prods.filter((p) => p.action === "install").map((p) => p.name));
+  let installedNames = $derived(prods.filter((p) => p.action === "install" && p.phase === "done").map((p) => p.name));
+  // A restore from Google Drive waits for the person's sign-in.
+  let google = $derived(phase === "run" ? run?.google : null);
+  let pastedOk = $derived(L.googleAddress(wz.googlePasted));
   let title = $derived(
-    phase === "ok"
-      ? wz.manage
-        ? "The changes are made"
-        : "Everything is installed"
+    google
+      ? google.busy
+        ? "Signing in to Google…"
+        : "Sign in to Google to bring the backup back"
+      : phase === "ok"
+        ? wz.manage
+          ? "The changes are made"
+          : prods.some((p) => p.phase === "later")
+            ? "The server is installed"
+            : "Everything is installed"
       : phase === "run"
         ? wz.manage
           ? "Making the changes…"
@@ -48,8 +57,12 @@
             : "Choose what to install",
   );
   let sub = $derived(
-    phase === "ready"
-      ? "What we suggested from your answers is ticked. Every one is optional: tick or untick what you want on this PC."
+    google
+      ? google.busy
+        ? "The server looks for the backup in that Drive. This can take a minute or two."
+        : "The Vesper server is installed. It needs this to fetch the backup."
+      : phase === "ready"
+        ? "What we suggested from your answers is ticked. Every one is optional: tick or untick what you want on this PC."
       : phase === "run"
         ? "This usually takes a few minutes. Don't switch the PC off."
         : phase === "fail"
@@ -123,6 +136,35 @@
   </div>
   {#if wz.error}<div role="alert" class="alert bad"><span class="b">{wz.error}</span></div>{/if}
 {:else}
+  {#if google && !google.busy}
+    <form
+      class="card col"
+      style="padding:12px 14px;gap:10px"
+      data-testid="google-sign-in"
+      onsubmit={(e) => {
+        e.preventDefault();
+        void st.finishGoogle();
+      }}
+    >
+      {#if google.problem}<div role="alert" class="alert bad"><span class="b">{google.problem}</span></div>{/if}
+      <span class="col" style="gap:3px"><strong>1. Open Google's page</strong><span class="hint">Sign in with the Google account the backups were set up with, and allow access. Vesper sees only the files it made in the Drive.</span></span>
+      <div class="row"><a class="btn" class:pri={!wz.googlePasted} data-act="open-google" href={L.outside(google.url, st.inTray)} target={st.inTray ? undefined : "_blank"} rel="noreferrer">Open Google's page</a></div>
+      <label class="lab"
+        ><strong>2. Paste the address your browser ended on</strong><span class="hint">After you allow access, the browser goes to a page that may say “Success” or may not load. Copy the whole address from the address bar (it starts with http://127.0.0.1:53682/) and paste it here.</span><input
+          class="field"
+          id="google-pasted"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="http://127.0.0.1:53682/?state=…&code=…"
+          bind:value={wz.googlePasted}
+        /></label
+      >
+      {#if wz.googlePasted && !pastedOk}<span class="hint c-bad">That isn't the address Google sends the browser to: it starts with http://127.0.0.1:53682/ and has code= in it.</span>{/if}
+      {#if wz.error}<div role="alert" class="alert bad"><span class="b">{wz.error}</span></div>{/if}
+      <div class="row"><button type="submit" class="btn" class:pri={pastedOk} data-act="finish-google" disabled={!pastedOk}>Finish sign-in</button></div>
+    </form>
+  {/if}
   <div class="col">
     {#each prods as p (p.key + p.action)}
       {@const g = L.progress(p)}

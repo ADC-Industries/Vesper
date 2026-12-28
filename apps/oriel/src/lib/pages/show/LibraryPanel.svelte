@@ -17,6 +17,10 @@
   import FileText from "lucide-svelte/icons/file-text";
   import Film from "lucide-svelte/icons/film";
   import Play from "lucide-svelte/icons/play";
+  import Cloud from "lucide-svelte/icons/cloud";
+  import CloudDownload from "lucide-svelte/icons/cloud-download";
+  import HardDrive from "lucide-svelte/icons/hard-drive";
+  import TriangleAlert from "lucide-svelte/icons/triangle-alert";
   import Search from "lucide-svelte/icons/search";
   import X from "lucide-svelte/icons/x";
   import type { PlaylistItemDetail, PlaylistTreeNode, PresentationSummary } from "$protocol";
@@ -43,6 +47,8 @@
   import { sortList, timeNote, timeValue } from "../../listSort";
   import { liveUses } from "../../state/liveUses.svelte";
   import { listSorts } from "../../state/listSorts.svelte";
+  import { playlistMedia } from "../../state/playlistMedia.svelte";
+  import { arrivalLine, arrivalMarks } from "./arrivals";
 
   const live = useLive();
   const livePlaylistItem = live.livePlaylistItem;
@@ -83,6 +89,13 @@
     return q ? items.filter((i) => i.kind.type === "header" || i.displayName.toLowerCase().includes(q)) : items;
   });
   let fromLibrary = $derived(showView.listSource === "library");
+  // Media on their way to the server (a restore, a show box's copies): marked per item.
+  $effect(() => {
+    const id = session.playlistId;
+    if (id && session.conn && !fromLibrary && !shownFolder) return playlistMedia.follow(id);
+  });
+  let marks = $derived(arrivalMarks(playlistMedia.media));
+  let arrival = $derived(arrivalLine(playlistMedia.media));
   let srcName = $derived(
     shownFolder ? shownFolder.name : fromLibrary ? (libraryState.libraries.find((l) => l.id === libraryState.libraryId)?.name ?? "Library") : (session.playlist?.name ?? "Playlist"),
   );
@@ -617,6 +630,7 @@
           {/each}
         </ul>
       {:else if session.playlist}
+        {#if arrival}<p class="arriving" role="status" data-testid="playlist-arriving"><CloudDownload size={13} aria-hidden="true" />{arrival}</p>{/if}
         <ul class="list pl" aria-label="Playlist items" data-drop-list {@attach editTarget(itemsTarget)}>
           {#each playlistItems as it (it.id)}
             {@const dragging = drag.payload?.kind === "item" && drag.payload.id === it.id}
@@ -641,6 +655,7 @@
             {:else}
               {@const isLive = $livePlaylistItem === it.id}
               {@const missing = it.kind.type === "presentation" && !it.presentation}
+              {@const mark = marks.get(it.id)}
               {@const playable = it.kind.type === "media" || it.kind.type === "videoInput"}
               <li class="item-li" data-item-id={it.id}>
                 {#if isRenaming("item", it.id)}
@@ -663,6 +678,12 @@
                     <span class="label" class:two={!!summaryMeta(it.presentation)}>{it.displayName}{#if summaryMeta(it.presentation)}<small>{summaryMeta(it.presentation)}</small>{/if}</span>
                     {#if isLive}<Chip kind="live" />{/if}
                     {#if missing}<span class="tag">missing</span>{/if}
+                    {#if mark}
+                      <span class="mark {mark.state}" role="img" aria-label={mark.text} title={mark.text} data-testid="item-arrival">
+                        {#if mark.state === "here"}<HardDrive size={13} />{:else if mark.state === "missing"}<TriangleAlert size={13} />{:else if mark.state === "arriving"}<CloudDownload size={13} />{:else}<Cloud size={13} />{/if}
+                      </span>
+                      {#if mark.percent !== null}<span class="bar" aria-hidden="true"><span style:width={`${mark.percent}%`}></span></span>{/if}
+                    {/if}
                   </button>
                   {#if playable}
                     <button class="go" onclick={() => goLive(it)} aria-label={`Show ${it.displayName}`} title="Show on screen"><Play size={12} /></button>
@@ -967,6 +988,46 @@
   }
   .item-li {
     position: relative;
+  }
+  .arriving {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    padding: 6px 12px;
+    font-size: 12px;
+    color: var(--text-meta);
+  }
+  .mark {
+    flex: none;
+    display: grid;
+    place-items: center;
+    color: var(--text-meta);
+  }
+  .mark.arriving {
+    padding: 0;
+  }
+  .row .mark.arriving :global(svg) {
+    color: var(--accent);
+  }
+  .row .mark.missing :global(svg) {
+    color: var(--warn);
+  }
+  .bar {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    bottom: 1px;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--line-strong);
+    overflow: hidden;
+  }
+  .bar > span {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.4s;
   }
   .row.playable {
     padding-right: 34px;

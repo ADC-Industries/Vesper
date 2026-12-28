@@ -136,6 +136,8 @@
     overflow: visible;
     position: relative;
     z-index: 2;
+    /* Its own height decides how tight it is (see the end). */
+    container-type: size;
   }
   .h {
     margin: 0;
@@ -325,5 +327,22 @@
   button:disabled {
     cursor: default;
     opacity: 0.6;
+  }
+  /* A low window, or warnings above the desk: everything stays in reach, without scrolling. */
+  @container (max-height: 500px) {
+    .mgb {
+      height: 30px;
+    }
+  }
+  @container (max-height: 460px) {
+    .mgb,
+    .pfl,
+    .to,
+    .cfg {
+      height: 24px;
+    }
+    .hold {
+      height: 48px;
+    }
   }
 </style>

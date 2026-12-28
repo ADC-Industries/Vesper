@@ -165,7 +165,7 @@ export default function packagesRoutes(ctx) {
         true
       );
     }
-    // The site's media library over the link (Site ▸ Codex ▸ Media off site): this server's by
+    // The site's media library over the link (Vesper Site Manager ▸ Codex ▸ Media off site): this server's by
     // default; the Chapel Box showing its own Codex is the other choice.
     if (path === "/codex/link-library" && (m === "GET" || m === "PUT")) {
       const self = ctx.fx.get("server");

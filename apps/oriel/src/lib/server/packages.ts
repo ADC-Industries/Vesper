@@ -25,7 +25,7 @@ import type {
   UpdatePackageSettings,
   VersionRestored,
 } from "$protocol";
-import { raw, type RawAuth } from "./codexBackups";
+import { raw, type RawAuth } from "@vesper/client/site";
 import type { RestClient } from "@vesper/client";
 
 const enc = encodeURIComponent;
@@ -107,7 +107,7 @@ export function packageRuleText(settings: PackageSettings | null): string {
 /** What's wrong with a chosen package file, before it is sent (null: fine). */
 export function packageProblem(name: string, size: number): string | null {
   const ext = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
-  if (ext === "vcodex") return "This is an encrypted Codex backup (.vcodex): restore it under Site Management ▸ Codex ▸ Import.";
+  if (ext === "vcodex") return "This is an encrypted Codex backup (.vcodex): restore it in Vesper Site Manager ▸ Codex ▸ Import.";
   if (!PACKAGE_ENDINGS.includes(ext)) return "Choose a Codex export file (.vespercollection) or a playlist package (.vesperplaylist).";
   if (size <= 0) return "The file is empty.";
   return null;

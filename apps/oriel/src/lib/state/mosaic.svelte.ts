@@ -1,19 +1,19 @@
-// Site ▸ Displays (Vesper Mosaic, docs/MOSAIC-PLAN.md): the site's display boxes, their screens
-// and the channels (`GET /mosaic`), read while the tab is shown: again on `siteChanged`
-// (`mosaic`) and every few seconds for the thumbnails. Also this server's own displays and the
-// outputs driving them (read-only: they are Vesper's, Configure Screens), and the network's
-// sources for the feed picker. Changes go through `sitePage.admin`, so a 403 asks to unlock admin or
-// a sign-in.
+// Screens ▸ Displays and Channels (Vesper Mosaic, docs/MOSAIC-PLAN.md): the site's display boxes,
+// their screens and the channels (`GET /mosaic`, on a server with `mosaic`), read while a tab is
+// shown: again on `siteChanged` (`mosaic`) and every few seconds for the thumbnails. Also this
+// server's own displays, outputs and screens (again when one changes), and the network's sources
+// for the feed picker. Changes go through `sitePage.admin`, so a 403 asks to unlock admin or a
+// sign-in.
 
 import type { DisplayInfo, DisplayMode, MosaicFeed, MosaicPowerEvent, MosaicScreenSettings, MosaicState, OutputEntry, PostMosaicTv, PutMosaicPower, PutMosaicWall, ScreenEntry } from "$protocol";
 import { changes } from "./events";
 import { session } from "./session.svelte";
-import { sitePage } from "./site.svelte";
+import { sitePage, siteState } from "./site.svelte";
 import { errorText } from "@vesper/client";
 import { MosaicClient } from "../server/mosaic";
 import { SignageClient } from "../server/signage";
-import { setSignageSources, signageSourceNames } from "../pages/site/signage";
-import { pressMerger, tvAskWords, tvVolumeAsk } from "../pages/site/power";
+import { setSignageSources, signageSourceNames } from "../pages/signage/signage";
+import { pressMerger, tvAskWords, tvVolumeAsk } from "../pages/screens/power";
 
 export const MOSAIC_POLL_MS = 5000;
 
@@ -32,28 +32,50 @@ class MosaicPageState {
   tvVolumeBusy = $state<Record<string, boolean>>({});
   private tvVolumePresses = new Map<string, (step: 1 | -1) => Promise<void>>();
   private timer: ReturnType<typeof setInterval> | null = null;
-  private off: (() => void) | null = null;
+  /** This server's own displays were read (or can't be). */
+  ownLoaded = $state(false);
+  private off: (() => void)[] = [];
+  /** The connection the lists were read over. */
+  private readFrom: typeof session.conn = null;
 
   client(): MosaicClient | null {
     return session.conn ? new MosaicClient(session.conn.rest) : null;
   }
 
-  /** The tab opened: load now, on `siteChanged` (`mosaic`) and every few seconds. */
+  /** The tab opened: load now, on changes and every few seconds. */
   open() {
     this.close();
-    void this.load();
+    if (this.readFrom !== session.conn) this.forget();
     void this.loadOwn();
+    this.off.push(changes.on("documentChanged", (e) => {
+      if (e.kind === "screen" || e.kind === "outputBinding") void this.loadOwn();
+    }));
+    if (!siteState.has("mosaic")) return;
+    void this.load();
     this.timer = setInterval(() => void this.load(), MOSAIC_POLL_MS);
-    this.off = changes.on("siteChanged", (e) => {
+    this.off.push(changes.on("siteChanged", (e) => {
       if (e.parts.includes("mosaic")) void this.load();
-    });
+    }));
+  }
+
+  /** Another server: nothing of the last one stays on screen. */
+  private forget() {
+    this.readFrom = session.conn;
+    this.state = null;
+    this.sources = [];
+    this.displays = [];
+    this.outputs = [];
+    this.screens = [];
+    this.problem = null;
+    this.loaded = false;
+    this.ownLoaded = false;
   }
 
   close() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
-    this.off?.();
-    this.off = null;
+    for (const f of this.off) f();
+    this.off = [];
   }
 
   async load() {
@@ -66,7 +88,7 @@ class MosaicPageState {
       if (session.conn !== conn) return;
       if (sg) setSignageSources(sg.channels);
       this.state = s;
-      // Signage channels' sources are listed even before the network lists them (Site ▸ Signage).
+      // Signage channels' sources are listed even before the network lists them (the Signage page).
       if (src) this.sources = [...new Set([...src.sources.map((x) => x.name), ...signageSourceNames()])];
       this.problem = null;
       this.tick++;
@@ -77,8 +99,7 @@ class MosaicPageState {
     }
   }
 
-  /** This server's own displays, outputs and screens (read-only here; a server without
-   * `GET /displays` shows none). */
+  /** This server's own displays, outputs and screens (set up on the Screens tab). */
   async loadOwn() {
     const conn = session.conn;
     if (!conn) return;
@@ -89,7 +110,9 @@ class MosaicPageState {
       this.outputs = o;
       this.screens = s;
     } catch {
-      /* the section stays empty */
+      /* none are listed */
+    } finally {
+      if (session.conn === conn) this.ownLoaded = true;
     }
   }
 
@@ -115,7 +138,6 @@ class MosaicPageState {
   testPatternBox = (machine: string, on: boolean) => this.run("The test pattern on the box's displays", (c) => c.testPatternBox(machine, { on }));
   identifyAll = () => this.run("Identifying every display", (c) => c.identifyAll());
   testPatternAll = (on: boolean) => this.run("The test pattern on every display", (c) => c.testPatternAll({ on }));
-  setAddress = (machine: string, address: string) => this.run("Setting the box's address", (c) => c.putBox(machine, { address }));
   createChannel = (name: string, source: string) => this.run("Creating the channel", (c) => c.createChannel({ name, source }));
   renameChannel = (id: string, name: string) => this.run("Renaming the channel", (c) => c.putChannel(id, { name }));
   setChannelSource = (id: string, source: string) => this.run("Changing the channel's source", (c) => c.putChannel(id, { source }));

@@ -42,7 +42,7 @@ describe("shell routing", () => {
 
   it("doesn't open a page the server can't show", () => {
     session.server = { ...server, capabilities: [] };
-    expect(shell.go("site")).toBe(false);
+    expect(shell.go("library")).toBe(false);
     expect(shell.route).toBe("show");
     shell.appAction("pageBible");
     expect(shell.route).toBe("show");

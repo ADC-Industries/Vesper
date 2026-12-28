@@ -12,11 +12,11 @@ describe("page routes", () => {
   });
 
   it("lists the header's pages in the canvas's order with Done or Close", () => {
-    expect(HEADER_PAGES.map((p) => p.label)).toEqual(["Bible", "Library", "Timers", "Screens", "Site"]);
+    expect(HEADER_PAGES.map((p) => p.label)).toEqual(["Bible", "Library", "Timers", "Screens", "Signage"]);
     expect(PAGES.filter((p) => p.closeLabel === "Done").map((p) => p.id)).toEqual(["screens"]);
   });
 
-  it("needs the server's capabilities for Bible, Library, Screens and Site", () => {
+  it("needs the server's capabilities for Bible, Library, Screens and Signage", () => {
     const none = () => false;
     expect(routeAvailable("show", none)).toBe(true);
     expect(routeAvailable("edit", none)).toBe(true);
@@ -25,8 +25,9 @@ describe("page routes", () => {
     expect(routeAvailable("timers", none)).toBe(true);
     expect(routeAvailable("settings", none)).toBe(true);
     expect(routeAvailable("library", none)).toBe(false);
-    expect(routeAvailable("site", none)).toBe(false);
     expect(routeAvailable("screens", none)).toBe(false);
     expect(routeAvailable("library", (c) => c === "codex")).toBe(true);
+    expect(routeAvailable("signage", none)).toBe(false);
+    expect(routeAvailable("signage", (c) => c === "signage")).toBe(true);
   });
 });

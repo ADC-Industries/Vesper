@@ -3,13 +3,9 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { fileURLToPath } from "node:url";
 
 // Where `npm run dev` proxies /api to. Override with VESPER_SERVER=http://host:port.
-// TODO: drop the deprecated STAGE_SERVER fallback one release after the rename.
-if (!process.env.VESPER_SERVER && process.env.STAGE_SERVER) {
-  console.warn("STAGE_SERVER is deprecated and will be removed in the next release; use VESPER_SERVER");
-}
-const server = process.env.VESPER_SERVER ?? process.env.STAGE_SERVER ?? "http://127.0.0.1:5555";
-/** The build's pages: Oriel, the web admin panel and the Vesper Launcher's window. */
-const PAGES: Record<string, string> = { main: "./index.html", admin: "./admin.html", launcher: "./launcher.html" };
+const server = process.env.VESPER_SERVER ?? "http://127.0.0.1:5555";
+/** The build's pages: Oriel and the Vesper Launcher's window. */
+const PAGES: Record<string, string> = { main: "./index.html", launcher: "./launcher.html" };
 const bindings = fileURLToPath(new URL("../../crates/protocol/bindings", import.meta.url));
 /** The shared packages (`@vesper/ui`, `@vesper/client`), built from source with the app. */
 const packages = fileURLToPath(new URL("../../packages", import.meta.url));
@@ -42,9 +38,8 @@ export default defineConfig({
     target: "es2022",
     chunkSizeWarningLimit: 800,
     // One build, several pages (each its own entry; shared code lands in shared chunks):
-    // Oriel (`index.html`), the web admin panel (`admin.html`, served at /admin) and the Vesper
-    // Launcher's window (`launcher.html`, served by the Launcher itself). A server page is added
-    // here, and its prefix in the server's `UI_PAGES` (crates/vesper-server/src/api/mod.rs).
+    // Oriel (`index.html`) and the Vesper Launcher's window (`launcher.html`, served by the
+    // Launcher itself). (`/admin` is Vesper Site Manager's own build: apps/site-manager.)
     // The manifest (`.vite/manifest.json`) lets packaging ship one page's files alone
     // (scripts/page-files.mjs: the Launcher's).
     manifest: true,

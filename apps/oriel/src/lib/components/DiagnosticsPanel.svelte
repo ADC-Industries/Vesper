@@ -7,7 +7,7 @@
   import type { DiagnosticsReport } from "$protocol";
   import Dialog from "@vesper/ui/Dialog.svelte";
   import Badge from "@vesper/ui/Badge.svelte";
-  import IdnDoctorSection from "./IdnDoctorSection.svelte";
+  import IdnDoctorSection from "@vesper/ui/IdnDoctorSection.svelte";
   import type { Connection } from "@vesper/client";
   import { shell } from "../state/shell.svelte";
 

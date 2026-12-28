@@ -4,6 +4,7 @@
 //! Nodes report: system, CPU, GPUs, memory, start). `GET /server/stats`: its health
 //! counters (frame pacing, video decoders, the process's memory, threads and files, the heap's
 //! use and the caches' sizes), read by the soak harness (`tools/soak`, `docs/SOAK-PLAN.md`).
+//! `GET /server/programs`: the server's programs and how they do ([`crate::programs`]).
 
 use super::*;
 use protocol::{CacheSize, ProcessStats, ScreenPacing, ServerDetails, ServerStats, VideoStats};
@@ -13,6 +14,11 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/server/details", get(details))
         .route("/server/stats", get(stats))
+        .route("/server/programs", get(programs))
+}
+
+async fn programs(State(app): State<AppState>) -> ApiResult<Vec<protocol::ProgramStatus>> {
+    ok(crate::programs::statuses(&app.shared))
 }
 
 async fn stats(State(app): State<AppState>) -> ApiResult<ServerStats> {

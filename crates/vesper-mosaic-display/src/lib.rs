@@ -687,6 +687,7 @@ pub fn run(opts: RunOptions) -> anyhow::Result<()> {
         auto_switch: None,
         // The machine's one link, offered to the machine's other programs (the Launcher).
         link_api: Some(vesper_idn_host::LINK_API),
+        endpoint: None,
     }));
     // Temporary files a crash or power cut left during a save (older than a minute).
     state::clean_temp_all(&opts.state_dir, Duration::from_secs(60));

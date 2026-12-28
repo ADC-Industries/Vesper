@@ -83,13 +83,10 @@ describe("preview copies: Settings ▸ Media's line", () => {
     expect(makerLine({ ...base, on: false, maker: "off", copies: 0, bytes: 0 })).toEqual({ text: "Off: no new copies are made · no copies yet", problem: false });
   });
 
-  it("names the missing program in plain words", () => {
-    const l = makerLine({ ...base, maker: "waiting", error: "no ffmpeg in IDN's programs folder (/usr/lib/vesper/idn/bin) or on the PATH" });
-    expect(l.problem).toBe(true);
-    expect(l.text).toMatch(/^Not making copies: FFmpeg's ffmpeg program isn't on this box\./);
-    expect(l.text).toContain("(no ffmpeg in IDN's programs folder");
-    expect(makerLine({ ...base, maker: "waiting", error: "no ffprobe on the PATH" }).text).toContain("FFmpeg's ffprobe program");
-    expect(makerLine({ ...base, maker: "waiting" }).text).toContain("a program it needs is missing");
+  it("says why no copies are made", () => {
+    const l = makerLine({ ...base, maker: "waiting", error: "a part of Vesper is missing (no idn-codec)" });
+    expect(l).toEqual({ text: "Not making copies: a part of Vesper is missing (no idn-codec).", problem: true });
+    expect(makerLine({ ...base, maker: "waiting" }).text).toContain("repair or reinstall Vesper's server package.");
   });
 
   it("shows an error once asking fails, not the last answer (bug run 6)", () => {

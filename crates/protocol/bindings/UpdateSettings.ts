@@ -2,13 +2,13 @@
 
 /**
  * The site's update settings (the server's `GET`/`PUT /api/v1/updates/settings`, Oriel's
- * Site ▸ Updates).
+ * Vesper Site Manager ▸ Updates).
  */
 export type UpdateSettings = { 
 /**
  * "Local control of updates" (on by default): a person at a PC may start updates from its
  * Vesper Launcher (Update, Update everything, Go back, its "Install updates" setting).
- * Off: only updates started in Oriel's Site ▸ Updates run there. A PC in no site is always
+ * Off: only updates started in Vesper Site Manager ▸ Updates run there. A PC in no site is always
  * under local control.
  */
 localControl: boolean, };

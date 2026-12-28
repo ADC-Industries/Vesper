@@ -10,7 +10,7 @@
 //! Before a `result`, the writer sends any state it has not sent yet, so a client always has
 //! the state a result's `revision` names when it reads the result.
 //!
-//! `?stream=events` (a web admin panel, which has no show state): no `state` messages at all,
+//! `?stream=events` (Vesper Site Manager, which has no show state): no `state` messages at all,
 //! and none of the operator's live meters (`audioLevels`, `timerTick`): `hello`, the events
 //! (`siteChanged`, `codexChanged`, notices, …) and the replies only.
 //!

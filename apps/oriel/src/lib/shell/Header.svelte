@@ -6,7 +6,7 @@
   import Library from "lucide-svelte/icons/library";
   import Timer from "lucide-svelte/icons/timer";
   import Monitor from "lucide-svelte/icons/monitor";
-  import Network from "lucide-svelte/icons/network";
+  import Tv from "lucide-svelte/icons/tv";
   import Segmented from "@vesper/ui/Segmented.svelte";
   import type { IconComponent } from "@vesper/ui";
   import type { Connection } from "@vesper/client";
@@ -24,7 +24,7 @@
     library: Library,
     timers: Timer,
     screens: Monitor,
-    site: Network,
+    signage: Tv,
   };
   const desktop = isTauri();
   const keyHint = (id: Parameters<typeof shortcutLabel>[0]) => {

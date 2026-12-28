@@ -620,9 +620,7 @@ fn deb_fixture(installed: &str) -> DebFixture {
     ];
     for (name, text) in scripts {
         let p = bin.join(name);
-        std::fs::write(&p, text).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script(&p, &text);
     }
     // The product's health check: the installed version without its packaging revision.
     let health = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1178,11 +1176,19 @@ async fn an_update_from_the_page_finishes_when_the_page_goes_away() {
     fx.launcher.shutdown().await;
 }
 
-/// Writes an executable shell script.
+/// Writes a program a test runs. Another process writes it: were it open for writing here, a
+/// program started by another test at that moment would hold it open too until its `exec`, and
+/// running it then fails ("Text file busy").
 fn script(path: &Path, text: &str) {
-    std::fs::write(path, text).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    use std::io::Write;
+    let mut sh = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    sh.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    assert!(sh.wait().unwrap().success());
 }
 
 /// A fake site's server for a Launcher: its name, pairing with code `123456` (the machine's
@@ -3962,6 +3968,291 @@ async fn a_new_site_is_named_once_and_a_named_one_keeps_its_name() {
     }
 }
 
+/// The Vesper server on this PC, as the Launcher sets it up, whose update channel has
+/// `packages` (`(product, version, bytes, signature)`; more may come), and a Launcher for it on
+/// a PC with (`desktop`) or without a display manager.
+type Packages = Arc<std::sync::Mutex<Vec<(String, String, Vec<u8>, String)>>>;
+
+fn server_pc(root: &Path, signer: &TestSigner, desktop: bool) -> (Arc<Launcher>, Packages) {
+    let packages = Packages::default();
+    let served = packages.clone();
+    let (local, _) = fake_server(move |method, path, _, body| {
+        let body: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+        let j = |v: serde_json::Value| (200, v.to_string().into_bytes(), None);
+        let packages = served.lock().unwrap();
+        for (p, v, bytes, sig) in packages.iter() {
+            match path.strip_prefix(&format!("/api/v1/updates/packages/{p}-{v}/")) {
+                Some("signature") => return (200, sig.clone().into_bytes(), None),
+                Some("file") => return (200, bytes.clone(), None),
+                _ => {}
+            }
+        }
+        match (method, path) {
+            ("GET", "/api/v1/server") => {
+                j(serde_json::json!({"name": "Booth Server", "version": "0.1.0"}))
+            }
+            ("PUT", "/api/v1/site/name") => j(serde_json::json!({"name": body["name"]})),
+            ("GET", "/api/v1/site/pairing-code") => {
+                j(serde_json::json!({"code": "123456", "expiresInSeconds": 60}))
+            }
+            ("POST", "/api/v1/pair") => {
+                j(serde_json::json!({"token": "tok-1", "clientId": "key-1"}))
+            }
+            ("GET", "/api/v1/updates/packages") => j(packages
+                .iter()
+                .map(|(p, v, b, _)| {
+                    serde_json::json!({
+                        "id": format!("{p}-{v}"), "product": p, "version": v,
+                        "platform": this_platform(), "fileName": format!("{p}_{v}_amd64.deb"),
+                        "size": b.len(), "sha256": "", "keyId": "", "trustedComment": "",
+                        "uploadedAt": "2026-12-27T00:00:00Z",
+                    })
+                })
+                .collect()),
+            ("PUT", _) => j(serde_json::json!({"actions": []})),
+            _ => (404, b"{}".to_vec(), None),
+        }
+    });
+    let mut cfg = fake_system(root, &[("vesper", "0.1.0")]);
+    cfg["stateDir"] = root.join("state").to_string_lossy().into();
+    cfg["keyDir"] = serde_json::Value::Null;
+    cfg["keys"] = serde_json::json!([signer.public().to_text()]);
+    cfg["github"] = serde_json::json!({"enabled": false});
+    cfg["products"] = serde_json::json!([{
+        "product": "vesper", "name": "Vesper",
+        "install": {"kind": "deb", "units": ["vesper.service"]},
+        "healthUrl": format!("http://{local}/api/v1/server"),
+    }]);
+    if desktop {
+        display_manager(root);
+    }
+    let l = Launcher::open(serde_json::from_value(cfg).unwrap()).unwrap();
+    (l, packages)
+}
+
+/// The link an enabled display manager has among systemd's units.
+fn display_manager(root: &Path) {
+    let units = root.join("systemd");
+    std::fs::create_dir_all(&units).unwrap();
+    std::fs::write(root.join("gdm.service"), "[Unit]\n").unwrap();
+    std::os::unix::fs::symlink(
+        root.join("gdm.service"),
+        units.join("display-manager.service"),
+    )
+    .unwrap();
+}
+
+/// A package of `product` in the server's update channel.
+fn publish(to: &Packages, signer: &TestSigner, product: &str) {
+    let deb = fake_deb(product, "1.0.0", 10_000);
+    let sig = signed(signer, product, "1.0.0", &deb);
+    to.lock()
+        .unwrap()
+        .push((product.into(), "1.0.0".into(), deb, sig));
+}
+
+fn new_site(role: &str, ticks: &[(&str, bool)]) -> vesper_launcher::machine::Choice {
+    serde_json::from_value(serde_json::json!({
+        "role": role,
+        "products": ticks.iter().map(|(k, v)| (k.to_string(), *v)).collect::<std::collections::BTreeMap<_, _>>(),
+        "site": {"mode": "new", "name": "Example Church"},
+    }))
+    .unwrap()
+}
+
+/// An app never fails a server's setup: with no package of any of the four, the setup ends
+/// done, names each in a note, isn't started again, and gets them once they can be had.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_servers_setup_goes_on_without_its_apps_and_gets_them_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let signer = TestSigner::generate();
+    let (l, packages) = server_pc(root, &signer, true);
+    l.set_machine(
+        new_site("both", &[("transept", true), ("cantor", true)]),
+        None,
+        None,
+    )
+    .unwrap();
+    l.act_on_roles().await;
+    let run = run_of(&l);
+    assert_eq!(run["state"], "done", "{run}");
+    let steps = run["steps"].as_array().unwrap();
+    let state = |id: &str| {
+        steps
+            .iter()
+            .find(|s| s["id"] == id)
+            .unwrap_or_else(|| panic!("{id} in {run}"))["state"]
+            .clone()
+    };
+    assert_eq!(state("serverOn"), "done");
+    assert_eq!(state("ownJoin"), "done");
+    let apps = [
+        ("oriel", "orielInstall", "vesper-oriel"),
+        ("site-manager", "siteManagerInstall", "vesper-site-manager"),
+        ("transept", "transeptInstall", "vesper-transept"),
+        ("cantor", "cantorInstall", "vesper-cantor"),
+    ];
+    for (key, step, _) in apps {
+        assert_eq!(state(step), "skipped", "{run}");
+        assert_eq!(progress_of(&run, key)["phase"], "later", "{run}");
+    }
+    let notes = |run: &serde_json::Value| {
+        serde_json::from_value::<Vec<String>>(run["notes"].clone()).unwrap()
+    };
+    let n = notes(&run);
+    assert_eq!(n.len(), 4, "{n:?}");
+    assert!(n.iter().all(|n| n.contains("isn't installed yet")), "{n:?}");
+    let manager = n.iter().find(|n| n.starts_with("Site Manager")).unwrap();
+    assert!(manager.contains("/admin/ in a web browser"), "{manager}");
+
+    // Not tried again at each pass, and the finished run stays as it was.
+    for (_, _, product) in apps {
+        publish(&packages, &signer, product);
+    }
+    l.act_on_roles().await;
+    assert_eq!(run_of(&l), run);
+    // Its hour over (as after "carry on"): all there, no note left, still that run.
+    l.roles_changed();
+    l.act_on_roles().await;
+    for (_, _, product) in apps {
+        assert_eq!(l.installed(product).version.as_deref(), Some("1.0.0"));
+    }
+    let after = run_of(&l);
+    assert_eq!(
+        (&after["state"], &after["at"]),
+        (&serde_json::json!("done"), &run["at"])
+    );
+    assert!(notes(&after).is_empty(), "{after}");
+
+    // A step the server itself needs still fails the run.
+    let dir = tempfile::tempdir().unwrap();
+    let (l, _) = server_pc(dir.path(), &signer, true);
+    script(
+        &dir.path().join("bin/systemctl"),
+        "#!/bin/sh\necho broken >&2\nexit 1\n",
+    );
+    l.set_machine(new_site("server", &[]), None, None).unwrap();
+    l.act_on_roles().await;
+    assert_eq!(run_of(&l)["state"], "failed", "{}", run_of(&l));
+}
+
+/// A server without a desktop doesn't get Site Manager by itself (its pages' address is said
+/// instead) unless someone ticks it; one that is here stays when the desktop goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_without_a_desktop_gets_site_manager_only_when_ticked() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let signer = TestSigner::generate();
+    let (l, packages) = server_pc(root, &signer, false);
+    publish(&packages, &signer, "vesper-site-manager");
+    assert!(!l.has_desktop());
+    // A masked display manager is none.
+    std::fs::create_dir_all(root.join("systemd")).unwrap();
+    let unit = root.join("systemd/display-manager.service");
+    std::os::unix::fs::symlink("/dev/null", &unit).unwrap();
+    assert!(!l.has_desktop());
+    std::fs::remove_file(&unit).unwrap();
+
+    l.set_machine(new_site("server", &[]), None, None).unwrap();
+    l.act_on_roles().await;
+    let run = run_of(&l);
+    assert_eq!(run["state"], "done", "{run}");
+    assert!(run["notes"].as_array().unwrap().is_empty(), "{run}");
+    assert_eq!(l.installed("vesper-site-manager").version, None);
+    let view = serde_json::to_value(l.machine_view().await).unwrap();
+    assert_eq!(view["desktop"], false);
+    let url = view["adminUrl"].as_str().unwrap();
+    assert!(
+        url.starts_with("http://") && url.ends_with("/admin/"),
+        "{url}"
+    );
+    for r in view["roles"].as_array().unwrap() {
+        assert!(
+            !r["products"]
+                .as_array()
+                .unwrap()
+                .contains(&"site-manager".into()),
+            "{r}"
+        );
+    }
+    // The command line says it too.
+    let (api, _) = serve_api(&l);
+    let a = vesper_launcher::cli::StatusArgs {
+        api: api.to_string(),
+        json: false,
+    };
+    let (r, out) = cli(move |out| vesper_launcher::cli::status(&a, out)).await;
+    r.unwrap();
+    assert!(out.contains(&format!("Site page: {url}")), "{out}");
+
+    // Ticked by hand: installed.
+    l.set_machine(new_site("server", &[("site-manager", true)]), None, None)
+        .unwrap();
+    l.act_on_roles().await;
+    assert_eq!(run_of(&l)["state"], "done", "{}", run_of(&l));
+    assert_eq!(
+        l.installed("vesper-site-manager").version.as_deref(),
+        Some("1.0.0")
+    );
+    // Here now, it isn't removed for want of a desktop.
+    l.set_machine(new_site("server", &[]), None, None).unwrap();
+    l.act_on_roles().await;
+    assert_eq!(
+        l.installed("vesper-site-manager").version.as_deref(),
+        Some("1.0.0")
+    );
+}
+
+/// A server set up before Site Manager existed gets it by itself only when updates install by
+/// themselves, and never by adding another product; an operator station never.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_existing_server_gets_site_manager_as_updates_are_installed() {
+    use vesper_launcher::settings::{SettingsChange, UpdateWhen};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let signer = TestSigner::generate();
+    // (Set up without a desktop, its choice asked for no app; then one is there.)
+    let (l, packages) = server_pc(root, &signer, false);
+    l.set_machine(new_site("server", &[]), None, None).unwrap();
+    l.act_on_roles().await;
+    let run = run_of(&l);
+    assert_eq!(run["state"], "done", "{run}");
+    display_manager(root);
+    assert!(l.has_desktop());
+    publish(&packages, &signer, "vesper-site-manager");
+    publish(&packages, &signer, "vesper-transept");
+    let manager = || l.installed("vesper-site-manager").version;
+
+    // Updates wait for a person (the default): so does it, also when another app is added.
+    l.act_on_roles().await;
+    assert_eq!((manager(), run_of(&l)), (None, run.clone()));
+    l.tick_added("vesper-transept");
+    l.act_on_roles().await;
+    assert!(l.installed("vesper-transept").version.is_some());
+    assert_eq!(manager(), None);
+
+    // At night only.
+    let set = |u| {
+        l.set_settings(&SettingsChange {
+            updates: Some(u),
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    use chrono::Timelike;
+    if chrono::Local::now().hour() != vesper_launcher::settings::NIGHTLY_HOUR {
+        set(UpdateWhen::Nightly);
+        l.act_on_roles().await;
+        assert_eq!(manager(), None, "not in the day");
+    }
+    let run = run_of(&l);
+    set(UpdateWhen::AsSoon);
+    l.act_on_roles().await;
+    assert_eq!(manager().as_deref(), Some("1.0.0"));
+    assert_eq!(run_of(&l)["at"], run["at"], "no run of its own");
+}
+
 /// A new choice saved while a run is under way stops that run before its next step and plans
 /// again: Cancel during the server's removal, then the server chosen again, keeps the server
 /// (the old plan's backup and removal don't run) (R11 B4-2).
@@ -4400,7 +4691,7 @@ async fn updates_are_installed_by_themselves_as_the_setting_says() {
     assert!(l.auto_update_at(at(1, 15)).await.is_empty());
 }
 
-/// The site's "Local control of updates" off (Oriel's Site ▸ Updates, with the report's
+/// The site's "Local control of updates" off (Vesper Site Manager ▸ Updates, with the report's
 /// answer): a person at the PC can't start an update or a rollback (the local API refuses it,
 /// with one sentence), the PC's own "Install updates" setting does nothing, and the updates
 /// Oriel queues still run; an admin's action the site's server on this PC passes on runs too.
@@ -5714,7 +6005,8 @@ async fn the_command_line_shows_the_site_and_status_and_leaves_it() {
     assert!(out.contains("Left the site \"Example Church\""), "{out}");
     assert!(!out.contains("removed this PC"), "{out}");
     assert!(
-        out.contains("Note: the site's server wasn't told") && out.contains("Site ▸ PCs"),
+        out.contains("Note: the site's server wasn't told")
+            && out.contains("Vesper Site Manager ▸ PCs"),
         "{out}"
     );
     assert!(booth.site().is_none());

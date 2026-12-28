@@ -4,7 +4,7 @@
 #
 #   scripts/release.sh <product> <version> [--beta] [--dry-run] [--no-build] [--windows-only]
 #
-#   <product>   server | oriel | transept | cantor | launcher | mosaic-display
+#   <product>   server | oriel | site-manager | transept | cantor | launcher | mosaic-display
 #   <version>   the product's version (what its sources say; refused otherwise)
 #   --beta      a beta: published as a GitHub pre-release (the "beta" channel)
 #   --dry-run   everything but publishing: builds, signs, writes the manifest, prints the
@@ -14,15 +14,16 @@
 #               checkers take the newest release with a package for their platform)
 #
 # One release line per product on one repository, told apart by the tag's prefix:
-# server-v<version>, oriel-v<version>, transept-v<version> (Vesper Transept, the livestream
-# switcher app), cantor-v<version> (Vesper Cantor | Live, the live sound desk app), launcher-v<version>, mosaic-display-v<version> (Vesper Mosaic Display, the
+# server-v<version>, oriel-v<version>, site-manager-v<version> (Vesper Site Manager),
+# transept-v<version> (Vesper Transept, the livestream switcher app), cantor-v<version> (Vesper Cantor | Live, the live sound desk app), launcher-v<version>, mosaic-display-v<version> (Vesper Mosaic Display, the
 # display box program: a .deb and a Windows installer). (The idn-node-v
 # line of earlier releases is retired: the server hosts the machine's IDN Node since 0.2.0.)
 #
 # Packages come from the existing scripts: packaging/linux/build-deb.sh (the .debs),
 # packaging/windows/build-server.sh, build-launcher.sh and build-mosaic-display.sh (the Windows
 # installers),
-# packaging/oriel/build.sh linux|windows (Oriel), packaging/transept/build.sh linux|windows
+# packaging/oriel/build.sh linux|windows (Oriel), packaging/site-manager/build.sh linux|windows
+# (Site Manager), packaging/transept/build.sh linux|windows
 # (Transept), packaging/cantor/build.sh linux|windows (Cantor). Each asset is signed with the release
 # automation key in minisign's format, with the trusted comment the Launcher checks
 # ("vesper-package product=… version=… platform=…", crates/vesper-releases/src/package.rs), and
@@ -53,7 +54,7 @@ fi
 out="${VESPER_PACKAGES_DIR:-$root/packaging/out}"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
 
-usage() { echo "usage: $0 server|oriel|transept|cantor|launcher|mosaic-display <version> [--beta] [--dry-run] [--no-build] [--windows-only]" >&2; exit 2; }
+usage() { echo "usage: $0 server|oriel|site-manager|transept|cantor|launcher|mosaic-display <version> [--beta] [--dry-run] [--no-build] [--windows-only]" >&2; exit 2; }
 [[ $# -ge 2 ]] || usage
 product="$1"; version="$2"; shift 2
 beta=0; dry=0; build=1; winonly=0
@@ -101,6 +102,7 @@ case "$product" in
   launcher) name="Vesper Launcher"; want="$(cargo_version vesper-launcher)" ;;
   mosaic-display) name="Vesper Mosaic Display"; want="$(cargo_version vesper-mosaic-display)" ;;
   oriel) name="Vesper Oriel"; want="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/oriel/src-tauri/tauri.conf.json" | head -n1)" ;;
+  site-manager) name="Vesper Site Manager"; want="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/site-manager/src-tauri/tauri.conf.json" | head -n1)" ;;
   transept) name="Vesper Transept"; want="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/transept/src-tauri/tauri.conf.json" | head -n1)" ;;
   cantor) name="Vesper Cantor | Live"; want="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/cantor/src-tauri/tauri.conf.json" | head -n1)" ;;
   *) usage ;;
@@ -124,6 +126,9 @@ if [[ $build == 1 ]]; then
     oriel)
       [[ $winonly == 1 ]] || "$root/packaging/oriel/build.sh" linux
       "$root/packaging/oriel/build.sh" windows ;;
+    site-manager)
+      [[ $winonly == 1 ]] || "$root/packaging/site-manager/build.sh" linux
+      "$root/packaging/site-manager/build.sh" windows ;;
     transept)
       [[ $winonly == 1 ]] || "$root/packaging/transept/build.sh" linux
       "$root/packaging/transept/build.sh" windows ;;
@@ -164,6 +169,13 @@ case "$product" in
       assets+=("$out/Vesper Oriel_${version}_amd64.AppImage|vesper-oriel_${version}_amd64.AppImage|vesper-oriel|$linux-appimage")
     fi
     assets+=("$out/Vesper Oriel_${version}_x64-setup.exe|vesper-oriel_${version}_x64-setup.exe|vesper-oriel|windows-x86_64") ;;
+  site-manager)
+    # As Oriel's: Tauri's names, published without the space.
+    if [[ $winonly == 0 ]]; then
+      assets+=("$out/Vesper Site Manager_${version}_amd64.deb|vesper-site-manager_${version}_amd64.deb|vesper-site-manager|$linux")
+      assets+=("$out/Vesper Site Manager_${version}_amd64.AppImage|vesper-site-manager_${version}_amd64.AppImage|vesper-site-manager|$linux-appimage")
+    fi
+    assets+=("$out/Vesper Site Manager_${version}_x64-setup.exe|vesper-site-manager_${version}_x64-setup.exe|vesper-site-manager|windows-x86_64") ;;
   transept)
     # As Oriel's: Tauri's names, published without the space.
     if [[ $winonly == 0 ]]; then

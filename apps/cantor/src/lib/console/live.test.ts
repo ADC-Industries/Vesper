@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   automixCmd,
   automixWeightCmd,
-  cameraChoice,
   defaultFeedback,
   feedbackBus,
   feedbackClearCmd,
@@ -10,7 +9,6 @@ import {
   feedbackMode,
   feedbackModeCmd,
   feedbackWarning,
-  followsCmd,
   hzText,
   readStarters,
   starterCmd,
@@ -25,8 +23,6 @@ describe("Cantor Live 2", () => {
     expect(automixCmd(true)).toEqual({ cmd: "desk", body: { automix: true } });
     expect(automixWeightCmd(3, 20)).toEqual({ cmd: "channel", body: { n: 3, automix_weight: 12 } });
     expect(automixWeightCmd(3, -4.4)).toEqual({ cmd: "channel", body: { n: 3, automix_weight: -4 } });
-    expect(followsCmd(16, "Pulpit cam")).toEqual({ cmd: "channel", body: { n: 16, follows: "Pulpit cam" } });
-    expect(followsCmd(16, "")).toEqual({ cmd: "channel", body: { n: 16, follows: "" } });
     expect(feedbackModeCmd("aux", 2, "notch")).toEqual({ cmd: "bus", body: { bus: 2, feedback: "notch" } });
     expect(feedbackModeCmd("matrix", 1, "detect")).toEqual({ cmd: "matrix", body: { matrix: 1, feedback: "detect" } });
     expect(feedbackClearCmd("aux", 2)).toEqual({ cmd: "feedback_clear", body: { bus: 2 } });
@@ -57,7 +53,7 @@ describe("Cantor Live 2", () => {
     expect(feedbackMode("loud", "aux")).toBe("detect");
   });
 
-  it("reads the starters, the auto-mix, a camera followed and a bus's feedback mode", () => {
+  it("reads the starters, the auto-mix and a bus's feedback mode", () => {
     expect(readStarters({ starters: [{ name: "Spoken service", about: "Speech" }, "Worship band", { name: " " }, 3] })).toEqual([
       { name: "Spoken service", about: "Speech" },
       { name: "Worship band", about: "" },
@@ -66,7 +62,7 @@ describe("Cantor Live 2", () => {
     const desk = {
       settings: {
         automix: true,
-        channels: [{ name: "Pulpit", automix: true, automix_weight: 3, follows: "Pulpit cam" }, { name: "Keys" }],
+        channels: [{ name: "Pulpit", automix: true, automix_weight: 3 }, { name: "Keys" }],
         aux: [{ name: "Wedge" }, { name: "Wedge 2", feedback: "notch" }],
         main: { name: "Main" },
       },
@@ -74,23 +70,12 @@ describe("Cantor Live 2", () => {
     };
     const d = readDesk(desk)!;
     expect(d.automix).toBe(true);
-    expect(d.channels[0]).toMatchObject({ automix: true, automixWeight: 3, follows: "Pulpit cam" });
-    expect(d.channels[1]).toMatchObject({ automix: false, automixWeight: 0, follows: "" });
+    expect(d.channels[0]).toMatchObject({ automix: true, automixWeight: 3 });
+    expect(d.channels[1]).toMatchObject({ automix: false, automixWeight: 0 });
     expect(d.aux.map((b) => b.feedback)).toEqual(["detect", "notch"]);
     expect(d.main.feedback).toBe("off");
     expect(d.starters).toEqual([{ name: "Worship band", about: "" }]);
     expect(readBus(desk, "aux", 2)?.feedback).toBe("notch");
-    expect(readChannel(desk, 1)).toMatchObject({ automix: true, automixWeight: 3, follows: "Pulpit cam" });
-  });
-
-  it("offers the switcher's cameras, or says why not", () => {
-    const sw = { name: "BOOTH (Transept)", cameras: ["Pulpit cam", "Wide cam"] };
-    expect(cameraChoice(sw, "")).toMatchObject({ cameras: ["Pulpit cam", "Wide cam"], disabled: false });
-    // A camera followed that Transept no longer has stays listed (so the choice shows).
-    expect(cameraChoice(sw, "Old cam").cameras).toEqual(["Pulpit cam", "Wide cam", "Old cam"]);
-    const none = cameraChoice(null, "");
-    expect(none.disabled).toBe(true);
-    expect(none.note).toContain("runs no switcher");
-    expect(cameraChoice(undefined, "Pulpit cam")).toMatchObject({ cameras: ["Pulpit cam"], disabled: true });
+    expect(readChannel(desk, 1)).toMatchObject({ automix: true, automixWeight: 3 });
   });
 });

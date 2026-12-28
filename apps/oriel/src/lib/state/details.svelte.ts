@@ -1,5 +1,5 @@
 // This Vesper's details (G9: `GET /server/details`), read while something shows them (the
-// status bar, Site ▸ Devices) and again every minute for the uptime.
+// status bar) and again every minute for the uptime.
 
 import type { ServerDetails } from "$protocol";
 import { session } from "./session.svelte";

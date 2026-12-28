@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Downloads the bundled Bible translations from their public-domain sources, checks each file
+# Downloads the bundled Bible translations from their public-domain sources, checks each text
 # against its pinned SHA-256, and converts them into Vesper's translation format (.vbible).
 #
 #   scripts/fetch-scripture.sh [<out dir>]
@@ -7,9 +7,13 @@
 # Downloads go to $SCRIPTURE_DOWNLOAD_DIR (default target/scripture-download/), the converted
 # files to <out dir> (default $CARGO_TARGET_DIR/scripture, else target/scripture/), with
 # SOURCES.txt recording where each text came from and its licence. Neither is committed.
-# A source that can't be reached, or whose file no longer matches its pin, is skipped with a
-# warning; the others are still converted (exit 0 while at least one translation is there).
-# To pick up an updated source, check its new file and change its pin here.
+# The pin is the text's (in a zip: its *_vpl.txt), not the zip's: eBible packs its zips again
+# every few days with the same text.
+# A source that can't be reached, or whose text no longer matches its pin, is skipped with a
+# warning, the others are still converted, and the exit code is 1: a release never goes out
+# with a translation missing unnoticed. SCRIPTURE_ALLOW_MISSING=1 makes it 0 while at least one
+# translation is there (a build without the network).
+# To pick up an updated text, compare it with the last release's and change its pin here.
 #
 # Needs: curl, unzip, sha256sum, cargo (builds vesper-scripture-convert).
 set -euo pipefail
@@ -20,11 +24,11 @@ out="${1:-$target_dir/scripture}"
 dl="${SCRIPTURE_DOWNLOAD_DIR:-$root/target/scripture-download}"
 mkdir -p "$dl" "$out"
 
-# id | url | sha256 | kind (vpl in a zip, or tsv) | name | licence
+# id | url | sha256 of the text | kind (vpl in a zip, or tsv) | name | licence
 sources=(
-  "KJV|https://ebible.org/Scriptures/eng-kjv_vpl.zip|0017af3b36d1d95b413f2f2092370562f0aea0b7b488585493bb8f94c78d06bc|vpl|King James Version|Public domain (in the United Kingdom, Crown patent)"
-  "ASV|https://ebible.org/Scriptures/eng-asv_vpl.zip|6c41b8020cba9cf7041689f2356c55859e28023405537388be08bad93df2b050|vpl|American Standard Version (1901)|Public domain"
-  "WEB|https://ebible.org/Scriptures/eng-web_vpl.zip|88308b1c50ec3a536175b29ca96e82602a1f2d7c8ce6aadeb9824a4464f4565c|vpl|World English Bible|Public domain"
+  "KJV|https://ebible.org/Scriptures/eng-kjv_vpl.zip|75924cc273a68e7c890f819df17a3c2ecf70360da0acbbbb57e30b5724c6309a|vpl|King James Version|Public domain (in the United Kingdom, Crown patent)"
+  "ASV|https://ebible.org/Scriptures/eng-asv_vpl.zip|8924ef74086d572425b1e335f531c7c529a561969e5c851e456b84c2ce6ad858|vpl|American Standard Version (1901)|Public domain"
+  "WEB|https://ebible.org/Scriptures/eng-web_vpl.zip|1bb33b7f94b54c8dc57a38c6f105672c8757339915c5ff52e9db10e852338b21|vpl|World English Bible|Public domain"
   "BSB|https://bereanbible.com/bsb.txt|2ac3af1de52d4e68261cba91d85c320b7eadc6560e830d99e591767b8ff5ca96|tsv|Berean Standard Bible|Public domain (dedicated by its translators, 2023)"
 )
 
@@ -39,25 +43,26 @@ missing=()
 for s in "${sources[@]}"; do
   IFS='|' read -r id url sha kind name license <<< "$s"
   file="$dl/$(basename "$url")"
-  if [[ ! -f "$file" ]] || ! echo "$sha  $file" | sha256sum --quiet -c - 2>/dev/null; then
+  text="$dl/$id.txt"
+  pinned() { [[ -f "$text" ]] && echo "$sha  $text" | sha256sum --quiet -c - >/dev/null 2>&1; }
+  if ! pinned; then
     rm -f -- "$file.part"
     if ! curl -fsSL --retry 2 --connect-timeout 20 -o "$file.part" "$url"; then
       echo "warning: $id: could not download $url; skipped" >&2
       missing+=("$id"); continue
     fi
-    got="$(sha256sum "$file.part" | cut -d' ' -f1)"
-    if [[ "$got" != "$sha" ]]; then
-      echo "warning: $id: $url changed (SHA-256 $got, pinned $sha); skipped. Check it and update the pin." >&2
-      rm -f -- "$file.part"
+    mv -- "$file.part" "$file"
+    case "$kind" in
+      vpl) unzip -p "$file" '*_vpl.txt' > "$text" || true ;;
+      tsv) [[ "$file" -ef "$text" ]] || cp -- "$file" "$text" ;;
+    esac
+    if ! pinned; then
+      got="$(sha256sum "$text" | cut -d' ' -f1)"
+      echo "warning: $id: the text at $url changed (SHA-256 $got, pinned $sha); skipped. Check it and update the pin." >&2
+      rm -f -- "$text"
       missing+=("$id"); continue
     fi
-    mv -- "$file.part" "$file"
   fi
-  text="$dl/$id.txt"
-  case "$kind" in
-    vpl) unzip -p "$file" '*_vpl.txt' > "$text" ;;
-    tsv) cp -- "$file" "$text" ;;
-  esac
   "$convert" --kind "$kind" --input "$text" --out "$out" --id "$id" --name "$name" \
     --license "$license" --source "$url"
   printf '%s  %s\n    %s\n    SHA-256 %s\n    %s\n\n' "$id" "$name" "$url" "$sha" "$license" \
@@ -67,6 +72,12 @@ mv -- "$out/SOURCES.txt.new" "$out/SOURCES.txt"
 
 if (( ${#missing[@]} )); then
   echo "not bundled this time: ${missing[*]}" >&2
+  # (An older run's file would be bundled without its source being checked.)
+  for id in "${missing[@]}"; do rm -f -- "$out/$id.vbible"; done
 fi
 compgen -G "$out/*.vbible" > /dev/null || { echo "no translation converted" >&2; exit 1; }
 echo "translations in $out"
+if (( ${#missing[@]} )) && [[ "${SCRIPTURE_ALLOW_MISSING:-}" != 1 ]]; then
+  echo "a translation is missing (SCRIPTURE_ALLOW_MISSING=1 goes on without it)" >&2
+  exit 1
+fi

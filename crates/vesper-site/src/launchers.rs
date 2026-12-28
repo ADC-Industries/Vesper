@@ -12,13 +12,13 @@
 //!   only picks up that machine's queued actions ([`Site::verify_launcher`]). A new key for the
 //!   same machine (the wizard run again) revokes the one before.
 //! - with it, unless the machine is a display box, the PC's **app keys**, one per app
-//!   ([`protocol::PcApp`]: Oriel, Transept, Cantor; `PairResponse.appKeys`), which the Launcher holds
+//!   ([`protocol::PcApp`]: Oriel, Site Manager, Transept, Cantor; `PairResponse.appKeys`), which the Launcher holds
 //!   until each app is installed, and re-issues one at a time with its Launcher key
 //!   ([`Site::reissue_app_key`]).
 //!
 //! IDN offers an audience per program (`app:<name>`), not a binding of a key to the machine
 //! holding it (a token's `aud.machine` is where it may be *used*), hence the binding here.
-//! Revoking the key in Site ▸ API keys ends it at once, as any key; a key still unused a day
+//! Revoking the key in Vesper Site Manager ▸ Security ends it at once, as any key; a key still unused a day
 //! after it was made is revoked as an Oriel pairing's is ([`Site::revoke_unused_keys`]).
 
 use super::*;

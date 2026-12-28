@@ -44,8 +44,8 @@
         }}
       /><span class="hint"
         >{L.isJoinToken(wz.typed)
-          ? "This PC joins the site's link over the internet with this token, then asks to join: it is not on the site until someone there approves it in Oriel. The token works once."
-          : "Whoever set up the server can find this in its Launcher under This PC. Away from the site's network? Paste the off-site join token an admin made in Oriel › Site."}</span
+          ? "This PC joins the site's link over the internet with this token, then asks to join: it is not on the site until someone there approves it in Vesper Site Manager. The token works once."
+          : "Whoever set up the server can find this in its Launcher under This PC. Away from the site's network? Paste the off-site join token an admin made in Vesper Site Manager."}</span
       ></label
     >
   {/if}

@@ -1,4 +1,4 @@
-// Site ▸ Updates' stub routes (G10; see server.mjs's header for the interface): the site's
+// The updates' stub routes (G10; see server.mjs's header for the interface): the site's
 // update channel and three machines' Vesper Launchers. "Booth A" (this stub, the site's server)
 // has an update available, "Chapel Box" (a display box) was updated and can roll back, "Lobby PC"
 // (Windows) is offline after an update that rolled back by itself. Names are made up; key IDs

@@ -123,7 +123,7 @@ impl Server for Shared {
         self.transept_streams.busy_with()
     }
     fn reload_cantor(&self) {
-        self.cantor.reload_restored(&self.cantor_discovery());
+        self.cantor.reload_restored();
     }
     fn library_over_link(
         &self,

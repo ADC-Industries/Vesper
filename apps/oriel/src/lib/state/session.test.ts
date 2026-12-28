@@ -339,21 +339,6 @@ describe("batch 7: the Library page follows what it missed", () => {
       session.conn = null;
     }
   });
-
-  it("a collection deleted for good elsewhere leaves the collection trash list (X1-5)", async () => {
-    const t = libraryConn();
-    session.conn = t.conn;
-    const off = libraryPage.attach();
-    try {
-      await vi.waitFor(() => expect(t.asked).toContain("presentations"));
-      t.asked.length = 0;
-      changes.emit({ type: "codexChanged", parts: ["status", "collectionTrash"], collection: null } as never);
-      await vi.waitFor(() => expect(t.asked).toContain("/codex/collection-trash"));
-    } finally {
-      off();
-      session.conn = null;
-    }
-  });
 });
 
 describe("batch 7: connecting from the main view and the Codex box", () => {

@@ -36,7 +36,7 @@ pub struct RoleOption {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductView {
-    /// Its key: `oriel`, `transept`, `cantor`, `server`, `codex`, `display`.
+    /// Its key: `oriel`, `site-manager`, `transept`, `cantor`, `server`, `codex`, `display`.
     pub key: &'static str,
     /// Its packages' product ID (none for Codex, the server's library).
     #[serde(skip_serializing_if = "str::is_empty")]
@@ -93,6 +93,13 @@ pub struct MachineView {
     /// server here), as that program says on loopback; `None`: neither says (none here).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idn_sites: Option<IdnSitesView>,
+    /// This PC has a desktop ([`Launcher::has_desktop`]); without one a server doesn't get
+    /// Vesper Site Manager by itself.
+    pub desktop: bool,
+    /// The site's pages on the Vesper server here, for any web browser
+    /// (`http://<this PC>:5555/admin/`); `None`: no server here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admin_url: Option<String>,
 }
 
 /// The sites this PC's IDN Node remembers, one active (This PC shows them; read-only).
@@ -125,6 +132,9 @@ pub struct RunView {
     pub notes: Vec<String>,
     /// When it last changed.
     pub at: Option<String>,
+    /// The `restore` step waits for this Google sign-in ([`crate::restore`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub google: Option<crate::restore::GoogleAsk>,
 }
 
 /// Names of the server's data folder left out of its backup: caches, spools, the update
@@ -267,6 +277,44 @@ impl Launcher {
         self.platform().starts_with("linux-") || self.platform().starts_with("windows-")
     }
 
+    /// Whether this PC has a desktop someone can sign in to: Windows always; Linux with a
+    /// display manager set up (`/etc/systemd/system/display-manager.service`, the link gdm,
+    /// lightdm, sddm and greetd make when they are enabled, leading to a unit that is there).
+    /// (Not the default target: Ubuntu Server's is `graphical.target` too.)
+    pub fn has_desktop(&self) -> bool {
+        if !self.platform().starts_with("linux-") {
+            return true;
+        }
+        let unit = self
+            .config()
+            .system
+            .systemd_dir
+            .join("display-manager.service");
+        // (Masked: a link to /dev/null, no file.)
+        std::fs::metadata(unit).is_ok_and(|m| m.is_file())
+    }
+
+    /// Whether the roles tick Vesper Site Manager by themselves here: a desktop to open it on,
+    /// or it is here already (never removed because the desktop went).
+    pub(crate) fn desktop_apps(&self) -> bool {
+        self.has_desktop() || self.product_installed("vesper-site-manager")
+    }
+
+    /// The address of the site's pages on the server here, for a browser on another PC
+    /// (`None`: no Vesper server here).
+    pub(crate) fn admin_url(&self) -> Option<String> {
+        if !self.product_installed(protocol::PRODUCT_ID) {
+            return None;
+        }
+        let base = self.local_server().ok()?;
+        let port = base
+            .rsplit_once(':')
+            .and_then(|(_, p)| p.parse::<u16>().ok())
+            .unwrap_or(protocol::DEFAULT_PORT);
+        let host = gethostname::gethostname().to_string_lossy().into_owned();
+        Some(format!("http://{host}:{port}/admin/"))
+    }
+
     /// Whether `product` is managed here with an installed version.
     pub(crate) fn product_installed(&self, product: &str) -> bool {
         self.product(product).is_ok() && self.installed(product).version.is_some()
@@ -286,7 +334,7 @@ impl Launcher {
     /// can't be set up here any more).
     pub(crate) fn machine_want(&self) -> Option<MachineWant> {
         let c = self.machine_choice()?;
-        let wanted = machine::wanted(&c, self.display_ok()).ok()?;
+        let wanted = machine::wanted(&c, self.display_ok(), self.desktop_apps()).ok()?;
         Some(MachineWant {
             wanted,
             library: machine::library_for(&c, &wanted),
@@ -304,6 +352,7 @@ impl Launcher {
             display: Some(display),
             have: Have {
                 oriel: self.product_installed("vesper-oriel"),
+                site_manager: self.product_installed("vesper-site-manager"),
                 transept: self.product_installed("vesper-transept"),
                 cantor: self.product_installed("vesper-cantor"),
                 server,
@@ -329,13 +378,33 @@ impl Launcher {
         source: Option<Source>,
         code: Option<String>,
     ) -> Result<(), LauncherError> {
-        let w = machine::wanted(&c, self.display_ok()).map_err(LauncherError::Invalid)?;
+        self.save_choice(c, source, code, true)
+    }
+
+    /// [`Launcher::set_machine`]; `asked`: a person chose what this PC has (`false`: one
+    /// product was added or uninstalled, which asks for no other).
+    fn save_choice(
+        &self,
+        c: Choice,
+        source: Option<Source>,
+        code: Option<String>,
+        asked: bool,
+    ) -> Result<(), LauncherError> {
+        let w = machine::wanted(&c, self.display_ok(), self.desktop_apps())
+            .map_err(LauncherError::Invalid)?;
         let upgraded = matches!(self.machine_role(), (Some(_), false));
         {
             let mut s = lock(self.setup_file());
             let mut next = s.clone();
             if upgraded {
                 next.done = true;
+            }
+            if asked {
+                next.asked = machine::APPS
+                    .iter()
+                    .filter(|k| w.has(k))
+                    .map(|k| k.to_string())
+                    .collect();
             }
             next.role = Some(c.role);
             next.products = c.products;
@@ -382,8 +451,9 @@ impl Launcher {
             products: BTreeMap::new(),
             site: site.clone(),
         });
-        let defaults = machine::defaults(&choice.role, &choice.site);
-        let wanted = machine::wanted(&choice, display_ok).unwrap_or(defaults);
+        let desktop = self.desktop_apps();
+        let defaults = machine::defaults(&choice.role, &choice.site, desktop);
+        let wanted = machine::wanted(&choice, display_ok, desktop).unwrap_or(defaults);
         let mosaic = self.mosaic_installed_now().await;
         let f = lock(&self.roles_file).clone();
         let server = self.product_installed(protocol::PRODUCT_ID);
@@ -417,6 +487,7 @@ impl Launcher {
             .iter()
             .map(|r| {
                 let available = r.id != "display" || display_ok;
+                let ticks = machine::role_products(r, desktop);
                 RoleOption {
                     id: r.id,
                     name: r.name,
@@ -425,7 +496,7 @@ impl Launcher {
                     note: if available {
                         format!(
                             "Installs {} by default",
-                            r.products
+                            ticks
                                 .iter()
                                 .filter_map(|k| machine::product_def(k).map(|p| p.name))
                                 .collect::<Vec<_>>()
@@ -434,7 +505,7 @@ impl Launcher {
                     } else {
                         machine::DISPLAY_LATER.into()
                     },
-                    products: r.products.to_vec(),
+                    products: ticks,
                 }
             })
             .collect();
@@ -459,6 +530,8 @@ impl Launcher {
             join,
             run,
             idn_sites,
+            desktop: self.has_desktop(),
+            admin_url: self.admin_url(),
         }
     }
 
@@ -503,13 +576,15 @@ impl Launcher {
         c: &Choice,
         source: Source,
     ) -> Result<Review, LauncherError> {
-        let w = machine::wanted(c, self.display_ok()).map_err(LauncherError::Invalid)?;
+        let w = machine::wanted(c, self.display_ok(), self.desktop_apps())
+            .map_err(LauncherError::Invalid)?;
         let display = DisplayState { mosaic: false };
         let mut h = self.machine_have(display).await;
         // A product the run under way is installing is reviewed as there: once its package is
         // in hand that run finishes the install before a new choice stops it, so a choice
         // without it removes it, and removing the server needs the person's word (R11 B4-2).
         h.have.oriel |= self.run_installing("oriel");
+        h.have.site_manager |= self.run_installing("site-manager");
         h.have.transept |= self.run_installing("transept");
         h.have.cantor |= self.run_installing("cantor");
         h.have.server |= self.run_installing("server");
@@ -612,8 +687,9 @@ impl Launcher {
                 target: r.target,
                 products,
                 steps: r.steps,
-                notes: r.notes,
+                notes: r.notes.into_iter().chain(f.missing.into_values()).collect(),
                 at: Some(r.at),
+                google: self.google_ask(),
             },
             None => RunView {
                 state: "idle".into(),
@@ -622,6 +698,7 @@ impl Launcher {
                 steps: Vec::new(),
                 notes: Vec::new(),
                 at: None,
+                google: None,
             },
         }
     }
@@ -818,6 +895,11 @@ impl Launcher {
         Some((p.message.clone()?, p.details.clone()?))
     }
 
+    /// An app a server's setup went on without ([`crate::roles`]): tried again later.
+    pub(crate) fn progress_later(&self, key: &str) {
+        self.with_progress(key, |p| p.phase = "later".into());
+    }
+
     /// The run was cancelled: what was under way shows as stopped (carried on later).
     pub(crate) fn progress_stopped(&self) {
         for p in lock(&self.progress).values_mut() {
@@ -1008,7 +1090,7 @@ impl Launcher {
             return;
         }
         c.products.insert(def.key.to_string(), true);
-        match self.set_machine(c, None, None) {
+        match self.save_choice(c, None, None, false) {
             Ok(()) => tracing::info!("{}: added, so ticked in this PC's products", def.name),
             Err(e) => tracing::warn!(
                 "{}: added, but not ticked in this PC's products: {e}",
@@ -1052,7 +1134,7 @@ impl Launcher {
             if key == "server" {
                 c.products.insert("codex".into(), false);
             }
-            self.set_machine(c, None, None)?;
+            self.save_choice(c, None, None, false)?;
             let l = self.clone();
             tokio::spawn(async move { l.act_on_roles().await });
         } else {
@@ -1233,24 +1315,27 @@ impl Launcher {
                             p.phase = "waitingForApproval".into();
                             p.message = Some(match &code {
                                 Some(c) => format!(
-                                    "Waiting for approval in Oriel ▸ Site (the code there is {c})"
+                                    "Waiting for approval in Vesper Site Manager (the code there is {c})"
                                 ),
-                                None => "Waiting for approval in Oriel ▸ Site".into(),
+                                None => "Waiting for approval in Vesper Site Manager".into(),
                             });
                         });
                     }
                     M::CodeNeeded => {
                         return Err(format!(
-                            "{host} asks for a code: type the 6-digit code shown in Oriel ▸ Site, then try again"
+                            "{host} asks for a code: type the 6-digit code shown in Vesper Site Manager, then try again"
                         ));
                     }
                     M::WrongCode => {
                         return Err(
-                            "that code isn't right: type the code shown in Oriel ▸ Site now".into(),
+                            "that code isn't right: type the code shown in Vesper Site Manager now"
+                                .into(),
                         );
                     }
                     M::CodeExpired => {
-                        return Err("the code ran out: make a new one in Oriel ▸ Site".into());
+                        return Err(
+                            "the code ran out: make a new one in Vesper Site Manager".into()
+                        );
                     }
                     M::Denied => return Err(format!("{host} turned this server down")),
                     M::NoSite => return Err(format!("no Vesper site answers at {host}")),
@@ -1266,7 +1351,7 @@ impl Launcher {
             }
             if Instant::now() >= until {
                 return Err(format!(
-                    "{host} hasn't answered after {} min: approve this server in Oriel ▸ Site there; it is tried again",
+                    "{host} hasn't answered after {} min: approve this server in Vesper Site Manager there; it is tried again",
                     wait.as_secs() / 60
                 ));
             }
@@ -1343,7 +1428,7 @@ impl Launcher {
                 Ok(Some(format!("joined through {server_name}")))
             }
             Ok(crate::setup::JoinState::Waiting { .. }) => Ok(Some(
-                "asked to join: waiting for approval in Oriel ▸ Site".into(),
+                "asked to join: waiting for approval in Vesper Site Manager".into(),
             )),
             Ok(crate::setup::JoinState::NotJoined { problem }) => {
                 Err(problem.unwrap_or_else(|| "the server here didn't take this PC".into()))
@@ -1390,6 +1475,116 @@ mod tests {
         }))
         .unwrap();
         Launcher::open(cfg).unwrap()
+    }
+
+    #[test]
+    fn a_restore_waits_for_googles_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = launcher(dir.path());
+        assert!(l.machine_run().google.is_none());
+        assert!(l.google_pasted("http://127.0.0.1:53682/?code=x").is_err());
+        let ask = |l: &Launcher, problem: Option<&str>| loop {
+            match l.google_ask() {
+                Some(a) if !a.busy && a.problem.as_deref() == problem => break a,
+                _ => std::thread::sleep(Duration::from_millis(10)),
+            }
+        };
+        let page = |path: &str, body: serde_json::Value| match path {
+            "/drive/start" => Ok(serde_json::json!({"url": "https://accounts.google.com/x"})),
+            _ if body["url"] == "bad" => Err("Google said no".to_string()),
+            _ => Ok(body),
+        };
+        let asks = l.clone();
+        let h = std::thread::spawn(move || {
+            // Not signed in, then the wrong account, then the right one.
+            let looks = std::cell::Cell::new(0);
+            let look = || {
+                looks.set(looks.get() + 1);
+                match looks.get() {
+                    1 => Err("sign in first".to_string()),
+                    2 => Err("no backup there".to_string()),
+                    _ => Ok("Booth"),
+                }
+            };
+            asks.google_until(&page, &look, &|| looks.get() == 1)
+        });
+        assert_eq!(ask(&l, None).url, "https://accounts.google.com/x");
+        l.google_pasted("bad").unwrap();
+        ask(&l, Some("Google said no"));
+        l.google_pasted(" http://127.0.0.1:53682/?code=x ").unwrap();
+        ask(&l, Some("no backup there"));
+        l.google_pasted("http://127.0.0.1:53682/?code=y").unwrap();
+        assert!(l.google_pasted("twice").is_err());
+        assert_eq!(h.join().unwrap().unwrap(), "Booth");
+        // A sign-in that can't begin ends the step instead of asking forever.
+        let no = |_: &str, _| Err::<serde_json::Value, _>("no rclone".to_string());
+        let empty = || Err::<(), _>("no".to_string());
+        let r = l.google_until(&no, &empty, &|| true);
+        assert_eq!(r.unwrap_err(), "no rclone");
+        // Cancelled while it waits: it ends.
+        l.cancel_run(true);
+        let r = l.google_until(&page, &empty, &|| true);
+        assert!(r.unwrap_err().contains("stopped"));
+    }
+
+    /// Another choice made while the storage is still being read: what is found for the old one
+    /// isn't brought back.
+    #[test]
+    fn a_choice_changed_during_the_search_restores_nothing() {
+        use std::io::{BufRead, Read, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let l = launcher(dir.path());
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let (seen, chooser) = (asked.clone(), l.clone());
+        std::thread::spawn(move || {
+            for s in server.incoming() {
+                let mut r = std::io::BufReader::new(s.unwrap());
+                let (mut first, mut long) = (String::new(), 0);
+                r.read_line(&mut first).unwrap();
+                loop {
+                    let mut h = String::new();
+                    r.read_line(&mut h).unwrap();
+                    if h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(n) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        long = n.trim().parse().unwrap();
+                    }
+                }
+                r.read_exact(&mut vec![0; long]).unwrap();
+                let what = first.split(" HTTP").next().unwrap().to_string();
+                let body = match what.as_str() {
+                    "GET /api/v1/site" => r#"{"running":true}"#,
+                    "POST /api/v1/server/cloud-restore/look" => {
+                        chooser.rechosen.store(true, Ordering::SeqCst);
+                        r#"{"servers":[{"folder":"f","name":"Booth","newest":9,"backup":true,"site":true,"mediaFiles":0,"mediaBytes":0}]}"#
+                    }
+                    _ => "{}",
+                };
+                seen.lock().unwrap().push(what);
+                let n = body.len();
+                let _ = write!(
+                    r.get_mut(),
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {n}\r\nConnection: close\r\n\r\n{body}"
+                );
+            }
+        });
+        let want: crate::restore::CloudChoice = serde_json::from_value(serde_json::json!({
+            "place": {"remote": {"kind": "folder", "path": "/backups"}}, "passphrase": "a passphrase",
+        }))
+        .unwrap();
+        let r = crate::restore::cloud_take_place(&l, &base, &want);
+        assert_eq!(r.unwrap_err(), "The restore was stopped.");
+        let asked = asked.lock().unwrap();
+        assert!(asked.iter().any(|a| a.ends_with("/look")), "{asked:?}");
+        assert!(
+            !asked
+                .iter()
+                .any(|a| a == "POST /api/v1/server/cloud-restore"),
+            "{asked:?}"
+        );
     }
 
     /// A tree of files under `root` (`(path, bytes)`).

@@ -20,7 +20,7 @@ export const APP_NAME = "Cantor | Live";
 export const APP_FULL_NAME = APP_NAME;
 
 /** Where a site admin approves computers and the server machine shows its pairing code. */
-export const ADMIN_APP = `${FAMILY_NAME} Oriel`;
+export const ADMIN_APP = `${FAMILY_NAME} Site Manager`;
 
 /** localStorage key prefix (Oriel's is "oriel.", Transept's "transept.": each app keeps its own servers and keys). */
 export const STORAGE_PREFIX = "cantor.";

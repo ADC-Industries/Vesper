@@ -19,7 +19,7 @@
   import { session } from "../../state/session.svelte";
   import { siteState } from "../../state/site.svelte";
   import { presence } from "../../state/presence.svelte";
-  import { connectionCard } from "./logic";
+  import { codexNotice, connectionCard } from "./logic";
   import { binsPage } from "../../state/bins.svelte";
   import { binDrag } from "./binDrag.svelte";
   import { mediaPrep } from "../../state/mediaPrep.svelte";
@@ -29,6 +29,9 @@
   // svelte-ignore state_referenced_locally
   const status = conn.status;
   let card = $derived(connectionCard(siteState.codex, $status.phase === "online", session.server?.name ?? "the server"));
+
+  // The status line: the Codex can't be reached, or its storage is almost full.
+  let notice = $derived(codexNotice(siteState.codex, libraryPage.storage?.disk ?? null, $status.phase === "online"));
 
   onMount(() => {
     const off = libraryPage.attach();
@@ -73,7 +76,7 @@
 <PageFrame page="library" subtitle={siteState.codex?.collectionName}>
   {#snippet controls()}
     {#if libraryPage.managedOn}
-      <span class="managed" title="Uploads and collection management go to this box">Managed on {libraryPage.managedOn.name ?? siteState.codex?.sync?.name ?? "the site's Codex box"}</span>
+      <span class="managed" title="Uploads and new collections go to this box">Managed on {libraryPage.managedOn.name ?? siteState.codex?.sync?.name ?? "the site's Codex box"}</span>
     {/if}
     <span class="addto">Add to</span>
     {#if options.length}
@@ -83,10 +86,10 @@
     {/if}
   {/snippet}
   <div class="library">
-    {#if card.readOnly && card.status === "warn"}
-      <div class="amber" role="status">
+    {#if notice}
+      <div class="amber" role="status" data-testid="codex-notice">
         <TriangleAlert size={16} strokeWidth={1.8} aria-hidden="true" />
-        Editing needs the site's server ({libraryPage.managedOn?.name ?? siteState.codex?.sync?.name ?? "the Codex box"}). The show keeps playing.
+        {notice}
       </div>
     {/if}
     <div class="parts">

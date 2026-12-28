@@ -3,7 +3,7 @@
   // above the characters they sit over; click a character to put a chord over it, a chord to
   // change or remove it. "Show chords on the canvas" draws them on the editor's
   // picture of the slide (audience screens never show chords). The song's key is on the
-  // Presentation tab; stage layouts choose how musicians read them (their theme dialog: Screens & Looks, a look's stage Theme, Edit theme…).
+  // Presentation tab; stage layouts choose how musicians read them (their theme dialog: Screens, a look's stage Theme, Edit theme…).
   import type { Element, TextBox } from "$protocol";
   import type { EditState } from "../../edit/editState.svelte";
   import { chordOnLine, paragraphText } from "../../edit/chords";

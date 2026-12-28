@@ -336,16 +336,16 @@ fn run() -> Result<bool> {
         early: Mutex::new(None),
     });
     let result = soak(&args, &ctx, &lib, &out, &recordings, captions_model, t0);
-    // Stop the server (SIGTERM, then SIGKILL after 20 s).
+    // Stop the server (SIGTERM, then SIGKILL after 35 s: it gives its programs 28).
     let _ = Command::new("kill").arg(pid.to_string()).output();
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(35);
     loop {
         let mut server = ctx.server.lock().unwrap();
         match server.try_wait() {
             Ok(Some(_)) | Err(_) => break,
             Ok(None) if Instant::now() > deadline => {
                 // (The lock is held: taking it again here hung the harness.)
-                eprintln!("the server did not stop in 20 s: killing it");
+                eprintln!("the server did not stop in 35 s: killing it");
                 let _ = server.kill();
             }
             Ok(None) => {}
@@ -358,6 +358,18 @@ fn run() -> Result<bool> {
         let _ = std::fs::remove_dir_all(&recordings);
     }
     result
+}
+
+/// A program of the server that ended by itself, though the server started it again.
+fn crashed(addr: SocketAddr) -> Option<String> {
+    let programs = http::get(addr, "/api/v1/server/programs").ok()?;
+    let p = (programs.as_array()?.iter()).find(|p| p["restarts"].as_u64() > Some(0))?;
+    Some(format!(
+        "the server's {} program ended by itself {} times, the last: {}",
+        p["role"].as_str().unwrap_or("?"),
+        p["restarts"],
+        p["ended"]
+    ))
 }
 
 /// Sets the run up, plays Sundays until the end and writes the summary.
@@ -515,6 +527,7 @@ fn soak(
         let lost = ctx.lost();
         let returns = camera_returns.lock().unwrap().clone();
         let server_exit = ctx.server_exit.lock().unwrap().clone();
+        let server_exit = server_exit.or_else(|| crashed(ctx.addr));
         let run = report::Run {
             duration_s: t0.elapsed().as_secs_f64(),
             planned_s: args.duration.as_secs_f64(),

@@ -344,7 +344,7 @@ pub fn validate_screen(
     {
         return Err(ApiError::new(
             ErrorCode::Conflict,
-            "a signage channel's screen keeps its role: change the channel in Site ▸ Signage",
+            "a signage channel's screen keeps its role: change the channel in Oriel ▸ Signage",
         ));
     }
     let renamed = old.is_none_or(|o| o.name.trim() != s.name.trim());

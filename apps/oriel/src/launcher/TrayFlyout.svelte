@@ -1,7 +1,7 @@
 <script lang="ts">
   // The tray icon's flyout (`/tray`; the tray app shows it in a small borderless window by the
   // icon): how this PC stands, an alert when something needs attention, the apps on this PC,
-  // and Open / Site settings (in Oriel or the browser) / Check for updates / Check this PC /
+  // and Open / Site settings (in Site Manager or the browser) / Check for updates / Check this PC /
   // Quit. Its buttons navigate to /tray/do/<action>, which the tray app acts on (a browser just
   // stays on the page: the service answers 204).
   import { onMount, tick } from "svelte";
@@ -160,9 +160,9 @@
     <div class="sep" role="separator"></div>
     <button type="button" role="menuitem" class="item" data-do="open" onclick={() => tray("open")}>Open Vesper Launcher</button>
     {#if site}
-      <!-- The site's settings, in Oriel or the browser (none without a site): the tray app opens it. -->
+      <!-- The site's settings, in Site Manager or the browser (none without a site): the tray app opens it. -->
       <button type="button" role="menuitem" class="item" data-do="site" title={site.server} onclick={() => (location.href = site.open)}
-        >Site settings…<span class="hint">{site.oriel ? "in Oriel" : "in the browser"}</span></button
+        >Site settings…<span class="hint">{site.app ? "in Site Manager" : "in the browser"}</span></button
       >
     {/if}
     {#if ov}

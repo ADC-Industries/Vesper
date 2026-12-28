@@ -10,13 +10,15 @@ Everything is built on Linux (Ubuntu LTS, amd64); the Windows packages are cross
 | Vesper Launcher (with its tray), Windows | `packaging/windows/build-launcher.sh` | `vesper-launcher-<version>-setup.exe` |
 | Vesper Oriel, Linux | `packaging/oriel/build.sh linux` | `Vesper Oriel_<version>_amd64.deb`, `Vesper Oriel_<version>_amd64.AppImage` |
 | Vesper Oriel, Windows | `packaging/oriel/build.sh windows` | `Vesper Oriel_<version>_x64-setup.exe` |
+| Vesper Site Manager, Linux | `packaging/site-manager/build.sh linux` | `Vesper Site Manager_<version>_amd64.deb`, `Vesper Site Manager_<version>_amd64.AppImage` |
+| Vesper Site Manager, Windows | `packaging/site-manager/build.sh windows` | `Vesper Site Manager_<version>_x64-setup.exe` |
 | Vesper Transept, Linux | `packaging/transept/build.sh linux` | `Vesper Transept_<version>_amd64.deb`, `Vesper Transept_<version>_amd64.AppImage` |
 | Vesper Transept, Windows | `packaging/transept/build.sh windows` | `Vesper Transept_<version>_x64-setup.exe` |
 | Vesper Cantor, Linux | `packaging/cantor/build.sh linux` | `Vesper Cantor_<version>_amd64.deb`, `Vesper Cantor_<version>_amd64.AppImage` |
 | Vesper Cantor, Windows | `packaging/cantor/build.sh windows` | `Vesper Cantor_<version>_x64-setup.exe` |
 
 **No IDN Node package** (0.2.0 and later; owner, 2026-11-28): the server hosts the machine's IDN
-Node in its own process (`docs/MOSAIC-DISPLAY-PLAN.md` §6a), so no installer or package of
+Node itself (`docs/MOSAIC-DISPLAY-PLAN.md` §6a), so no installer or package of
 Vesper's installs an IDN Node. The `vesper-idn-node` package and the Launcher's bundled
 `idn-node\` folder of earlier releases are retired: nothing updates, offers or drives them any
 more (no display box was ever set up with them, so there is no migration), and old
@@ -53,7 +55,7 @@ not in the repository; the script downloads them at a pinned commit, checks ever
 and puts them in `target/propresenter-proto/` (or `$PROPRESENTER_PROTO_DIR`), downloading nothing
 when they are already there (`crates/pro-import/PROTO.md`).
 
-The scripts that build a web frontend (Oriel's, the server's `/admin`, the Launcher's window)
+The scripts that build a web frontend (Oriel's, Vesper Site Manager's, the Launcher's window)
 install the npm dependencies once at the repository's root (`npm ci`: npm workspaces, one
 `package-lock.json` for every app in `apps/` and the shared packages in `packages/`) when the root
 `node_modules/` isn't there yet.
@@ -143,8 +145,20 @@ imports, see below).
 out over IDN Open Protocol (compatible with NDI®). It runs
 `vesper --data /var/lib/vesper --ui-dir /usr/share/vesper/ui $VESPER_ARGS` as `vesper`, restarts
 after a crash, and stops cleanly on SIGTERM. Logs: `journalctl -u vesper` (the pairing code is in
-it). Hardening: a read-only system (`ProtectSystem=strict`; only `/var/lib/vesper`,
-`/var/cache/vesper`, `/run/idn-node` and a private `/tmp` are writable), no home folders, one
+it).
+
+**Its programs** (`docs/PROGRAMS-PLAN.md`): the `vesper` the unit starts runs the server's programs
+(`vesper --role node`, `vesper --role control`), starts one that crashed again within a second, and
+does nothing else. Each line of the log begins with its program's name (`[control] …`). At a stop
+only that first process gets SIGTERM (`KillMode=mixed`) and it stops the others in order, at most
+20 s for control and 8 s for the node, within `TimeoutStopSec=35`. `OOMPolicy=continue`: one program
+ended by the kernel for memory doesn't take the service down. Their private sockets are in
+`/run/vesper` (`RuntimeDirectory=`, mode 0700). `vesper --one-process …` runs it all in one process,
+for a debugger. On Windows the scheduled task starts that first `vesper.exe`; its programs are in a
+job object, so they end with it however it ends.
+
+**Hardening**: a read-only system (`ProtectSystem=strict`; only `/var/lib/vesper`,
+`/var/cache/vesper`, `/run/vesper`, `/run/idn-node` and a private `/tmp` are writable), no home folders, one
 capability (`CAP_NET_BIND_SERVICE`, for the hosted IDN Node's PTP ports 319/320), no new
 privileges, kernel tunables/modules/logs/clock protected, `DevicePolicy=closed` with only the GPU
 (`char-drm`), the sound cards (`char-alsa`) and the HDMI-CEC adapters (`char-cec`) allowed, address families limited to IP, netlink
@@ -172,10 +186,10 @@ already covers them.
 need to reach the site's server from outside, UDP 29206 (the site's one door: the machines' link,
 IDN Voice and site media; forwarded on the router, asked of it, or hole punched) and the link's
 HTTP port 8080/tcp (the WebSocket link, normally behind a TLS proxy or the Cloudflare tunnel,
-which needs no port open at all). The settings are the site's Site Manager's (Oriel's Site ▸
+which needs no port open at all). The settings are the site's Site Manager's (Vesper Site Manager ▸
 Remote access); nothing else of IDN's needs forwarding.
 
-**The machine's IDN Node** runs inside the server (`docs/MOSAIC-DISPLAY-PLAN.md` §6a): no separate
+**The machine's IDN Node** runs in the server's node program (`docs/MOSAIC-DISPLAY-PLAN.md` §6a): no separate
 IDN Node program is installed for it. Its state is in `/var/lib/vesper/idn-node` and it listens at
 the machine's endpoint `/run/idn-node/node.sock`. That folder is the machine's, shared with a
 separately installed Node, so no unit declares it as its `RuntimeDirectory=` (systemd would re-own
@@ -185,7 +199,10 @@ the service starts), and the units only add it to `ReadWritePaths=`; `vesper` is
 IDN programs of that group on the machine use it. One Node per machine: when an IDN Node already
 runs (one installed by hand, or an earlier Launcher's), the server is its client and leaves it
 running (`After=idn-node.service`). `VESPER_ARGS="--idn-node client-only"` never hosts it (for a
-machine whose admin keeps a separately installed Node). Site ▸ Displays and `GET /api/v1/site`
+machine whose admin keeps a separately installed Node). While a machine that
+is to have a Node has none running, Transept's switcher and Cantor's desk take no receiver on the
+network (nothing goes out unencrypted because a Node was late); `IDN_NODE=off` in
+`/etc/default/vesper` says that the machine works without one. Screens ▸ Channels (when there is a problem) and `GET /api/v1/site`
 (`idnNode`) show which it is.
 
 **Upgrades and removal.** An upgrade restarts the service and keeps `/etc/default/vesper`, and an
@@ -224,7 +241,7 @@ product, and `apt purge` keeps `/var/lib/vesper`.
 
 ## Cloud backup: rclone
 
-Cloud backup (Oriel's Site ▸ Cloud backup) is IDN's: the Site Manager and each machine's Node
+Cloud backup (Vesper Site Manager ▸ Cloud backup) is IDN's: the Site Manager and each machine's Node
 copy with **rclone v1.76.1**, and IDN runs only that exact file (it checks its SHA-256 against
 the pins in `idn_cloud::PINNED`). The server packages ship it unchanged:
 
@@ -250,7 +267,7 @@ the pins in `idn_cloud::PINNED`). The server packages ship it unchanged:
   `IDN_RCLONE=<path to rclone v1.76.1> cargo nextest run -p vesper-server --test server
   --run-ignored all site::cloud_backup`.
 - **Alerts and "Test my backup"** use the same rclone: a copy that fails or hasn't finished for
-  the days set (default 2) shows in red / amber on Site ▸ Cloud backup and as a dot on its tab;
+  the days set (default 2) shows in red / amber on Vesper Site Manager ▸ Cloud backup and as a dot on its tab;
   "Test my backup" reads every copy back from the remote without restoring it, every byte at the
   speed cap, so on a large library it takes as long as a download (some storage providers charge
   for what is read back). Its report lists files missing, different or unreadable.
@@ -265,8 +282,11 @@ its programs folder**, never on the `PATH`:
 
 | Program | Run by | Without it |
 |---|---|---|
-| `idn-codec` | IDN Voice (a channel as a source: the phones' talkback into the desk; its in-ear feeds) and the Site Manager's site media (machines off site) | Voice says "needs idn-codec on this machine" for those channels; site media doesn't run (Site ▸ Remote access shows why) |
-| `ffmpeg`, `ffprobe` | IDN's library (details, thumbnails, preview copies, where IDN Data looks at it) and the offline desk's MP3, Opus and FLAC exports | files listed without details or thumbnails; those exports refused |
+| `idn-codec` | IDN Voice (a channel as a source: the phones' talkback into the desk; its in-ear feeds), the Site Manager's site media (machines off site), and IDN's media worker: the library's details, thumbnails and preview copies, and the offline desk's MP3, Opus and FLAC exports | Voice says "needs idn-codec on this machine" for those channels; site media doesn't run (Vesper Site Manager ▸ Remote access shows why); the media worker's jobs run in the `vesper` program instead (`vesper --idn-media-worker`, a process of its own) |
+| `ffmpeg`, `ffprobe` | nothing since IDN v0.4.56-Beta91 (IDN Data's video downloads alone, which Vesper doesn't use); still in the packages | nothing |
+
+`idn-codec` must be of the IDN release the server is built with: IDN refuses a media worker of
+another version. `packaging/idn-helpers.sh` builds it from the pinned release.
 
 **The programs folder** is set by the server before anything of IDN starts
 (`vesper_idn_host::programs::init`, which calls IDN's `idn_common::paths::set_programs_dir`, and
@@ -275,10 +295,9 @@ the hosted Node gets the same folder): `--idn-programs DIR`, else `VESPER_IDN_PR
 Linux only, so a Windows install at a drive's top folder never looks in a `C:\lib\…` any user
 can make), else the program's own folder (the Windows install folder, a development build's
 `target/<profile>/`).
-The log says the folder and each helper missing at start, and the IDN doctor (Site ▸ IDN
-checks, `GET /api/v1/diagnostics/idn`) has a group "Helper programs": one check per helper
-(`idn-codec`, `ffmpeg`, `ffprobe`, rclone), a warning naming what
-stops working when one is missing.
+The log says the folder and each helper missing at start, and the IDN doctor (Oriel ▸ Help ▸
+Diagnostics, `GET /api/v1/diagnostics/idn`) has a group "Helper programs": one check per helper
+(`idn-codec`, rclone), a warning naming what stops working when one is missing.
 
 **FFmpeg for the helpers: bundled, on Linux too** (owner, 2026-12-15). An exception to Vesper's
 rule that Linux uses the system FFmpeg, for IDN's helpers alone: the server keeps Ubuntu's
@@ -360,12 +379,13 @@ upgrade, and the Windows installer moves an earlier `idn-plugin-host.exe` aside 
 ## Bible translations
 
 The server ships public-domain Bible translations so the Bible page works offline on every box.
-`scripts/fetch-scripture.sh` downloads them, each **pinned by URL and SHA-256**, into
+`scripts/fetch-scripture.sh` downloads them, each text **pinned by URL and SHA-256** (the text's, not its zip's), into
 `target/scripture-download/` and converts them (`vesper-scripture-convert`, in
 `crates/vesper-scripture`) into Vesper's translation format in `$CARGO_TARGET_DIR/scripture/`
 (default `target/scripture/`), with `SOURCES.txt` recording each source and licence. Neither
 folder is committed. Both package scripts run it when they build (or take
-`VESPER_SCRIPTURE_DIR`), and refuse to package without at least one translation.
+`VESPER_SCRIPTURE_DIR`), and stop when one is missing (`SCRIPTURE_ALLOW_MISSING=1` goes on
+without it, with at least one).
 
 | ID | Translation | Source | Licence |
 |---|---|---|---|
@@ -487,13 +507,12 @@ by clang for the MinGW target, with clang's AMX intrinsics headers skipped (bind
 out their tile type, and FFmpeg doesn't use it).
 
 Live captions' whisper.cpp is built by CMake with the same MinGW compilers and linked in
-statically (no libgomp: OpenMP is off; no libstdc++ or libwinpthread DLL). One fix-up is needed:
-ggml drops the `lib` prefix from its static libraries on every Windows build (`ggml.a`), while
-rustc looks for `libggml.a` for the GNU target. `build-server.sh` sets
-`CMAKE_PROJECT_ggml_INCLUDE` to `packaging/windows/ggml-lib-prefix.cmake` (whisper-rs-sys hands
-`CMAKE_*` variables on to CMake), which puts the prefix back. `whisper-rs-sys` doesn't rebuild for
-a changed variable, so the script cleans a cached build that still has `ggml.a` or was built with
-other ggml flags (a stamp file in the target folder). `GGML_NATIVE` can't apply when
+statically (no libgomp: OpenMP is off; no libstdc++ or libwinpthread DLL). ggml drops
+the `lib` prefix from its static libraries on every Windows build (`ggml.a`); the copy of
+`whisper-rs-sys` that IDN is tested with (`[patch.crates-io]` in `Cargo.toml`) links them by that
+name, so nothing has to be renamed. `whisper-rs-sys` doesn't rebuild for a changed variable, so
+the script cleans a cached build that has `libggml.a` or was built with other ggml flags (a stamp
+file in the target folder). `GGML_NATIVE` can't apply when
 cross-compiling, so the script turns on **AVX, AVX2, FMA and F16C** (owner, 2026-11-25): live
 captions need that speed, and the Windows server therefore needs a CPU with AVX2 (Intel Haswell /
 AMD Excavator, 2013–2015, or later). Older CPUs can't run it.
@@ -560,7 +579,7 @@ Mosaic Display's installer). Over an installed `vesper.exe` the installer:
 
 1. stops the server with **its own** `vesper-task.ps1` (extracted to its temporary folder, `-Stop
    -Dir <install folder>`), never the installed one: it disables and ends the task, ends every
-   program run from the install folder (the server's `vesper.exe` first, then helpers such as
+   program run from the install folder (the `vesper.exe` that starts the server's programs first, then those and helpers such as
    Vesper Cantor's plugin host, `vesper.exe --idn-helper idn-plugin-host`, which can outlive a
    killed server) and **waits** up to 30 s for
    them to exit (`-Stop` exits 1 when one still runs; uninstalling does the same). Up to 0.5.2 the script didn't wait, and a silent NSIS `File` that can't
@@ -647,6 +666,27 @@ for `x86_64-pc-windows-gnu` like the server, so it carries `WebView2Loader.dll` 
 `vesper-oriel.exe` (Tauri's bundler adds it); the C runtimes are linked statically. The shell's
 library is built as an `rlib` only: the template's `cdylib` (for Android/iOS) can't link for
 the GNU target (too many exports).
+
+## Vesper Site Manager
+
+```sh
+packaging/site-manager/build.sh linux      # .deb + .AppImage (needs the WebKitGTK dev packages)
+packaging/site-manager/build.sh windows    # NSIS installer, cross-built (MinGW-w64 + nsis)
+```
+
+The app that looks after the site (`apps/site-manager`), built as Transept is, without any IDN
+media. Product name "Vesper Site Manager", identifier `org.vesper.site-manager`, program and
+Launcher product `vesper-site-manager`, its own version (0.1.0 to start). The setup's "Site
+Manager" product, ticked by default for the roles with the server on a PC with a desktop
+(`docs/LAUNCHER-PLAN.md` "Apps on a server"). Releases:
+`scripts/release.sh site-manager <version>` (tag `site-manager-v<version>`).
+
+**In a browser (`/admin/`):** the server's packages carry the same frontend. `build-deb.sh` and
+`build-server.sh` run `npm run build -w site-manager` and copy `apps/site-manager/dist` into the
+UI folder as `admin/` (`/usr/share/vesper/ui/admin`, `ui\admin`); the server serves that folder at
+`/admin/` (`/admin` redirects there). A server started from the repository without a UI folder uses
+`apps/site-manager/dist` as it is. So the page a browser gets always matches the server's release;
+the desktop app has its own version and updates.
 
 ## Vesper Transept
 
@@ -857,7 +897,7 @@ folder) and installed the Node's service when the machine became a display box. 
 nothing installs them: the Launcher's package no longer ships `launcher.d/vesper-idn-node.json`
 (dpkg keeps the file on an upgraded machine as an obsolete conffile, so its Launcher still knows
 the installed package), the Windows installer leaves an existing `idn-node\` folder and its
-firewall rules as they are on upgrade (the uninstaller removes both), and Site ▸ Updates no
+firewall rules as they are on upgrade (the uninstaller removes both), and Vesper Site Manager ▸ Updates no
 longer brings in or offers the package. The Launcher no longer drives such a Node either (no
 display box was set up with one: owner, 2026-11-29): the display box role always sets up Vesper
 Mosaic Display.
@@ -869,7 +909,7 @@ keeps every package it installs itself, and for a version installed outside it, 
 that version from the site's update channel when the channel has it, or uses apt's cached
 download. Otherwise the outcome of a failed first update says so, and the version before is
 installed again by hand (`apt install ./vesper_<version>_amd64.deb`). Upload the installed
-version to Site ▸ Updates before the first update to have the automatic rollback. `apt purge
+version to Vesper Site Manager ▸ Updates before the first update to have the automatic rollback. `apt purge
 vesper-launcher` removes `/var/lib/vesper-launcher` (its kept packages and site key), never
 `/var/lib/vesper`.
 
@@ -881,8 +921,8 @@ sudo vesper-launcher join 123456 --server main-server.local --role display
 vesper-launcher join                 # the only server on the network; waits for an admin in Oriel
 ```
 
-The code is the pairing code the site's server shows (Oriel ▸ Site); without it the join waits
-for an admin's approval in Oriel ▸ Site (the pairing is named `Vesper Launcher – <machine>`).
+The code is the pairing code the site's server shows (Vesper Site Manager); without it the join waits
+for an admin's approval in Vesper Site Manager (the pairing is named `Vesper Launcher – <machine>`).
 `--role display` makes the box a display box: no Vesper server, Vesper Mosaic Display installed
 and started, and joined to the site with a code the site's server makes for it (Linux;
 `docs/MOSAIC-DISPLAY-PLAN.md` §7). The same over the local API: `POST /launcher/v1/setup/join`
@@ -904,7 +944,7 @@ doctor library, in the Launcher's own process; no IDN program needed) and explai
 `curl -s http://127.0.0.1:5556/launcher/v1/diagnostics` on a headless box.
 
 **The Launcher's window** is a page of Oriel's web build (`apps/oriel/launcher.html`,
-`src/launcher/`: its third entry, after Oriel and `/admin`), not part of the Launcher's binary: a
+`src/launcher/`: its second entry, after Oriel), not part of the Launcher's binary: a
 plain `cargo build` or `cargo test` needs no npm. The Launcher's local API serves it at `/` (the
 window) and `/tray` (the tray's flyout, the same page) from its UI folder: `launcher.html` and
 `assets/` (`GET /assets/…`, nothing outside the folder). The packages install only that page's
@@ -971,7 +1011,7 @@ Windows checklist (Launcher):
    rules has "Vesper Launcher" for `vesper-launcher.exe`.
 4. Choose "Display box": it installs Vesper Mosaic Display and enables its logon task
    (`docs/MOSAIC-WINDOWS-TEST.md`, part 3); the role's note asks for the automatic sign-in.
-5. Upload a newer signed Launcher setup to Site ▸ Updates and update it from Oriel: the Launcher
+5. Upload a newer signed Launcher setup to Vesper Site Manager ▸ Updates and update it from Oriel: the Launcher
    restarts on the new version (its window shows it); with a broken one, it goes back.
 6. Uninstall: the task, the tray's `Run` value, the firewall rules ("Vesper Launcher" and an
    earlier version's "Vesper IDN Node") and the program folder (with an earlier version's
@@ -1031,6 +1071,7 @@ per product told apart by the tag's prefix:
 | Vesper server | `server-v<version>` | `vesper_<version>-<rev>_amd64.deb` (`vesper`, `linux-x86_64`), `vesper-server-<version>-setup.exe` (`vesper`, `windows-x86_64`) |
 | Vesper Launcher | `launcher-v<version>` | `vesper-launcher_…deb` (`vesper-launcher`, `linux-x86_64`; with the tray since 0.2.0's `vesper-launcher-tray_…deb`, a retired product: listed, never offered), `vesper-launcher-<version>-setup.exe` (`vesper-launcher`, `windows-x86_64`) |
 | Vesper Oriel | `oriel-v<version>` | `vesper-oriel_<version>_amd64.deb` (`vesper-oriel`, `linux-x86_64`), `…_amd64.AppImage` (`linux-x86_64-appimage`, to download by hand), `…_x64-setup.exe` (`windows-x86_64`) |
+| Vesper Site Manager | `site-manager-v<version>` | `vesper-site-manager_<version>_amd64.deb` (`vesper-site-manager`, `linux-x86_64`), `…_amd64.AppImage` (`linux-x86_64-appimage`, to download by hand), `…_x64-setup.exe` (`windows-x86_64`) |
 | Vesper Transept | `transept-v<version>` | `vesper-transept_<version>_amd64.deb` (`vesper-transept`, `linux-x86_64`), `…_amd64.AppImage` (`linux-x86_64-appimage`, to download by hand), `…_x64-setup.exe` (`windows-x86_64`) |
 | Vesper Cantor | `cantor-v<version>` | `vesper-cantor_<version>_amd64.deb` (`vesper-cantor`, `linux-x86_64`), `…_amd64.AppImage` (`linux-x86_64-appimage`, to download by hand), `…_x64-setup.exe` (`windows-x86_64`) |
 | Vesper Mosaic Display | `mosaic-display-v<version>` | `vesper-mosaic-display_<version>-<rev>_amd64.deb` (`vesper-mosaic-display`, `linux-x86_64`), `vesper-mosaic-display-<version>-setup.exe` (`vesper-mosaic-display`, `windows-x86_64`) |
@@ -1078,12 +1119,12 @@ on beta (until an admin saves a choice), so a beta's site brings betas into its 
 
 **How releases reach the machines.** The church's Vesper server checks the repository every 6
 hours and brings the newest release of each product its machines run into the site's update
-channel, signature checked (Oriel ▸ Site ▸ Updates ▸ "Releases from GitHub": on/off, stable or
+channel, signature checked (Vesper Site Manager ▸ Updates ▸ "Releases from GitHub": on/off, stable or
 beta, how often, the repository); installing stays an admin's action. A Launcher with no church
 server checks GitHub itself (`"github"` in `launcher.json`, `docs/LAUNCHER-PLAN.md`, "Releases
 from GitHub"). "Add app" (the Launcher's window, or Oriel's "Add app to <machine>…") installs a
 product a machine doesn't have yet from the channel or GitHub. A site without internet keeps
-uploading the release's files (the package and its `.minisig`) in Site ▸ Updates.
+uploading the release's files (the package and its `.minisig`) in Vesper Site Manager ▸ Updates.
 
 ## Licences
 

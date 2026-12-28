@@ -188,7 +188,7 @@ pub struct Hello {
     pub writes: u32,
     /// Its collections, in its order.
     pub collections: Vec<HelloCollection>,
-    /// Which Codex the asking box is to show (set in Site ▸ Devices; `site` by default).
+    /// Which Codex the asking box is to show (set in Vesper Site Manager ▸ Devices; `site` by default).
     #[serde(default)]
     pub follow: model::CodexFollow,
     /// With `follow` `other`: the box whose own Codex it shows (server ID, fingerprint).
@@ -366,7 +366,7 @@ pub struct MirrorBox {
 pub const LISTED_FOR: Duration = Duration::from_secs(24 * 3600);
 
 /// A box of the site as the Codex knows it from its [`HELLO`]s (any box, whichever Codex it
-/// shows): Site ▸ Devices' Codex picker and the site's Codexes.
+/// shows): Vesper Site Manager ▸ Devices' Codex picker and the site's Codexes.
 #[derive(Clone, Debug)]
 pub struct SeenBox {
     /// Its name in the site (the channel peer's).
@@ -1211,11 +1211,11 @@ impl Handler for CodexHandler {
 
     /// IDN's `file_for`: an archived item is brought back by itself and the fetch is told
     /// why it waits (restoring, bucket unreachable) instead of "no such file".
-    fn file(&self, from: &Peer, id: &str) -> Result<Option<PathBuf>, String> {
+    fn file(&self, from: &Peer, id: &str, token: Option<&str>) -> Result<Option<PathBuf>, String> {
         let Some(lib) = self.sh.upgrade().and_then(|sh| sh.library().server()) else {
             return Ok(None);
         };
-        lib.file_for(from, id)
+        lib.file_for(from, id, token)
     }
 
     fn on_push(&self, from: &Peer, offer: &FileInfo) -> Option<Box<dyn FileSink>> {

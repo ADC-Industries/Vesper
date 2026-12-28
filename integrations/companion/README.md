@@ -28,9 +28,9 @@ feedbacks, variables and every Vesper command.
 5. Pairing:
    - Companion on the **Vesper machine itself** (address `127.0.0.1`): nothing to do.
    - From **another computer**: the connection asks Vesper to pair. Approve "Companion" in
-     Oriel ▸ Site ▸ Join requests. Or type the pairing code from the server's log into
+     Vesper Site Manager ▸ Join requests. Or type the pairing code from the server's log into
      **Pairing code** and save. The module keeps the site key in Companion's secrets store and
-     clears the code. Revoke it in Oriel ▸ Site ▸ Security ▸ Paired computers.
+     clears the code. Revoke it in Vesper Site Manager ▸ PCs.
 6. Drag presets from the connection's **Presets** tab (next / previous, clear, looks, timers,
    macros) or build buttons with its actions, feedbacks and `$(vesper:…)` variables.
 

@@ -1,4 +1,4 @@
-// The trusted-local preference: a page on the server machine itself (the web admin panel)
+// The trusted-local preference: a page on the server machine itself (Vesper Site Manager)
 // connects without a key when the server says it is local, even with a key saved for it; Oriel
 // (no preference) keeps using its key there.
 

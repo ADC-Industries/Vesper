@@ -5,7 +5,7 @@
   import { shell } from "../state/shell.svelte";
   import { audioProblem, screenStatuses } from "./statusBar";
   import { serverDetails } from "../state/details.svelte";
-  import { detailsShort } from "./details";
+  import { detailsShort } from "@vesper/client/site";
 
   const live = useLive();
   const screens = live.screens;

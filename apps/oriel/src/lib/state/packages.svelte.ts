@@ -5,7 +5,7 @@
 // Also the version history dialog (a presentation's earlier versions).
 
 import type { CollectionSummary, DocumentKind, DocumentVersions, PackageImported, PackageInfo, PackagePreview, PackageSettings } from "$protocol";
-import { CodexBoxError } from "../server/codexBox";
+import { CodexBoxError } from "@vesper/client/site";
 import { ApiRequestError, errorText } from "@vesper/client";
 import { PackagesClient, packageProblem, packageRefusal } from "../server/packages";
 import { applyChoices, collisionState, settled, type CollisionState } from "../server/collisions";

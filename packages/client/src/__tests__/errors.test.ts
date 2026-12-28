@@ -14,7 +14,7 @@ describe("errorText", () => {
 
   it("is the very sentence the server and the Launcher say (protocol::site_run_here_message's test)", () => {
     expect(siteRunHereText({ siteName: "Test Site", serverName: "BOX-1" }, "")).toBe(
-      "BOX-1 runs the site “Test Site” itself, so there is no other server's site to leave. To make it part of another server's site, use “Join that site” under This server on Site ▸ Security (this site's other machines leave or are removed first).",
+      "BOX-1 runs the site “Test Site” itself, so there is no other server's site to leave. To make it part of another server's site, use “Join that site” under This server in Vesper Site Manager ▸ Security (this site's other machines leave or are removed first).",
     );
   });
 

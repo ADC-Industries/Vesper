@@ -18,7 +18,7 @@ without a second install ([§6a](#6a-vesper-and-the-embedded-idn-node)).
 
 What stays as built: the site's server manages displays (`crates/vesper-server/src/mosaic/`),
 `mosaic.json`, the model (boxes, screens, feeds, settings, channels, walls, the logo), the API
-(`/api/v1/mosaic/…`) and Oriel's Site ▸ Displays. What changes is the program on the box and
+(`/api/v1/mosaic/…`) and Oriel's Screens ▸ Displays. What changes is the program on the box and
 the small part of the site's server that talks to it (`mosaic/client.rs`) and everything that
 used an installed Node (`mosaic/node.rs`: a client of the machine's Node, the logo's `media_send`,
 the display service switch).
@@ -173,7 +173,7 @@ it (the server's `live_sources::LiveReceiver` model), so a one-box wall decodes 
   `…/screens/{n}/power` (`cec`: admins), `PUT /mosaic/power-schedule {machines, events}` (one
   schedule for a group of boxes). A change at a time the clocks skip happens just after the gap;
   one at a time that happens twice, the first time.
-- **Oriel** (Site ▸ Displays): Power in a Vesper box's screen panel (the display's state, Screen
+- **Oriel** (Screens ▸ Displays): Power in a Vesper box's screen panel (the display's state, Screen
   off / on, HDMI-CEC for the screen, All screens off / on, what holds the power now), "Display
   off" on the screen's tile, and the Display power section (each box's schedule and state, the
   schedule editor for one box or several).
@@ -189,7 +189,7 @@ named after its connector). Then tick HDMI-CEC for that screen in Oriel. Some TV
 switched on in their own menu (Anynet+, Bravia Sync, SimpLink, …).
 
 **Owner test procedure (needs real hardware; not run in CI).**
-1. A Linux box running Vesper Mosaic Display under KMS, a monitor on HDMI-A-1: Oriel ▸ Site ▸
+1. A Linux box running Vesper Mosaic Display under KMS, a monitor on HDMI-A-1: Vesper Site Manager ▸
    Displays ▸ its screen ▸ **Screen off**. The monitor goes to standby (its power light) within a
    second; the screen's power says Standby. **Screen on**: the picture is back within a couple of
    seconds, at its mode. Restart the box's service while off: within 5 s of it starting the
@@ -277,7 +277,7 @@ playback stays possible later (owner decision 3).
 a clock or ticker would be stale) at the box screen's mode, turned with the screen; videos are
 left out for now. The box keeps the stills by SHA-256 in its state folder and plays a screen's
 set when the feed is lost beyond the hold (a fallback of `last` keeps holding instead). An
-admin switches it per screen (Site ▸ Displays, on by default); a wall's tiles get none.
+admin switches it per screen (Screens ▸ Displays, on by default); a wall's tiles get none.
 
 **As built (O1).** While the stills play, the box draws a small dim pill in the bottom-right
 corner of the picture as the audience sees it ("Offline · showing saved slides", an amber dot
@@ -293,7 +293,7 @@ without fonts draws the pill and dot without the words.
 makes for this machine (`POST /updates/launchers/{machine}/join-code`, which the Launcher asks
 for; the old `idn-join` path is gone), handed to the
 program locally: `vesper-mosaic-display join CODE [--site HOST]`, which joins the hosted
-Node by the API `idn_node::host` documents since Beta26). It then appears in the site's devices (Site ▸ Devices, its
+Node by the API `idn_node::host` documents since Beta26). It then appears in the site's devices (Vesper Site Manager ▸ Devices, its
 health and removal as for any device), gets the site's encryption for receiving, and its **site
 LAN certificate** (`lan_cert`) for its HTTPS port, as the display service had.
 
@@ -322,7 +322,7 @@ Node that is still a device of the server's site but active in another site it r
 switched back (as a join would move it); one this site removed is never switched into its
 revoked membership: the server forgets that membership on its hosted Node itself (logged; a
 refusal is reported with why) and joins it with a code (the Site Manager lets a removed machine
-in again only once an admin allows it in Site ▸ Devices; the server doesn't undo a removal). A
+in again only once an admin allows it in Vesper Site Manager ▸ Devices; the server doesn't undo a removal). A
 box's `GET state` lists its remembered sites (`sites`) and its Node's latest switch, revocation
 or "too many sites" (`siteNotice`); the server carries them to Oriel's box panel ("Switched to
 … (auto)"), the box's diagnostics list them (`box.sites`, `box.site-notice`), and the Launcher's
@@ -585,11 +585,11 @@ Two reports, shown together:
 The structure (`DiagReport` in `protocol`) is the same for both reports; IDN's structured
 report maps into it. **The Launcher's Diagnostics page** shows "Vesper" and "Network (IDN)"
 groups with one headline from the worst mark, and "Copy report" includes both, redacted as
-now. **Oriel**: Site ▸ Devices ▸ a machine ▸ Diagnostics asks that machine's Launcher for a run
+now. **Vesper Site Manager**: Devices ▸ a machine ▸ Diagnostics asks that machine's Launcher for a run
 (a queued action; the result comes back with its next report) and shows the same two groups; a
-display box's panel in Site ▸ Displays shows its display-box section inline.
+display box's own diagnostics are there too (Devices ▸ a display box ▸ Display machine).
 
-## 9. Oriel: Site ▸ Displays
+## 9. Oriel: Screens ▸ Displays
 
 Mostly unchanged (`DisplaysTab.svelte`, `WallsSection.svelte`, `mosaic.ts`): the grid, feeds,
 channels, walls, logo, identify and test patterns work as before. Changes:

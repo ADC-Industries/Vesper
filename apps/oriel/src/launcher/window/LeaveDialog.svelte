@@ -15,7 +15,7 @@
     <h2 id="dlg-t">Leave {site}?</h2>
     <p id="dlg-w" class="warn">Once this PC leaves, the only way back is to join again and be approved.</p>
     <div class="col" style="font-size:12.5px;gap:5px">
-      {#each [["Kept", "c-ok", "Vesper stays installed on this PC, with its settings."], ["Stops", "c-work", `This PC gets no updates from ${site}'s server and stops reporting to it.`], ["After", "c-off", "To come back, this PC has to ask to join again and be approved in Oriel."]] as [t, c, x] (t)}
+      {#each [["Kept", "c-ok", "Vesper stays installed on this PC, with its settings."], ["Stops", "c-work", `This PC gets no updates from ${site}'s server and stops reporting to it.`], ["After", "c-off", "To come back, this PC has to ask to join again and be approved in Vesper Site Manager."]] as [t, c, x] (t)}
         <div class="row" style="flex-wrap:nowrap;gap:10px;align-items:baseline"><span class={c} style="flex:none;width:60px;font-weight:700">{t}</span><span style="color:var(--text-3)">{x}</span></div>
       {/each}
     </div>
