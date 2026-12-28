@@ -90,7 +90,7 @@ describe("what is wrong now", () => {
     const text = (nodeHere: boolean) => alertsOf({ problems: [{ kind: "waitingForNode", nodeHere }] }, desk)[0]!;
     expect(text(false)).toMatchObject({ key: "node", level: "error" });
     expect(text(false).text).toContain("nothing is sent unencrypted");
-    expect(text(true).text).toContain("tries again every few seconds");
+    expect(text(true).text).toContain("tries again every minute");
     // Before what is less urgent than silence.
     const list = alertsOf({ problems: [{ kind: "notSaved", file: "desk.json", error: "x" }, { kind: "waitingForNode", nodeHere: false }] }, desk);
     expect(list.map((a) => a.key)).toEqual(["node", "saved"]);

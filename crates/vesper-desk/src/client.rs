@@ -8,7 +8,7 @@
 //! is gone never holds up the server. Its answer is then `unavailable`.
 
 use crate::markers::ShowCue;
-use crate::serve::{CueSaid, DeskStatus, Look, StreamMeters, StreamMove, Taken};
+use crate::serve::{CueSaid, DeskStatus, StreamMeters, StreamMove, Taken};
 use crate::stream::TakenBuses;
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
@@ -150,9 +150,8 @@ impl Client {
         self.post("/desk/follow-library", &(), QUICK).await
     }
 
-    pub async fn look_again(&self, streaming: bool) -> Result<(), ApiError> {
-        self.post("/desk/look-again", &Look { streaming }, LONG)
-            .await
+    pub async fn look_again(&self) -> Result<(), ApiError> {
+        self.post("/desk/look-again", &(), LONG).await
     }
 
     /// Whether the app's socket numbered `id` ([`crate::api::Caller::socket`]) is open.

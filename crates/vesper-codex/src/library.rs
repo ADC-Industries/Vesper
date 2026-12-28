@@ -507,7 +507,7 @@ impl MediaLibrary {
             Err(e) => {
                 let why = if e.kind() == std::io::ErrorKind::AlreadyExists {
                     format!(
-                        "the media library is still open elsewhere in this program (a server stopping); it is opened again at the next load: {e}"
+                        "another program on this computer still has the media library open (an earlier Vesper server that is still ending, say): once it has ended, start this server again ({e})"
                     )
                 } else {
                     format!("the media library can't be opened: {e}")
@@ -2028,6 +2028,52 @@ mod tests {
             .unwrap();
         assert_eq!(now["name"], "Third", "nothing was given back: {now}");
         lib.stop();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// What was deleted is kept beside the versions of overwrites: a deleted set is no
+    /// version of a media item, neither listed as one nor restored as one.
+    #[test]
+    fn a_deleted_set_is_no_version_of_an_item() {
+        let (dir, lib, ids) = library_with(&[("clip.mp4", b"synthetic clip ".repeat(64))]);
+        let made = lib
+            .local_request(json!({"op": "set_make", "name": "Gone",
+                                  "holder": HOLDER}))
+            .unwrap();
+        let set = idn_library::Set::from_json(&made).unwrap();
+        lib.local_request(json!({"op": "set_delete", "id": set.id, "holder": HOLDER}))
+            .unwrap();
+        let listed = lib.local_request(json!({"op": "replaced"})).unwrap();
+        let kept = &listed["versions"][0];
+        assert_eq!(
+            (&kept["what"], &kept["deleted"]),
+            (&json!("set"), &json!(true)),
+            "{listed}"
+        );
+        assert!(lib.versions(&ids[0]).unwrap().versions.is_empty());
+        match lib.restore_version(kept["id"].as_str().unwrap(), None) {
+            Err(LibraryRefusal::Refused(e)) => assert_eq!(e, NOT_AN_ITEM),
+            other => panic!("not refused: {other:?}"),
+        }
+        let sets = lib.local_request(json!({"op": "sets"})).unwrap();
+        assert_eq!(sets["sets"], json!([]), "nothing was given back");
+        lib.stop();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A library somebody else has open stays closed here, and says so plainly.
+    #[test]
+    fn a_library_open_elsewhere_says_so() {
+        let (dir, lib, _) = library_with(&[]);
+        let second = MediaLibrary::new();
+        second.ensure_open(&dir);
+        assert!(!second.is_open());
+        let why = second.problem().unwrap();
+        assert!(why.contains("still has the media library open"), "{why}");
+        lib.stop();
+        second.ensure_open(&dir);
+        assert!(second.is_open(), "{:?}", second.problem());
+        second.stop();
         std::fs::remove_dir_all(&dir).ok();
     }
 

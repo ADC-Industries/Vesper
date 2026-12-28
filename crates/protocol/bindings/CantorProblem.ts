@@ -43,7 +43,7 @@ recording: string,
  */
 freeBytes?: number, } | { "kind": "waitingForNode", 
 /**
- * The Node is there, but the desk couldn't take its encryption yet (it tries again
- * every few seconds; turning Cantor off and on does it too).
+ * The Node is there, but the desk couldn't take all of it yet (it tries again every
+ * minute; turning Cantor off and on does it too).
  */
 nodeHere: boolean, };

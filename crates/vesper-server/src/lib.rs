@@ -760,9 +760,7 @@ impl Shared {
         }
         // (The desk program looks itself.)
         if let Some(c) = self.cantor.here().filter(|c| c.looks_again()) {
-            // A stream or recording of Transept's may carry the desk's sound.
-            let streaming = self.transept_streams.status().busy;
-            c.look_again(streaming);
+            c.look_again();
         }
     }
 

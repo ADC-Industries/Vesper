@@ -46,7 +46,8 @@
 //!   the URL and key helpers are shared.
 
 use crate::gateways::{
-    encoder_for, file_safe, server_of, srt_has_hidden_value, stamp, unredact_srt,
+    encoder_for, file_safe, name_of, server_of, srt_has_hidden_value, stamp, unredact_srt,
+    written_to,
 };
 use crate::lock;
 use crate::transept::{Feed, FrameTap, Transept};
@@ -1151,7 +1152,9 @@ impl TranseptStreams {
             (g.recording.take(), g.program.as_ref().map(|p| p.gw.clone()))
         };
         let Some(rec) = rec else { return false };
+        let mut file = rec.file.clone();
         if let Some(gw) = gw {
+            file = written_to(&file, gw.status().iter().find(|s| s.id == rec.dest));
             gw.remove(rec.dest);
             finished(&gw, rec.dest, Duration::from_secs(5));
         }
@@ -1161,7 +1164,7 @@ impl TranseptStreams {
                 igw.close(Duration::from_secs(3));
             }
         }
-        tracing::info!(file = %rec.file.display(), "Transept: recording stopped");
+        tracing::info!(file = %file.display(), "Transept: recording stopped");
         self.release_program();
         true
     }
@@ -1292,11 +1295,10 @@ impl TranseptStreams {
             }
             TranseptRecordingStatus {
                 folder: r.folder.display().to_string(),
-                file: r
-                    .file
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
+                file: name_of(&written_to(
+                    &r.file,
+                    gw_status.get(&dkey(StreamMix::Main, r.dest)),
+                )),
                 state: s.state,
                 error: s.error.clone(),
                 health,
@@ -1606,9 +1608,11 @@ impl TranseptStreams {
                         .isos
                         .iter()
                         .chain(&r.vertical)
-                        .map(|i| i.file.clone())
+                        .map(|i| iso_status(i).file)
                         .collect();
-                    if let Some(stem) = r.file.file_stem() {
+                    let st = g.program.as_ref().map(|p| p.gw.status());
+                    let st = st.iter().flatten().find(|s| s.id == r.dest);
+                    if let Some(stem) = written_to(&r.file, st).file_stem() {
                         v.push(stem.to_string_lossy().into_owned());
                     }
                     v
@@ -1681,7 +1685,7 @@ fn iso_status(i: &Iso) -> TranseptIsoStatus {
     TranseptIsoStatus {
         camera: i.camera.clone(),
         name: i.name.clone(),
-        file: i.file.clone(),
+        file: name_of(&written_to(Path::new(&i.file), st.as_ref())),
         state: ing
             .as_ref()
             .map_or(TranseptStreamState::Failed, |x| x.state),
@@ -1965,6 +1969,7 @@ mod tests {
             disk_cuts: 0,
             skipped_pictures: 0,
             skipping: false,
+            sound_move_us: 0,
             paused: false,
             adaptive: false,
             target_kbps: 0,

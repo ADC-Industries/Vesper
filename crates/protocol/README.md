@@ -2795,7 +2795,7 @@ again until they stay.
   machine's IDN Node was there: its network outputs take no receiver, since they would be
   unencrypted, while its sound cards work. Once the Node is there the
   desk opens them by itself within seconds, nothing interrupted; `nodeHere`: the Node is there but
-  the desk couldn't take its encryption yet, and tries again).
+  the desk couldn't take all of it yet, and tries again every minute).
 
 **Commands** are the engine's own (see IDN's `idn-mixer` README for every field): `cmd` names it,
 `body` is its body, settings as JSON merge patches (arrays merge element by element, `null`

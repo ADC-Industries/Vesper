@@ -96,11 +96,6 @@ impl Phones {
         self.tx.subscribe()
     }
 
-    /// Somebody listens (a headphones socket).
-    pub fn listened(&self) -> bool {
-        self.tx.receiver_count() > 0
-    }
-
     /// Follows the desk's settings: where the headphone bus goes out, whether anything is
     /// soloed.
     pub fn follow(&self, s: &idn_mixer::Settings) {

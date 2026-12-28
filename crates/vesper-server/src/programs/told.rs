@@ -48,8 +48,6 @@ pub struct Facts {
     pub server: Option<String>,
     pub site: Option<OwnSite>,
     pub library_root: Option<PathBuf>,
-    /// A stream or recording of Transept's runs, which may carry the desk's sound.
-    pub streaming: bool,
     /// The port of Vesper's program sound as an IDN source on this machine.
     pub sound: Option<u16>,
     pub voice: Option<VoiceAdmin>,

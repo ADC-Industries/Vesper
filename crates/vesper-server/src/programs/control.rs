@@ -67,7 +67,6 @@ impl ForDesk {
             server: live_sources::discovery_server(&sh),
             site,
             library_root: self.host.library_root(),
-            streaming: sh.transept_streams.status().busy,
             sound: self.sound.port(),
             voice: self.host.voice_admin(),
             phones: self.host.phone_site(),

@@ -691,8 +691,7 @@ async fn the_sound_goes_between_the_programs_both_ways() {
 
 /// What is fed into the desk in process, on IDN's desk with the machine's Node: Vesper's sound
 /// and the PC's talkback microphone, each on a shown channel, heard on the main mix. In one
-/// process, as the server was before it had programs. (Fails with IDN v0.4.56-Beta91 as
-/// `idn_fed_channel` does, and is left failing until a release has it fixed.)
+/// process, as the server was before it had programs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_is_fed_is_heard_in_one_process_too() {
     let fx = fixture("prog-desk-one");

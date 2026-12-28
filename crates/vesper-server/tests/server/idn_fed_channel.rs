@@ -2,9 +2,6 @@
 //! is fed in process (`Console::feed`), as Vesper's sound is, with and without the machine's IDN
 //! Node. `feed` says: "A channel plays a fed input when its `source` points at that desk input
 //! and the channel is shown". Synthetic tone.
-//!
-//! Fails with IDN v0.4.56-Beta91 (reported): with a Node the channel stays parked and silent.
-//! Left failing until a release has it fixed.
 
 use idn_mixer::{Console, ConsoleConfig};
 use idn_open_protocol::node::Node;

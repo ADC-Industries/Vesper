@@ -97,14 +97,6 @@ pub struct Taken {
     pub port: u16,
 }
 
-/// What a look again needs to know of the server ([`Cantor::look_again`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Look {
-    /// A stream or recording of Transept's runs, which may carry the desk's sound.
-    pub streaming: bool,
-}
-
 /// Everything [`serve`] offers, for a listener that serves a router itself.
 pub fn routes(api: &Api) -> Router {
     let desk = Router::new()
@@ -250,9 +242,9 @@ async fn follow_library(State(api): State<Api>) -> ApiResult<()> {
     .await
 }
 
-async fn look_again(State(api): State<Api>, Json(b): Json<Look>) -> ApiResult<()> {
-    run(&api, move |c| {
-        c.look_again(b.streaming);
+async fn look_again(State(api): State<Api>) -> ApiResult<()> {
+    run(&api, |c| {
+        c.look_again();
         Ok(())
     })
     .await

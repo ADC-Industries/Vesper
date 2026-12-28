@@ -1,7 +1,7 @@
 //! The machine's IDN Node comes after the server: nothing of Transept's switcher or Cantor's
 //! desk goes out unencrypted meanwhile, and once the Node is there both are on the network as
-//! they run (a desk nobody uses starts again with it). The Node is a real one on
-//! an endpoint of the test's own.
+//! they run, nothing of them started again. The Node is a real one on an endpoint of the
+//! test's own.
 
 use crate::common::*;
 use idn_open_protocol::node::Node;
@@ -124,7 +124,8 @@ async fn what_started_before_the_node_waits_for_it_and_then_goes_out() {
     assert_eq!(st["desk"]["waiting_for_node"], true, "{st}");
     // (A look or two without a Node changes nothing.)
     tokio::time::sleep(Duration::from_secs(6)).await;
-    assert_eq!(waiting(&call(addr, "GET", CANTOR, None).await), Some(false));
+    let before = call(addr, "GET", CANTOR, None).await;
+    assert_eq!(waiting(&before), Some(false));
 
     // The Node comes.
     let state = fx.dir.join("late-node-state");
@@ -149,18 +150,22 @@ async fn what_started_before_the_node_waits_for_it_and_then_goes_out() {
     .unwrap();
     nodes.put(Some(node.clone()));
 
-    // Transept's outputs open as they are; the desk, which nobody used, starts again.
+    // Transept's outputs open as they are, and so do the desk's: its clock ran on.
     until(addr, TRANSEPT, "Transept's outputs open", |s| {
         s["waitingForNode"] == false && s["running"] == true
     })
     .await;
     let st = until(addr, CANTOR, "the desk has the Node", |s| {
-        s["status"]["running"] == true && s["desk"]["waiting_for_node"] == false
+        waiting(s).is_none()
+            && s["status"]["running"] == true
+            && s["desk"]["waiting_for_node"] == false
     })
     .await;
-    assert_eq!(waiting(&st), None, "{st}");
+    let frames = |s: &Value| s["deskFrames"].as_u64().unwrap();
+    assert!(frames(&before) > 5 * 48_000, "{before}");
+    assert!(frames(&st) > frames(&before), "the desk started again");
 
-    // A desk in use isn't started again under people's hands: its outputs open as it runs.
+    // So it is for a desk somebody uses, what they set kept.
     cantor(false).await;
     nodes.put(None);
     cantor(true).await;

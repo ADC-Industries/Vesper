@@ -145,7 +145,7 @@ export function alertsOf(status: Pick<CantorStatus, "recordingStopped" | "restar
       level: "error",
       title: "The desk's network outputs are silent",
       text: node.nodeHere
-        ? "This server's IDN Node is there now, but the desk couldn't connect to it yet. It tries again every few seconds. If this stays: turn Cantor | Live off and on in Config when nobody needs the sound."
+        ? "This server's IDN Node is there now, but the desk couldn't connect to it yet. It tries again every minute. If this stays: turn Cantor | Live off and on in Config when nobody needs the sound."
         : "This server's IDN Node isn't running, and nothing is sent unencrypted instead. The sound cards work. Start the Node, or restart the server.",
       detail: "A server that is to work without an IDN Node is told so with IDN_NODE=off.",
     });

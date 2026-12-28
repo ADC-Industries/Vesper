@@ -454,12 +454,11 @@ impl DeskService {
                 _ = tokio::time::sleep(LOOK) => {}
             }
             facts.mark_unchanged();
-            self.on_desk(|c, h| {
+            self.on_desk(|c, _| {
                 c.follow_library();
                 c.follow_site();
                 if c.looks_again() {
-                    let streaming = h.facts.borrow().streaming;
-                    c.look_again(streaming);
+                    c.look_again();
                 }
             })
             .await;

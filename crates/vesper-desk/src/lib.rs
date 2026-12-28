@@ -159,12 +159,9 @@ const WATCH_EVERY: Duration = Duration::from_millis(500);
 /// How long a stop waits for the threads to let go of the desk before dropping it anyway.
 const LET_GO: Duration = Duration::from_secs(3);
 
-/// How long after it was last used a desk that started before the machine's IDN Node may be
-/// started again by itself ([`Cantor::look_again`]).
-const IDLE: Duration = Duration::from_secs(600);
-
-/// An output louder than this (dBFS, peak) is sound.
-const SOUND_DB: f32 = -60.0;
+/// How long after a desk couldn't take all of the machine's IDN Node it is given it again
+/// ([`Cantor::look_again`]).
+const NODE_AGAIN: Duration = Duration::from_secs(60);
 
 /// The status's problem while the desk before still holds the folder.
 const STILL_HELD: &str =
@@ -255,14 +252,9 @@ struct Desk {
     surfaces: Mutex<surfaces::Running>,
     /// It falling behind real time, as its `behind` events said ([`behind`]).
     behind: Mutex<Option<protocol::CantorBehind>>,
-    /// It started without the machine's IDN Node, which was to be there: it takes the Node's
-    /// encryption as it runs, and the rest of the Node's (the site's clock, inputs from the
-    /// routing matrix) with a new start while nobody uses it ([`Cantor::look_again`]).
-    before_node: bool,
-    /// The Node is there, but the desk couldn't take its encryption yet.
-    node_here: AtomicBool,
-    /// When a person or sound last used it ([`Cantor::look_again`]; `None`: never).
-    used: Mutex<Option<Instant>>,
+    /// The machine's IDN Node came after the desk's start, and the desk couldn't take all of
+    /// it: when it was last tried ([`Cantor::look_again`]).
+    node_failed: Mutex<Option<Instant>>,
 }
 
 #[derive(Default)]
@@ -664,22 +656,26 @@ impl Cantor {
     }
 
     /// A look is wanted ([`Cantor::look_again`]): the desk started before the machine's IDN
-    /// Node, or waits for the desk before it to let go of its folder.
+    /// Node and hasn't taken all of it, or waits for the desk before it to let go of its
+    /// folder.
     pub fn looks_again(&self) -> bool {
         let inner = lock(&self.inner);
-        inner.again != Again::No || inner.desk.as_ref().is_some_and(|d| d.before_node)
+        inner.again != Again::No
+            || inner
+                .desk
+                .as_ref()
+                .is_some_and(|d| d.console.waits_for_node())
     }
 
     /// Looks again at a desk that couldn't start as it should (blocking; every few seconds
     /// while [`Cantor::looks_again`]). One whose folder the desk before still held is started.
     /// One that started before the machine's IDN Node was there sends nothing on the network
     /// (never unencrypted instead; the status's `waitingForNode`) until the Node is there: then
-    /// it takes the Node's encryption as it runs, nothing interrupted. The rest of the Node's
-    /// (the site's clock, inputs from the routing matrix) comes with a new start, made only
-    /// while nobody uses the desk. In use: a recording, the soundcheck, an export, a PC or a
-    /// phone on it, `streaming` (Transept's stream may carry its sound), and [`IDLE`] after
-    /// sound last left it or a person last changed something.
-    pub fn look_again(self: &Arc<Self>, streaming: bool) {
+    /// it takes the Node as it runs, nothing interrupted: its encryption, the inputs from the
+    /// routing matrix, the switchers' outputs, the site's clock. What it couldn't take is
+    /// tried again every [`NODE_AGAIN`]. (Only the network interface of the in-ear flow's
+    /// multicast copy is the Node's from the desk's next start.)
+    pub fn look_again(self: &Arc<Self>) {
         let discovery = self.host().discovery();
         let turn = lock(&self.turn);
         let (again, desk, enabled) = {
@@ -698,67 +694,40 @@ impl Cantor {
             }
             _ => lock(&self.inner).again = Again::No,
         }
-        let Some(desk) = desk.filter(|d| d.before_node) else {
+        let Some(desk) = desk.filter(|d| d.console.waits_for_node()) else {
             return;
         };
-        if streaming || self.used_now(&desk) {
-            *lock(&desk.used) = Some(Instant::now());
+        let Some(node) = discovery.node else {
+            *lock(&desk.node_failed) = None;
+            return;
+        };
+        if lock(&desk.node_failed).is_some_and(|t| t.elapsed() < NODE_AGAIN) {
+            return;
         }
-        let idle = lock(&desk.used).is_none_or(|t| t.elapsed() >= IDLE);
-        match &discovery.node {
-            Some(_) if idle => {
-                drop(desk);
+        *lock(&self.node) = Some(node.clone());
+        let taken = desk.console.take_node(node);
+        let mut failed = lock(&desk.node_failed);
+        match taken {
+            Ok(()) => {
+                *failed = None;
                 tracing::info!(
-                    "Cantor: this machine's IDN Node is there: the desk starts again with it (nobody uses it)"
+                    "Cantor: this machine's IDN Node is there: the desk has it, its network outputs are open"
                 );
-                let old = lock(&self.inner).desk.take();
-                self.shut(old);
-                self.start_desk(&turn, &discovery);
             }
-            Some(node) if desk.console.waits_for_node() => {
-                match desk.console.take_encryption(node.clone()) {
-                    Ok(()) => {
-                        *lock(&self.node) = Some(node.clone());
-                        desk.node_here.store(false, Ordering::Relaxed);
-                        tracing::info!(
-                            "Cantor: this machine's IDN Node is there: the desk's network outputs are open"
-                        );
-                    }
-                    // Tried again at the next look (said once).
-                    Err(e) => {
-                        if !desk.node_here.swap(true, Ordering::Relaxed) {
-                            tracing::warn!(
-                                "Cantor: the desk couldn't take the IDN Node's encryption yet: {e}"
-                            );
-                        }
-                    }
+            // (Said once.)
+            Err(e) => {
+                if failed.replace(Instant::now()).is_none() {
+                    tracing::warn!(
+                        "Cantor: the desk couldn't take all of the IDN Node yet (tried again every minute): {e}"
+                    );
                 }
             }
-            Some(_) => {}
-            None => desk.node_here.store(false, Ordering::Relaxed),
         }
-        drop(turn);
+        drop(failed);
+        // (Said at once, not at the watcher's next look.)
+        self.problems_now(&desk);
+        drop((desk, turn));
         self.publish();
-    }
-
-    /// Whether somebody or some sound is on `desk` right now ([`Cantor::look_again`]).
-    fn used_now(&self, desk: &Desk) -> bool {
-        if lock(&self.inner).talker || self.phones.listened() {
-            return true;
-        }
-        let state = desk.console.state();
-        let phones = |v: &Value| {
-            v.as_array().is_some_and(|l| !l.is_empty()) || v.as_u64().is_some_and(|n| n > 0)
-        };
-        !state["record"].is_null()
-            || !state["soundcheck"].is_null()
-            || phones(&state["iem"]["phones"])
-            || desk
-                .console
-                .meters_view()
-                .outputs
-                .iter()
-                .any(|o| o.peak > SOUND_DB)
     }
 
     /// Takes [`SETTINGS_FILE`] as a settings restore wrote it (blocking): the desk stopped,
@@ -829,7 +798,6 @@ impl Cantor {
             return Ok(self.state());
         }
         let desk = self.desk()?;
-        *lock(&desk.used) = Some(Instant::now());
         let mut refusals: Vec<ApiError> = Vec::new();
         for (i, c) in cmds.iter().enumerate() {
             if let Err(mut e) = self.run_one(&desk, c) {
@@ -1185,8 +1153,7 @@ impl Cantor {
             token_check: Some(token_check),
             ..Default::default()
         };
-        let before_node = discovery.node.is_none() && discovery.node_awaited;
-        if before_node {
+        if discovery.node.is_none() && discovery.node_awaited {
             tracing::warn!(
                 "Cantor: this machine's IDN Node isn't there yet: the desk's network outputs take no receiver until it is"
             );
@@ -1218,9 +1185,7 @@ impl Cantor {
             stop: AtomicBool::new(false),
             surfaces: Mutex::new(surfaces::Running::default()),
             behind: Mutex::new(None),
-            before_node,
-            node_here: AtomicBool::new(false),
-            used: Mutex::new(None),
+            node_failed: Mutex::new(None),
         });
         *lock(&self.last) = Arc::downgrade(&desk.console);
         // A new desk (its first start): the starters are offered.

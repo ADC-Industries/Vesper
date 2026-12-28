@@ -248,7 +248,7 @@ async fn what_the_server_calls_itself() {
     c.show_cue(cue, Instant::now()).await.unwrap();
     c.follow_site().await.unwrap();
     c.follow_library().await.unwrap();
-    c.look_again(false).await.unwrap();
+    c.look_again().await.unwrap();
 
     // A restore that left no settings turns it off.
     std::fs::remove_file(d._data.path().join(vesper_desk::SETTINGS_FILE)).unwrap();
