@@ -36,7 +36,9 @@
 #      (packaging/linux/smoke-sign.py, python3-cryptography), is uploaded to its local API and
 #      installed by its update action; then apt installs every package, as by hand.
 #
-#   packaging/linux/smoke-test.sh [packaging/out/vesper_<version>_amd64.deb [previous.deb]]
+#   packaging/linux/smoke-test.sh [packaging/out/vesper_<version>_amd64.deb [previous.deb [previous-launcher.deb]]]
+#
+# (A previous server that depends on the Launcher needs the Launcher of its time as well.)
 #
 # The Launcher's package is the newest in the server package's folder.
 #   packaging/linux/smoke-test.sh --mosaic-display [vesper-mosaic-display_<version>_amd64.deb]
@@ -220,6 +222,7 @@ if [[ -n "$previous" ]]; then
     "$(dpkg-deb -f "$deb" Version)" "linux-$(uname -m)"
   mv "$sign_dir/$(basename "$deb").minisig" "$sign_dir/vesper.minisig"
   prev_mount=(-v "$previous:/tmp/previous.deb:ro" -v "$sign_dir:/tmp/sign:ro")
+  [[ -z "${3:-}" ]] || prev_mount+=(-v "$(realpath "$3"):/tmp/previous-launcher.deb:ro")
 fi
 release="$(. /etc/os-release && echo "$VERSION_ID")"
 image="docker.io/library/ubuntu:$release"
@@ -281,10 +284,13 @@ podman run --rm "${debs[@]}" "$image" bash -euc '
   for p in idn-codec ffmpeg ffprobe; do
     test -x /usr/lib/vesper/idn/bin/$p || fail "no $p in /usr/lib/vesper/idn/bin"
     ! ldd /usr/lib/vesper/idn/bin/$p | grep "not found" || fail "$p misses libraries"
-    ! ldd /usr/lib/vesper/idn/bin/$p | grep -E "libav|libsw" | grep -v "/usr/lib/vesper/idn/lib/" || fail "$p takes FFmpeg from outside /usr/lib/vesper/idn/lib"
+    ! ldd /usr/lib/vesper/idn/bin/$p | grep -E "libav|libsw" | sed "s#/idn/bin/[.][.]/lib/#/idn/lib/#" | grep -v "=> /usr/lib/vesper/idn/lib/" || fail "$p takes FFmpeg from outside /usr/lib/vesper/idn/lib"
   done
   /usr/lib/vesper/idn/bin/ffprobe -hide_banner -version | head -n 1
-  test -f /usr/share/doc/vesper/FFMPEG-LICENSE.txt && test -f /usr/share/doc/vesper/FFMPEG-NOTICE.txt || fail "no FFmpeg notices"
+  # (By the package: the image leaves /usr/share/doc out when it installs.)
+  for f in FFMPEG-LICENSE.txt FFMPEG-NOTICE.txt; do
+    dpkg -L vesper | grep -x "/usr/share/doc/vesper/$f" > /dev/null || fail "no $f in the package"
+  done
   echo "IDN helpers OK"
 '
 
@@ -387,8 +393,8 @@ podman exec "$name" bash -euc '
     return 1
   }
   if [ -f /tmp/previous.deb ]; then
-    apt-get install -y -qq --no-install-recommends -o Dpkg::Options::=--force-confold /tmp/previous.deb curl >/dev/null
-    echo "-- previous: $(dpkg-query -W -f="\${Version}" vesper), service $(systemctl is-active vesper.service || true)"
+    apt-get install -y -qq --no-install-recommends -o Dpkg::Options::=--force-confold $(ls /tmp/previous.deb /tmp/previous-launcher.deb 2>/dev/null) curl >/dev/null
+    echo "-- previous: $(dpkg-query -W -f="\${Version}" vesper), launcher $(dpkg-query -W -f="\${Version}" vesper-launcher 2>/dev/null || echo none), service $(systemctl is-active vesper.service || true)"
     # Through the Launcher, like an update from the site channel: from its local API.
     new="$(dpkg-deb -f /tmp/vesper.deb Version)"
     apt-get install -y -qq --no-install-recommends -o Dpkg::Options::=--force-confold /tmp/vesper-launcher.deb >/dev/null
@@ -450,7 +456,11 @@ podman exec "$name" bash -euc '
   # The node program killed: the service, the API and the control program go on, and it is back.
   pid_of() { curl -fsS http://127.0.0.1:5555/api/v1/server/programs | grep -o "\"role\":\"$1\",\"state\":\"running\",\"since\":\"[^\"]*\",\"pid\":[0-9]*" | grep -o "[0-9]*$" || true; }
   hosted() { curl -fsS http://127.0.0.1:5555/api/v1/site | grep -q "\"idnNode\":{\"mode\":\"hosted\""; }
-  node="$(pid_of node)"; control="$(pid_of control)"; echo "-- programs: node $node, control $control"
+  # (Each says "starting" for a moment after the server answers.)
+  node=""; control=""
+  for i in $(seq 60); do node="$(pid_of node)"; control="$(pid_of control)"; [ -n "$node" ] && [ -n "$control" ] && break; sleep 1; done
+  echo "-- programs: node $node, control $control"
+  [ -n "$node" ] && [ -n "$control" ] || fail "the node and control programs are not both running: $(curl -fsS http://127.0.0.1:5555/api/v1/server/programs)"
   kill -KILL "$node"
   new=""; for i in $(seq 30); do new="$(pid_of node)"; [ -n "$new" ] && [ "$new" != "$node" ] && hosted && break; sleep 1; done
   [ -n "$new" ] && [ "$new" != "$node" ] && hosted || fail "the node program is not back"

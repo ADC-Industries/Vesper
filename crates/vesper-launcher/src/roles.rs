@@ -24,7 +24,10 @@
 //! ([`crate::machine::APPS`]) that can't be had or installed is left out: its step is `skipped`
 //! with the reason, the run goes on and ends `done`, and a note names what is missing
 //! ([`RolesFile::missing`]). It is tried again by itself every hour ([`APPS_RETRY_AFTER`]),
-//! without a run of its own. An app nobody asked for (a newer Launcher ticks it for a server set
+//! without a run of its own: downloaded at any hour, but installed only at night, as nightly
+//! updates are ([`Launcher::app_night_due`]), so never in the middle of a service; at once only
+//! when a person asks (chooses what this PC has, or carries on) or while the first setup is
+//! open. An app nobody asked for (a newer Launcher ticks it for a server set
 //! up before) is installed the same quiet way, only when updates install by themselves
 //! ([`Launcher::app_by_itself_due`]). Vesper Site Manager is ticked only on a PC with a desktop
 //! ([`Launcher::has_desktop`]).
@@ -466,7 +469,9 @@ fn missing_note(key: &str, text: &str, admin: Option<&str>) -> String {
     if !n.ends_with('.') {
         n.push('.');
     }
-    n.push_str(" The server runs without it, and the Launcher tries again by itself.");
+    n.push_str(
+        " The server runs without it, and the Launcher installs it by itself at night, between 2:00 and 3:00, once it can be had. To have it sooner, use Add or remove products.",
+    );
     if key == "site-manager"
         && let Some(u) = admin
     {
@@ -633,6 +638,16 @@ pub fn url_host(url: &str) -> Option<String> {
             .to_string()
     };
     (!host.is_empty()).then_some(host)
+}
+
+/// What the apps a server goes without may do in one [`Launcher::act_on_roles`].
+struct AppsTurn {
+    /// This PC's time.
+    now: chrono::NaiveDateTime,
+    /// It is their hour of the night ([`Launcher::app_night_due`]).
+    night: bool,
+    /// A person asked for them.
+    asked: bool,
 }
 
 /// Marks the end of a role run's pass ([`Launcher::act_on_roles`]), however it ends.
@@ -833,10 +848,28 @@ impl Launcher {
     /// A new choice saved while a run is under way ([`Launcher::set_machine`]) stops that run
     /// before its next step, and the steps are planned again from the new choice (R11 B4-2).
     pub async fn act_on_roles(self: &Arc<Self>) {
+        self.act_on_roles_at(chrono::Local::now().naive_local())
+            .await;
+    }
+
+    /// [`Launcher::act_on_roles`] at `now` (this PC's time).
+    pub async fn act_on_roles_at(self: &Arc<Self>, now: chrono::NaiveDateTime) {
         let Ok(_busy) = self.roles_busy.try_lock() else {
             return;
         };
-        while self.act_on_roles_once().await {}
+        // Decided once: an app installed here is ticked, which plans again, and the others
+        // still have their turn then.
+        let mut turn = AppsTurn {
+            now,
+            night: self.app_night_due(now),
+            asked: false,
+        };
+        while self.act_on_roles_once(&mut turn).await {}
+    }
+
+    /// Whether the first setup is open: nobody finished it yet.
+    fn setup_open(&self) -> bool {
+        !lock(self.setup_file()).done
     }
 
     /// Whether a person asked for the app `key` on this PC: ticked by hand, or wanted when they
@@ -877,15 +910,30 @@ impl Launcher {
         (text, details)
     }
 
-    /// Installs `apps` (steps of a server's plan) without a run of its own: nothing shows but
-    /// the app once it is here. `true`: a new choice stopped it.
-    async fn install_apps_quietly(self: &Arc<Self>, apps: &[(Step, &'static str)]) -> bool {
+    /// Installs `apps` (steps of a server's plan; `false`: only downloads it, to be installed
+    /// at night) without a run of its own: nothing shows but the app once it is here. `true`:
+    /// a new choice stopped it.
+    async fn install_apps_quietly(self: &Arc<Self>, apps: &[(Step, &'static str, bool)]) -> bool {
         self.cancel_run(false);
         self.run_applying.store(true, Ordering::SeqCst);
         let _applying = Applying(self.as_ref());
-        for (s, key) in apps {
+        for (s, key, install) in apps {
             if self.rechosen.load(Ordering::SeqCst) {
                 return true;
+            }
+            if !install {
+                match self.fetch_app(key).await {
+                    Ok(()) => {
+                        tracing::info!("roles: {}: downloaded, installed at night", s.label());
+                        self.app_left_out(key, "it is downloaded");
+                    }
+                    Err(_) if self.rechosen.load(Ordering::SeqCst) => return true,
+                    Err(e) => {
+                        tracing::info!("roles: {}: {e}; tried again later", s.label());
+                        self.app_left_out(key, &e);
+                    }
+                }
+                continue;
             }
             match self.step(*s).await {
                 Ok(_) => {
@@ -904,10 +952,13 @@ impl Launcher {
 
     /// One pass of [`Launcher::act_on_roles`]; `true`: a new choice stopped it, to be planned
     /// again.
-    async fn act_on_roles_once(self: &Arc<Self>) -> bool {
+    async fn act_on_roles_once(self: &Arc<Self>, turn: &mut AppsTurn) -> bool {
         // A new choice, taken before the choice is read: one saved while this pass plans
         // stops its run before the first step.
         let fresh = self.rechosen.swap(false, Ordering::SeqCst);
+        // A person's choice of what this PC has (not one app added or uninstalled): the apps
+        // left out are wanted now.
+        let chosen_now = fresh && self.apps_asked.load(Ordering::SeqCst);
         // Not acted on now: the next pass still sees the new choice.
         let not_now = || {
             if fresh {
@@ -943,8 +994,8 @@ impl Launcher {
             }
             None => plan(&applied, &target, display),
         };
-        // An app a server goes without waits its hour, one nobody asked for until updates may
-        // be installed by themselves; both are then installed without a run.
+        // An app a server goes without waits its hour and the night, one nobody asked for until
+        // updates may be installed by themselves; both are then installed without a run.
         let missing = lock(&self.roles_file).missing.clone();
         let planned: Vec<&str> = steps.iter().filter_map(|s| app_installed_by(*s)).collect();
         for k in missing.keys().filter(|k| !planned.contains(&k.as_str())) {
@@ -955,7 +1006,7 @@ impl Launcher {
         let quiet = |s: &Step| {
             app_installed_by(*s).filter(|k| {
                 let running = running.is_some_and(|r| r.steps.iter().any(|x| x.id == s.id()));
-                let waits = !fresh && missing.contains_key(*k);
+                let waits = !chosen_now && missing.contains_key(*k);
                 server && (waits || !running && !self.app_asked(k))
             })
         };
@@ -976,16 +1027,21 @@ impl Launcher {
                 self.save_roles(&f2);
             }
             *lock(&self.roles_retry) = None;
-            if apps.is_empty() || lock(&self.apps_retry).is_some_and(|t| Instant::now() < t) {
+            turn.asked |= self.apps_asked.swap(false, Ordering::SeqCst);
+            // The night's turn doesn't wait for the hour since the last try.
+            let waiting = lock(&self.apps_retry).is_some_and(|t| Instant::now() < t);
+            if apps.is_empty() || waiting && !turn.asked && !turn.night {
                 return false;
             }
-            let by_itself = self.app_by_itself_due();
-            let due: Vec<(Step, &'static str)> = apps
+            let by_itself = self.app_by_itself_due(turn.now);
+            let now = turn.asked || turn.night || self.setup_open();
+            let due: Vec<(Step, &'static str, bool)> = apps
                 .into_iter()
                 .filter(|(_, k)| by_itself || self.app_asked(k))
+                .map(|(s, k)| (s, k, now || !missing.contains_key(k)))
                 .collect();
-            if by_itself && due.iter().any(|(_, k)| !self.app_asked(k)) {
-                *lock(&self.apps_night) = Some(chrono::Local::now().date_naive());
+            if turn.night && !due.is_empty() {
+                *lock(&self.apps_night) = Some(turn.now.date());
             }
             return self.install_apps_quietly(&due).await;
         }
@@ -1164,6 +1220,10 @@ impl Launcher {
         } else {
             r.state = "done".into();
             lock(&self.roles_file).applied = target.clone();
+            // The person's choice had its try of every app.
+            if chosen_now && !self.rechosen.load(Ordering::SeqCst) {
+                self.apps_asked.store(false, Ordering::SeqCst);
+            }
         }
         r.at = crate::launcher::now();
         self.record_run(&r);
@@ -1448,21 +1508,7 @@ impl Launcher {
                 None => "-already installed".into(),
             }));
         }
-        let source = self.run_source();
-        self.progress_begin(key);
-        let l = self.clone();
-        let found = tokio::task::spawn_blocking(move || l.newest(product, source))
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r);
-        let (version, from) = match found {
-            Ok(f) => f,
-            Err(e) => {
-                self.progress_fail(key, &e);
-                return Err(e);
-            }
-        };
-        self.progress_from(key, from.0);
+        let (version, from) = self.find_newest(key, product).await?;
         let action = protocol::LauncherAction::Install {
             product: product.into(),
             version: version.clone(),
@@ -1486,6 +1532,51 @@ impl Launcher {
             Err(e) => self.progress_fail(key, e),
         }
         r
+    }
+
+    /// The version of `product` (`key`) to install and where it is ([`Launcher::newest`]), its
+    /// progress begun. An app the server goes without that was downloaded for the night is
+    /// taken from the store when nothing can be asked then.
+    async fn find_newest(
+        self: &Arc<Self>,
+        key: &str,
+        product: &'static str,
+    ) -> Result<(String, (&'static str, &'static str)), String> {
+        let source = self.run_source();
+        self.progress_begin(key);
+        let stored = lock(&self.roles_file).missing.contains_key(key);
+        let l = self.clone();
+        let found = tokio::task::spawn_blocking(move || {
+            l.newest(product, source).or_else(|e| {
+                stored
+                    .then(|| l.newest_stored(product))
+                    .flatten()
+                    .map(|v| (v, ("file", "the package downloaded earlier")))
+                    .ok_or(e)
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+        match &found {
+            Ok((_, from)) => self.progress_from(key, from.0),
+            Err(e) => self.progress_fail(key, e),
+        }
+        found
+    }
+
+    /// Downloads an app the server goes without (`key`), verified, for its install at night.
+    async fn fetch_app(self: &Arc<Self>, key: &str) -> Result<(), String> {
+        let def =
+            crate::machine::product_def(key).ok_or_else(|| format!("{key:?} isn't a product"))?;
+        let (version, _) = self.find_newest(key, def.product).await?;
+        crate::channel::fetch_only(self, def.product, &version)
+            .await
+            .map_err(|e| {
+                let e = format!("{} {version} wasn't downloaded: {e}", def.name);
+                self.progress_fail(key, &e);
+                e
+            })
     }
 
     /// The newest `product` for this machine and where it is (`(site|internet|file, words)`):

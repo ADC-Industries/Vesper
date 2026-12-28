@@ -423,8 +423,12 @@ impl Launcher {
         }
         *lock(&self.site_code) = code.filter(|c| !c.trim().is_empty());
         // A new choice: planned afresh (an earlier run's finished steps aren't reused).
+        // (Before `rechosen`: the pass that takes the choice sees both.)
+        if asked {
+            self.apps_asked.store(true, Ordering::SeqCst);
+        }
         self.rechosen.store(true, Ordering::SeqCst);
-        self.resume_run();
+        self.carry_on();
         Ok(())
     }
 
@@ -727,8 +731,15 @@ impl Launcher {
         }
     }
 
-    /// Carries on (after a cancel or a failure): the run is tried again now.
+    /// The person carries on (after a cancel or a failure): the run is tried again now, and
+    /// the apps the server goes without are installed now.
     pub fn resume_run(&self) {
+        self.apps_asked.store(true, Ordering::SeqCst);
+        self.carry_on();
+    }
+
+    /// The run is tried again now.
+    fn carry_on(&self) {
         self.cancel.store(false, Ordering::SeqCst);
         self.chose_again();
         let mut f = lock(&self.roles_file);
