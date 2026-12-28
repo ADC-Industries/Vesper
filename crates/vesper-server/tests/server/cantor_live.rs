@@ -72,7 +72,7 @@ fn sine_chunk(at: u64) -> Vec<u8> {
 }
 
 /// The tone on the talkback socket, 10 ms a chunk, until `stop`; the socket closed then.
-fn feed_tone(addr: SocketAddr, stop: Arc<AtomicBool>) -> tokio::task::JoinHandle<()> {
+pub(crate) fn feed_tone(addr: SocketAddr, stop: Arc<AtomicBool>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let (mut ws, _) =
             tokio_tungstenite::connect_async(format!("ws://{addr}/api/v1/cantor/talkback"))

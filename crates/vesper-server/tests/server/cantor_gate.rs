@@ -21,7 +21,7 @@ async fn the_desk_hears_only_from_the_server_who_asks() {
         trust_localhost: false,
         mdns: false,
         site: SiteConfig::loopback(),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");

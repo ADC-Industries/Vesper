@@ -4112,9 +4112,10 @@ async fn a_servers_setup_goes_on_without_its_apps_and_gets_them_later() {
     }
     l.act_on_roles().await;
     assert_eq!(run_of(&l), run);
-    // Its hour over (as after "carry on"): all there, no note left, still that run.
-    l.roles_changed();
-    l.act_on_roles().await;
+    // Tried again while the first setup is open (this PC had its server before, which ends it):
+    // all there also in the day, no note left, still that run.
+    l.set_setup(None, Some(false)).unwrap();
+    l.act_on_roles_at(march(1, 10, 0)).await;
     for (_, _, product) in apps {
         assert_eq!(l.installed(product).version.as_deref(), Some("1.0.0"));
     }
@@ -4135,6 +4136,86 @@ async fn a_servers_setup_goes_on_without_its_apps_and_gets_them_later() {
     l.set_machine(new_site("server", &[]), None, None).unwrap();
     l.act_on_roles().await;
     assert_eq!(run_of(&l)["state"], "failed", "{}", run_of(&l));
+}
+
+/// This PC's time in a test: `day` March 2026, `hour`:`minute`.
+fn march(day: u32, hour: u32, minute: u32) -> chrono::NaiveDateTime {
+    chrono::NaiveDate::from_ymd_opt(2026, 3, day)
+        .unwrap()
+        .and_hms_opt(hour, minute, 0)
+        .unwrap()
+}
+
+/// The setup finished without its apps: tried again in the day they are only downloaded, and
+/// they are installed between 2 and 3 at night (once a night, from the store when the server
+/// has none then), or at once when a person asks; adding another app isn't asking.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_left_out_is_installed_at_night_or_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let signer = TestSigner::generate();
+    let (l, packages) = server_pc(dir.path(), &signer, true);
+    let version = |p: &str| l.installed(p).version;
+    let (oriel, manager) = ("vesper-oriel", "vesper-site-manager");
+    let notes = || {
+        serde_json::from_value::<Vec<String>>(run_of(&l)["notes"].clone())
+            .unwrap()
+            .join("\n")
+    };
+    l.set_machine(new_site("both", &[]), None, None).unwrap();
+    l.act_on_roles_at(march(1, 9, 0)).await;
+    assert_eq!(run_of(&l)["state"], "done", "{}", run_of(&l));
+    l.set_setup(None, Some(true)).unwrap();
+
+    // In the day: downloaded, not installed, also after a restart or a join.
+    publish(&packages, &signer, oriel);
+    for (h, m) in [(10, 0), (1, 59), (3, 0)] {
+        l.roles_changed();
+        l.act_on_roles_at(march(1, h, m)).await;
+        assert_eq!(version(oriel), None, "{h}:{m}");
+        assert!(l.stored_version(oriel, "1.0.0").is_some(), "{h}:{m}");
+        assert!(notes().contains("Oriel isn't installed yet: it is downloaded."));
+        assert!(l.products().iter().all(|p| p.product != oriel));
+    }
+
+    // At night, though its hour isn't over and the server has no package any more.
+    packages.lock().unwrap().clear();
+    l.act_on_roles_at(march(2, 2, 10)).await;
+    assert_eq!(version(oriel).as_deref(), Some("1.0.0"), "{}", notes());
+    assert!(!notes().contains("Oriel"), "{}", notes());
+    assert!(notes().contains("Site Manager isn't installed yet"));
+
+    // Once a night, and not because someone adds another app.
+    publish(&packages, &signer, manager);
+    publish(&packages, &signer, "vesper-transept");
+    l.roles_changed();
+    l.act_on_roles_at(march(2, 2, 50)).await;
+    assert_eq!(version(manager), None);
+    l.tick_added("vesper-transept");
+    l.act_on_roles_at(march(2, 10, 0)).await;
+    assert!(version("vesper-transept").is_some());
+    assert_eq!(version(manager), None);
+
+    // Carry on: now.
+    l.resume_run();
+    l.act_on_roles_at(march(2, 10, 5)).await;
+    assert_eq!(version(manager).as_deref(), Some("1.0.0"), "{}", notes());
+    assert!(notes().is_empty(), "{}", notes());
+
+    // So does choosing again what this PC has (Add or remove products).
+    let dir = tempfile::tempdir().unwrap();
+    let (l, packages) = server_pc(dir.path(), &signer, true);
+    l.set_machine(new_site("both", &[]), None, None).unwrap();
+    l.act_on_roles_at(march(1, 9, 0)).await;
+    l.set_setup(None, Some(true)).unwrap();
+    publish(&packages, &signer, oriel);
+    publish(&packages, &signer, manager);
+    l.act_on_roles_at(march(1, 10, 0)).await;
+    assert_eq!(l.installed(oriel).version, None);
+    l.set_machine(new_site("both", &[]), None, None).unwrap();
+    l.act_on_roles_at(march(1, 10, 5)).await;
+    for p in [oriel, manager] {
+        assert_eq!(l.installed(p).version.as_deref(), Some("1.0.0"), "{p}");
+    }
 }
 
 /// A server without a desktop doesn't get Site Manager by itself (its pages' address is said

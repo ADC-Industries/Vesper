@@ -53,7 +53,7 @@ async fn boot(fx: &Fixture) -> RunningServer {
         trust_localhost: true,
         mdns: false,
         site: SiteConfig::loopback(),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");

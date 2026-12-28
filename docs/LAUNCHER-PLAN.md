@@ -161,11 +161,18 @@ model still takes `none` and `copy`, which are only recorded.
 
 ### Apps on a server (2026-12-27)
 
-- **An app never fails a server's setup.** Oriel, Site Manager, Transept or Cantor | Live that
-  can't be had or installed is left out: the setup ends done, with a note naming it (the install
-  page, the Launcher's Products tab, `vesper-launcher status`), and the Launcher tries again every
-  hour and when it starts. A step the server itself needs fails the run as before. On a PC without the server
-  (an operator station) a missing Oriel still fails the setup.
+- **An app never fails a server's setup.** Oriel, Site Manager, Transept or Cantor | Live that can't
+  be had or installed is left out: the setup ends done, with a note naming it (the install page, the
+  Launcher's Products tab, `vesper-launcher status`), and the Launcher tries again every hour and
+  when it starts. **Those tries never install in the middle of a service**: they download the app at
+  any hour, and install it by themselves only between 2:00 and 3:00 at night (this PC's time, once a
+  night: the rule of `nightly` updates, whatever Settings ▸ Updates says; from the downloaded
+  package when nothing can be reached then). It is installed at once when a person asks (the setup's
+  choice, Add or remove products, More apps, Carry on) and while the first setup is open. (A PC that
+  had its server before the Launcher's setup has no first setup: there it is over once something is
+  chosen.) Adding or uninstalling another app isn't asking. A step the server itself needs fails the
+  run as before. On a PC without the server (an operator station) a missing Oriel still fails the
+  setup.
 - **Site Manager needs a desktop.** The roles with the server tick it only on a PC with one:
   Windows always; Linux when `/etc/systemd/system/display-manager.service` leads to a unit (gdm,
   lightdm, sddm and greetd make that link when enabled; Ubuntu Server has none, though its

@@ -1,13 +1,13 @@
 // The warnings under the header, pure (unit tested): what the server's Cantor status says is
-// wrong (`recordingStopped`, `problems`) in plain words. Alerts.svelte shows them.
+// wrong (`recordingStopped`, `restarted`, `problems`) in plain words. Alerts.svelte shows them.
 
-import type { CantorProblem, CantorRecordingStopped, CantorStatus } from "$protocol";
+import type { CantorProblem, CantorRecordingStopped, CantorRestarted, CantorStatus, CantorStoppedPart } from "$protocol";
 import type { DeskView } from "../console/desk";
 import { clockText, sizeText } from "../recordings/recordings";
 
 export interface Alert {
   /** Its key in the list (and the test id, `alert-<key>`). */
-  key: "stopped" | "node" | "saved" | "disk" | "trouble" | "plugins";
+  key: "stopped" | "restarted" | "node" | "saved" | "disk" | "trouble" | "plugins";
   level: "error" | "warning";
   title: string;
   /** What it means and what to do. */
@@ -72,6 +72,25 @@ export function leftText(seconds: number): string {
   return h ? `${h} h${min % 60 ? ` ${min % 60} min` : ""}` : `${min} min`;
 }
 
+const PARTS: Record<CantorStoppedPart, string> = {
+  soundcheck: "The soundcheck was stopped: the stage is live.",
+  player: "The track player was stopped.",
+  export: "The export of a recording was stopped.",
+};
+
+function restartedAlert(r: CantorRestarted, now: number): Alert {
+  const rec = r.recording;
+  const recording = !rec ? [] : [rec.now ? `The recording “${rec.before}” was cut off and goes on as “${rec.now}”.` : `The recording “${rec.before}” was cut off and couldn't be started again.`];
+  return {
+    key: "restarted",
+    level: "warning",
+    title: `The desk stopped by itself and was started again at ${whenText(r.atMs, now)}`,
+    text: [...recording, ...r.stopped.map((p) => PARTS[p]), "Talk and solo are off."].join(" "),
+    detail: "The desk's settings are as they were. A recording that was cut off keeps all but about its last two seconds.",
+    dismiss: r.id,
+  };
+}
+
 type Low = Extract<CantorProblem, { kind: "diskLow" }>;
 
 /** `rate`: the bytes a second the recording writes (null: not known). */
@@ -114,10 +133,11 @@ function pluginsAlert(list: Failed[], desk: DeskView | null): Alert {
 
 /** The warnings now, the worst first (`rate`: the bytes a second the recording being made
  *  writes). */
-export function alertsOf(status: Pick<CantorStatus, "recordingStopped" | "problems"> | null, desk: DeskView | null, now = Date.now(), rate: number | null = null): Alert[] {
+export function alertsOf(status: Pick<CantorStatus, "recordingStopped" | "restarted" | "problems"> | null, desk: DeskView | null, now = Date.now(), rate: number | null = null): Alert[] {
   if (!status) return [];
   const out: Alert[] = [];
   if (status.recordingStopped) out.push(stoppedAlert(status.recordingStopped, now));
+  if (status.restarted) out.push(restartedAlert(status.restarted, now));
   const node = status.problems.find((p) => p.kind === "waitingForNode");
   if (node)
     out.push({
@@ -125,7 +145,7 @@ export function alertsOf(status: Pick<CantorStatus, "recordingStopped" | "proble
       level: "error",
       title: "The desk's network outputs are silent",
       text: node.nodeHere
-        ? "This server's IDN Node is there now, but the desk couldn't connect to it yet. It tries again every few seconds. If this stays: turn Cantor | Live off and on in Config when nobody needs the sound."
+        ? "This server's IDN Node is there now, but the desk couldn't connect to it yet. It tries again every minute. If this stays: turn Cantor | Live off and on in Config when nobody needs the sound."
         : "This server's IDN Node isn't running, and nothing is sent unencrypted instead. The sound cards work. Start the Node, or restart the server.",
       detail: "A server that is to work without an IDN Node is told so with IDN_NODE=off.",
     });

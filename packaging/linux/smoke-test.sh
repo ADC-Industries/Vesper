@@ -456,11 +456,21 @@ podman exec "$name" bash -euc '
   # The node program killed: the service, the API and the control program go on, and it is back.
   pid_of() { curl -fsS http://127.0.0.1:5555/api/v1/server/programs | grep -o "\"role\":\"$1\",\"state\":\"running\",\"since\":\"[^\"]*\",\"pid\":[0-9]*" | grep -o "[0-9]*$" || true; }
   hosted() { curl -fsS http://127.0.0.1:5555/api/v1/site | grep -q "\"idnNode\":{\"mode\":\"hosted\""; }
-  node="$(pid_of node)"; control="$(pid_of control)"; echo "-- programs: node $node, control $control"
+  # (Each says "starting" for a moment after the server answers.)
+  node=""; control=""
+  for i in $(seq 60); do node="$(pid_of node)"; control="$(pid_of control)"; [ -n "$node" ] && [ -n "$control" ] && break; sleep 1; done
+  echo "-- programs: node $node, control $control"
+  [ -n "$node" ] && [ -n "$control" ] || fail "the node and control programs are not both running: $(curl -fsS http://127.0.0.1:5555/api/v1/server/programs)"
   kill -KILL "$node"
   new=""; for i in $(seq 30); do new="$(pid_of node)"; [ -n "$new" ] && [ "$new" != "$node" ] && hosted && break; sleep 1; done
   [ -n "$new" ] && [ "$new" != "$node" ] && hosted || fail "the node program is not back"
   test "$(pid_of control)" = "$control" || fail "the control program did not go on"
+  # The desk program killed: the others go on, and it is back.
+  desk="$(pid_of desk)"; [ -n "$desk" ] || fail "no desk program"
+  kill -KILL "$desk"
+  again=""; for i in $(seq 30); do again="$(pid_of desk)"; [ -n "$again" ] && [ "$again" != "$desk" ] && break; sleep 1; done
+  [ -n "$again" ] && [ "$again" != "$desk" ] || fail "the desk program is not back"
+  test "$(pid_of control)" = "$control" && test "$(pid_of node)" = "$new" || fail "the other programs did not go on"
   # The server started (and restarted) without re-owning the machine'"'"'s folder or what a
   # separately installed Node keeps there.
   install -m 0660 -g idn /dev/null /run/idn-node/installed-node.lock

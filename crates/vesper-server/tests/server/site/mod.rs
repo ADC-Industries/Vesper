@@ -82,7 +82,7 @@ pub(crate) async fn start_with_codex(
         mdns: false,
         site,
         codex,
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts")
@@ -1925,7 +1925,7 @@ async fn own_site_stays_on_and_survives_a_restart() {
         listen: "127.0.0.1:0".parse().unwrap(),
         mdns: false,
         site: SiteConfig::off(),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .unwrap();

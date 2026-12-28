@@ -22,7 +22,7 @@ async fn start_with(fx: &Fixture, codex: CodexOptions) -> RunningServer {
         mdns: false,
         site: vesper_server::site::SiteConfig::off(),
         codex,
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts")
@@ -200,7 +200,7 @@ async fn uploads_resume_check_the_sha_and_deduplicate() {
     write_doc(&fx.dir, "portable", "mediaBin", &bin.id.0.to_string(), &bin);
     let opts = CodexOptions {
         max_upload_bytes: 8 << 20,
-        ..CodexOptions::default()
+        ..crate::common::codex_options()
     };
     let server = start_with(&fx, opts.clone()).await;
     let addr = server.addr;
@@ -567,7 +567,7 @@ pub async fn call_status(addr: SocketAddr, method: &str, path: &str) -> u16 {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn video_and_audio_uploads_are_probed() {
     let fx = fixture("codex-probe");
-    let server = start_with(&fx, CodexOptions::default()).await;
+    let server = start_with(&fx, crate::common::codex_options()).await;
     let addr = server.addr;
     let main = get_json(addr, "/api/v1/codex").await["collection"]
         .as_str()
@@ -680,7 +680,7 @@ async fn upload_limits_free_space_and_open_uploads() {
         &fx,
         CodexOptions {
             keep_free_bytes: u64::MAX / 4,
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
     )
     .await;
@@ -705,7 +705,7 @@ async fn upload_limits_free_space_and_open_uploads() {
         &fx,
         CodexOptions {
             max_open_uploads: 1,
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
     )
     .await;
@@ -742,7 +742,7 @@ async fn marked(server: &RunningServer, ids: &[&String]) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn storage_usage_marks_and_missing_library_media() {
     let fx = fixture("codex-storage");
-    let server = start_with(&fx, CodexOptions::default()).await;
+    let server = start_with(&fx, crate::common::codex_options()).await;
     let addr = server.addr;
     let main = get_json(addr, "/api/v1/codex").await["collection"]
         .as_str()
@@ -980,7 +980,7 @@ async fn storage_usage_marks_and_missing_library_media() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn media_writes_re_render_only_when_live_uses_them() {
     let fx = fixture("codex-media-live");
-    let server = start_with(&fx, CodexOptions::default()).await;
+    let server = start_with(&fx, crate::common::codex_options()).await;
     let addr = server.addr;
     let collection = get_json(addr, "/api/v1/codex").await["collection"]
         .as_str()
@@ -1086,7 +1086,7 @@ async fn the_same_file_twice_is_one_asset_per_collection() {
         ..MediaBin::default()
     };
     write_doc(&fx.dir, "portable", "mediaBin", &bin.id.0.to_string(), &bin);
-    let server = start_with(&fx, CodexOptions::default()).await;
+    let server = start_with(&fx, crate::common::codex_options()).await;
     let addr = server.addr;
     let main = get_json(addr, "/api/v1/codex").await["collection"]
         .as_str()
@@ -1213,7 +1213,7 @@ async fn used_by_and_the_library_list() {
         ..model::Prop::default()
     };
     write_doc(&fx.dir, "portable", "prop", &logo.id.0.to_string(), &logo);
-    let server = start_with(&fx, CodexOptions::default()).await;
+    let server = start_with(&fx, crate::common::codex_options()).await;
     let addr = server.addr;
 
     let asset = fx.asset.id.0.to_string();
@@ -1304,7 +1304,7 @@ fn codex_set(server: &RunningServer, name: &str) -> Option<Value> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_manual_bin_lives_on_a_media_library_set_both_ways() {
     let fx = fixture("codex-bin-sets");
-    let server = start_with(&fx, CodexOptions::default()).await;
+    let server = start_with(&fx, crate::common::codex_options()).await;
     let addr = server.addr;
     let main = get_json(addr, "/api/v1/codex").await["collection"]
         .as_str()

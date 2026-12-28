@@ -28,7 +28,9 @@
 
 use crate::{Shared, lock};
 use idn_ffmpeg::Ffmpeg;
-use idn_ffmpeg::gateway::{Container, Destination, Gateway, State, StreamSettings};
+use idn_ffmpeg::gateway::{
+    Container, Destination, DestinationStatus, Gateway, State, StreamSettings,
+};
 use idn_open_protocol::api::TappedFrame;
 use idn_open_protocol::codec::Codec;
 use idn_open_protocol::shq::{Fourcc, Plane};
@@ -210,6 +212,20 @@ pub(crate) fn encoder_for(codec: Codec) -> Option<(Arc<Ffmpeg>, String)> {
         idn_open_protocol::node::video::Format::Auto,
     );
     Some((Arc::new(cpu), format!("{} (CPU)", b.label())))
+}
+
+/// The file a recording asked for at `asked` is really written to, as its gateway says
+/// (`status`): IDN never writes over a file, so a name taken since it was picked becomes the
+/// next free one ("NAME (2).mp4") with the first picture.
+pub(crate) fn written_to(asked: &Path, status: Option<&DestinationStatus>) -> PathBuf {
+    status.map_or_else(|| asked.to_path_buf(), |s| PathBuf::from(&s.target))
+}
+
+/// A file's name, for people.
+pub(crate) fn name_of(file: &Path) -> String {
+    file.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// Every codec this box encodes, and with what.
@@ -786,8 +802,10 @@ impl Gateways {
         if let Some(f) = feed {
             f.shutdown();
         }
+        let st = rec.gw.status();
+        let file = written_to(&rec.file, st.iter().find(|s| s.id == rec.dest));
         rec.gw.close(Duration::from_secs(5));
-        tracing::info!(file = %rec.file.display(), "recording stopped");
+        tracing::info!(file = %file.display(), "recording stopped");
         Ok(())
     }
 
@@ -992,11 +1010,7 @@ impl Gateways {
             RecordingStatus {
                 screen: r.screen,
                 screen_name: screen_name(r.screen),
-                file: r
-                    .file
-                    .file_name()
-                    .map(|f| f.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
+                file: name_of(&written_to(&r.file, d)),
                 state,
                 detail,
                 started_at: r.started_at,
@@ -1397,6 +1411,53 @@ mod tests {
         );
         gws.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A name taken between the pick and the first picture: what is there stays, and the
+    /// recording's name is the one it is written under.
+    #[test]
+    fn a_taken_name_is_left_alone_and_the_written_one_told() {
+        let Ok((gw, codec)) = Gateways::new_gateway(StreamCodec::H264) else {
+            eprintln!("no H.264 encoder on this machine: skipped");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let asked = dir.path().join("Screen.mp4");
+        std::fs::write(&asked, b"an earlier recording").unwrap();
+        let settings = StreamSettings {
+            codec,
+            ..StreamSettings::default()
+        };
+        let to = Destination::File(asked.clone(), Container::Mp4);
+        let id = gw.add_with(to, settings, false).unwrap();
+        let (w, h) = (320, 180);
+        let planes = Arc::new(to_planes(&vec![90; w * h * 4], w, h, &mut Vec::new()));
+        let written = |gw: &Gateway| {
+            let st = gw.status();
+            written_to(&asked, st.iter().find(|s| s.id == id))
+        };
+        for n in 0..150i64 {
+            let tc = n * 10_000_000 / 30;
+            let f = TappedFrame::picture(
+                Fourcc::Shq2,
+                w,
+                h,
+                planes.clone(),
+                (30, 1),
+                tc,
+                epoch_unix_100ns() + tc,
+            );
+            gw.send(&f);
+            if n > 30 && written(&gw) != asked {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(33));
+        }
+        let file = written(&gw);
+        gw.close(Duration::from_secs(5));
+        assert_eq!(name_of(&file), "Screen (2).mp4");
+        assert!(std::fs::metadata(&file).unwrap().len() > 0);
+        assert_eq!(std::fs::read(&asked).unwrap(), b"an earlier recording");
     }
 
     #[test]

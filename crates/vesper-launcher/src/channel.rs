@@ -205,6 +205,25 @@ pub async fn run_action(
     }
 }
 
+/// Downloads `product` `version` (not installed here) and the packages it needs into the
+/// store, as an install does, and installs nothing.
+pub(crate) async fn fetch_only(
+    l: &Arc<Launcher>,
+    product: &str,
+    version: &str,
+) -> Result<(), LauncherError> {
+    // (Managed while its package is checked and stored.)
+    let added = crate::github::prepare_add(l, product)?;
+    let r = fetch(l, product, version).await;
+    if let Ok(v) = &r {
+        fetch_needed(l, product, v).await;
+    }
+    if added {
+        l.forget_added(product);
+    }
+    r.map(|_| ())
+}
+
 async fn update_fetched(
     l: &Arc<Launcher>,
     product: &str,

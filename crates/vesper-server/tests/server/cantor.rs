@@ -349,7 +349,7 @@ async fn operators_mix_and_admins_set_up() {
         trust_localhost: false,
         mdns: false,
         site: SiteConfig::loopback(),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -533,9 +533,9 @@ async fn the_desk_is_backed_up_and_restored() {
                 change_delay: Duration::from_secs(3600),
                 ..BackupOptions::default()
             },
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");
@@ -981,7 +981,14 @@ async fn the_headphones_are_offered_as_idn_media() {
     assert_eq!(outputs[channels[0] as usize], json!(l), "{m}");
     assert_eq!(outputs[channels[1] as usize], json!(r), "{m}");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while server.shared.cantor.headphones_idn_listeners() != 1 {
+    while server
+        .shared
+        .cantor
+        .here()
+        .unwrap()
+        .headphones_idn_listeners()
+        != 1
+    {
         assert!(Instant::now() < deadline, "the socket is counted");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -1025,7 +1032,14 @@ async fn the_headphones_are_offered_as_idn_media() {
 
     drop(ws);
     let deadline = Instant::now() + Duration::from_secs(5);
-    while server.shared.cantor.headphones_idn_listeners() != 0 {
+    while server
+        .shared
+        .cantor
+        .here()
+        .unwrap()
+        .headphones_idn_listeners()
+        != 0
+    {
         assert!(Instant::now() < deadline, "let go with the socket");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }

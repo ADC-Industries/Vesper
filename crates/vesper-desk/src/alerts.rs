@@ -286,25 +286,28 @@ impl Cantor {
             return;
         }
         *last = Some(Instant::now());
-        let mut now = problems_of(&desk.console.problems());
-        if desk.before_node && desk.console.waits_for_node() {
-            now.insert(
-                0,
-                CantorProblem::WaitingForNode {
-                    node_here: desk.node_here.load(Ordering::Relaxed),
-                },
-            );
-        }
-        {
-            let mut inner = lock(&self.inner);
-            if inner.problems != now {
-                inner.problems = now;
-                inner.config += 1;
-            }
-        }
+        self.problems_now(desk);
         let mut file = lock(&self.stopped_file);
         if file.failed.is_some_and(|t| t.elapsed() >= SAVE_AGAIN) {
             self.save_stopped(&mut file);
+        }
+    }
+
+    /// Takes what is wrong on the desk now into the status.
+    pub(super) fn problems_now(&self, desk: &Desk) {
+        let mut now = problems_of(&desk.console.problems());
+        if desk.console.waits_for_node() {
+            now.insert(
+                0,
+                CantorProblem::WaitingForNode {
+                    node_here: lock(&desk.node_failed).is_some(),
+                },
+            );
+        }
+        let mut inner = lock(&self.inner);
+        if inner.problems != now {
+            inner.problems = now;
+            inner.config += 1;
         }
     }
 }

@@ -293,7 +293,7 @@ fn said(e: CallError) -> String {
 
 /// Runs `f` to its end from a thread that may wait. (From one of the runtime's own workers too:
 /// its other tasks then move to another one.)
-fn wait<F: Future>(rt: &Handle, f: F) -> F::Output {
+pub(crate) fn wait<F: Future>(rt: &Handle, f: F) -> F::Output {
     let _in = rt.enter();
     let run = || rt.block_on(f);
     match Handle::try_current().map(|h| h.runtime_flavor()) {

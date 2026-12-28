@@ -17,7 +17,7 @@ async fn start_with(fx: &Fixture, pictures: pptx_import::render::Renderer) -> Ru
         mdns: false,
         site: vesper_server::site::SiteConfig::off(),
         slide_pictures: pictures,
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts")

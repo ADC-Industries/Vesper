@@ -194,10 +194,10 @@ pub(super) async fn availability(
 async fn a_show_box_mirrors_the_sites_codex_and_follows_its_edits() {
     let t = two_boxes_with(
         "cx-mirror",
-        CodexOptions::default(),
+        crate::common::codex_options(),
         CodexOptions {
             mirror_poll: Duration::from_secs(2),
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
         |_| {},
     )
@@ -384,10 +384,10 @@ async fn a_show_box_mirrors_the_sites_codex_and_follows_its_edits() {
 async fn the_codex_pushes_changes_to_its_show_boxes() {
     let t = two_boxes_with(
         "cx-push",
-        CodexOptions::default(),
+        crate::common::codex_options(),
         CodexOptions {
             mirror_poll: Duration::from_secs(300),
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
         |_| {},
     )
@@ -410,13 +410,13 @@ async fn the_mirror_polls_resumes_after_restarts_resyncs_and_outlives_the_codex(
     // No pushes from A; B asks every second.
     let b_opts = CodexOptions {
         mirror_poll: Duration::from_secs(1),
-        ..CodexOptions::default()
+        ..crate::common::codex_options()
     };
     let t = two_boxes_with(
         "cx-poll",
         CodexOptions {
             push_changes: false,
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
         b_opts.clone(),
         |_| {},
@@ -504,10 +504,10 @@ async fn scheduled_media_lands_in_the_show_boxs_cache_and_triggered_media_is_cop
     let bin_id = bin.id.0.to_string();
     let t = two_boxes_with(
         "cx-media",
-        CodexOptions::default(),
+        crate::common::codex_options(),
         CodexOptions {
             mirror_poll: Duration::from_secs(2),
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
         move |fx| write_doc(&fx.dir, "portable", "mediaBin", &bin.id.0.to_string(), &bin),
     )

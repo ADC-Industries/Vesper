@@ -21,8 +21,8 @@ async fn start_box(fx: &Fixture) -> RunningServer {
         trust_localhost: true,
         mdns: false,
         site: vesper_server::site::SiteConfig::off(),
-        codex: CodexOptions::default(),
-        ..ServerConfig::new(&fx.dir)
+        codex: crate::common::codex_options(),
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts")
@@ -238,10 +238,10 @@ async fn a_show_box_fetches_a_copy_only_to_play_it() {
     use crate::site::keys::two_boxes_with;
     let t = two_boxes_with(
         "cx-previews-showbox",
-        CodexOptions::default(),
+        crate::common::codex_options(),
         CodexOptions {
             mirror_poll: Duration::from_secs(2),
-            ..CodexOptions::default()
+            ..crate::common::codex_options()
         },
         |_| {},
     )

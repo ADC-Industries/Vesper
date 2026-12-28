@@ -24,7 +24,8 @@ Order of the work: starter and node, desk, display, switcher (its sound from the
 needs IDN Beta92, which fixes small gaps at 24–30 fps). Vesper works after every step; a part not
 split yet runs in control as before.
 
-**Done:** the starter and the node program (`crates/vesper-programs`, `vesper-server/src/programs/`).
+**Done:** the starter, the node program and the desk program (`crates/vesper-programs`,
+`vesper-server/src/programs/`).
 
 ## Rules for every program
 
@@ -73,6 +74,12 @@ The Site Manager stays in control.
   as they are, so the apps don't change.
 - Vesper's own sound reaches the desk as an IDN source on this machine. The stream takes the
   desk's buses the same way.
+- What the desk needs of control comes the other way over the same connection: control's facts
+  (the site, the media library's folder, where Vesper's sound is) as they change, kept as last
+  heard while control is away, and a few calls with a limit each (tokens, the library's items).
+- A desk that crashed comes back with its settings; talk and solo are off; a recording that ran is
+  started again as a new one of the same channels, and people are told; a soundcheck, the player and
+  exports are said as stopped.
 - With control gone, the desk mixes on. The phones' in-ear mixes keep playing; changing them
   waits for control.
 

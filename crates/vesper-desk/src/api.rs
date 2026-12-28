@@ -44,7 +44,7 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post, put};
-use futures_util::stream::SplitSink;
+use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
     ApiError, CANTOR_METERS_PER_SECOND, CantorMetersRequest, CantorTalkReply, ErrorCode,
@@ -382,11 +382,18 @@ impl Open {
     }
 }
 
-impl Drop for Open {
-    fn drop(&mut self) {
+impl Open {
+    /// Nothing more goes over it: it isn't one of the open sockets any more.
+    fn over(&self) {
         if let Some(id) = &self.id {
             lock(&self.api.sockets).remove(id);
         }
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.over();
     }
 }
 
@@ -450,7 +457,12 @@ impl Keep {
     }
 
     /// Does what `turn` asks for: whether the socket goes on.
-    async fn act(&self, turn: Turn, sink: &mut SplitSink<WebSocket, Message>) -> bool {
+    async fn act(
+        &self,
+        turn: Turn,
+        sink: &mut SplitSink<WebSocket, Message>,
+        stream: &mut SplitStream<WebSocket>,
+    ) -> bool {
         match turn {
             Turn::Nothing => true,
             Turn::Ping => sink.send(Message::Ping(Default::default())).await.is_ok(),
@@ -460,19 +472,35 @@ impl Keep {
                     "a key was revoked or the operator role lost: its Cantor {} socket closes",
                     self.what
                 );
-                close(sink, CLOSE_UNAUTHORIZED, "no longer allowed").await;
+                self.open.over();
+                close(sink, stream, CLOSE_UNAUTHORIZED, "no longer allowed").await;
                 false
             }
         }
     }
 }
 
-async fn close(sink: &mut SplitSink<WebSocket, Message>, code: u16, why: &str) {
+/// How long the other side may take to get and answer a close.
+const CLOSES: Duration = Duration::from_secs(1);
+
+/// Says why, then reads on until the other side has it: a connection dropped with something
+/// unread is reset, and the reason can be lost with it.
+async fn close(
+    sink: &mut SplitSink<WebSocket, Message>,
+    stream: &mut SplitStream<WebSocket>,
+    code: u16,
+    why: &str,
+) {
     let frame = CloseFrame {
         code,
         reason: Utf8Bytes::from(why),
     };
-    let _ = sink.send(Message::Close(Some(frame))).await;
+    let answered = async {
+        if sink.send(Message::Close(Some(frame))).await.is_ok() {
+            while let Some(Ok(_)) = stream.next().await {}
+        }
+    };
+    let _ = tokio::time::timeout(CLOSES, answered).await;
 }
 
 /// The meters socket: a binary frame about [`CANTOR_METERS_PER_SECOND`] times a second while
@@ -521,7 +549,7 @@ async fn meters_connection(cantor: Arc<Cantor>, socket: WebSocket, open: Open) {
                 }
                 Some(Ok(_)) => k.heard(),
             },
-            t = k.turn() => if !k.act(t, &mut sink).await { break },
+            t = k.turn() => if !k.act(t, &mut sink, &mut stream).await { break },
         }
     }
 }
@@ -587,7 +615,7 @@ async fn headphones_idn_connection(cantor: Arc<Cantor>, socket: WebSocket, open:
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                 Some(Ok(_)) => k.heard(),
             },
-            t = k.turn() => if !k.act(t, &mut sink).await { break },
+            t = k.turn() => if !k.act(t, &mut sink, &mut stream).await { break },
         }
     }
 }
@@ -623,7 +651,7 @@ async fn headphones_connection(cantor: Arc<Cantor>, socket: WebSocket, open: Ope
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                 Some(Ok(_)) => k.heard(),
             },
-            t = k.turn() => if !k.act(t, &mut sink).await { break },
+            t = k.turn() => if !k.act(t, &mut sink, &mut stream).await { break },
         }
     }
 }
@@ -660,7 +688,7 @@ async fn talkback_connection(cantor: Arc<Cantor>, socket: WebSocket, open: Open,
                     k.heard();
                     if let Err(e) = cantor.talk_chunk(&talker, &b) {
                         tracing::info!("Cantor talkback: {e}: the socket closes");
-                        close(&mut sink, 1003, &e).await;
+                        close(&mut sink, &mut stream, 1003, &e).await;
                         break;
                     }
                 }
@@ -674,7 +702,7 @@ async fn talkback_connection(cantor: Arc<Cantor>, socket: WebSocket, open: Open,
                 }
                 Some(Ok(_)) => k.heard(),
             },
-            t = k.turn() => if !k.act(t, &mut sink).await { break },
+            t = k.turn() => if !k.act(t, &mut sink, &mut stream).await { break },
         }
     }
     drop(talker);

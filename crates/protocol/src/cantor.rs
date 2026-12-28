@@ -303,6 +303,53 @@ pub struct CantorStatus {
     /// What is wrong on the desk now that a person should know of, as long as it lasts.
     #[serde(default)]
     pub problems: Vec<CantorProblem>,
+    /// The desk ended by itself while it recorded or played something, and was started again
+    /// (until a person puts it aside).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub restarted: Option<CantorRestarted>,
+}
+
+/// What a start of the desk after it ended by itself (a crash, a power cut) did about what ran.
+/// Its settings are as they were; talk and every solo are off.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CantorRestarted {
+    /// Which one this is (`recording_stopped_dismiss {id}` puts it aside).
+    pub id: i64,
+    /// When it ran again (ms since 1970, Vesper's clock).
+    pub at_ms: i64,
+    /// The recording that was being made: it goes on as a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub recording: Option<CantorRecordingAgain>,
+    /// What else ran and is stopped: nothing of it is started again by itself.
+    #[serde(default)]
+    pub stopped: Vec<CantorStoppedPart>,
+}
+
+/// A recording cut off by the desk's end, and the one started in its place.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CantorRecordingAgain {
+    /// The recording cut off: it keeps all but about its last two seconds.
+    pub before: String,
+    /// The one that goes on (absent: it couldn't be started; `recordingStopped` says why).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub now: Option<String>,
+}
+
+/// Something of the desk's that stops with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum CantorStoppedPart {
+    /// A soundcheck: the live inputs are back.
+    Soundcheck,
+    /// The track player.
+    Player,
+    /// An export of a recording.
+    Export,
 }
 
 /// A recording that stopped by itself (the disk full or gone, a write error), or one that a
@@ -384,8 +431,8 @@ pub enum CantorProblem {
     /// take no receiver (they would be unencrypted). The sound cards work. Once the Node is
     /// there the desk opens them by itself within seconds, nothing interrupted.
     WaitingForNode {
-        /// The Node is there, but the desk couldn't take its encryption yet (it tries again
-        /// every few seconds; turning Cantor off and on does it too).
+        /// The Node is there, but the desk couldn't take all of it yet (it tries again every
+        /// minute; turning Cantor off and on does it too).
         node_here: bool,
     },
 }

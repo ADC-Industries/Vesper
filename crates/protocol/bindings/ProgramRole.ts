@@ -3,4 +3,4 @@
 /**
  * What one of the server's programs does.
  */
-export type ProgramRole = "node" | "control";
+export type ProgramRole = "node" | "desk" | "control";

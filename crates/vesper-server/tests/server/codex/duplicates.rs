@@ -17,7 +17,7 @@ async fn start_plain(fx: &Fixture) -> RunningServer {
         trust_localhost: true,
         mdns: false,
         site: vesper_server::site::SiteConfig::off(),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts")

@@ -8,7 +8,7 @@
 //! is gone never holds up the server. Its answer is then `unavailable`.
 
 use crate::markers::ShowCue;
-use crate::serve::{CueSaid, DeskStatus, Look, StreamMeters, StreamMove, Taken};
+use crate::serve::{CueSaid, DeskStatus, StreamMeters, StreamMove, Taken};
 use crate::stream::TakenBuses;
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
@@ -62,7 +62,9 @@ pub struct Client {
 fn away(why: impl std::fmt::Display) -> ApiError {
     ApiError::new(
         ErrorCode::Unavailable,
-        format!("Cantor's desk can't be reached now: {why}"),
+        format!(
+            "Cantor's desk can't be reached now ({why}); if it stopped, it is started again by itself"
+        ),
     )
 }
 
@@ -148,9 +150,8 @@ impl Client {
         self.post("/desk/follow-library", &(), QUICK).await
     }
 
-    pub async fn look_again(&self, streaming: bool) -> Result<(), ApiError> {
-        self.post("/desk/look-again", &Look { streaming }, LONG)
-            .await
+    pub async fn look_again(&self) -> Result<(), ApiError> {
+        self.post("/desk/look-again", &(), LONG).await
     }
 
     /// Whether the app's socket numbered `id` ([`crate::api::Caller::socket`]) is open.
@@ -177,13 +178,13 @@ impl Client {
         f: impl Fn(&[[&[f32]; 2]], u32) + Send + 'static,
     ) -> Result<RemoteTap, ApiError> {
         let Taken { taken, port } = self.post("/desk/buses/take", &buses, QUICK).await?;
-        let pairs = taken.outputs.len();
+        let pairs = channels_of(&taken.outputs);
         let tap = open_tap(&taken, port, secure).and_then(|input| {
             let life = Arc::new(Life::default());
             let l = life.clone();
             std::thread::Builder::new()
                 .name("desk-buses".into())
-                .spawn(move || receive(&input, pairs, &l, &f))
+                .spawn(move || receive(&input, &pairs, &l, &f))
                 .map_err(|e| e.to_string())?;
             Ok(life)
         });
@@ -346,14 +347,23 @@ impl Life {
     }
 }
 
+/// The channels of the desk's IDN source that carry `outputs`: the desk counts its outputs
+/// from 1, IDN a source's channels from 0.
+fn channels_of(outputs: &[[usize; 2]]) -> Vec<[u16; 2]> {
+    outputs.iter().map(|p| p.map(|o| (o - 1) as u16)).collect()
+}
+
+/// Where in a block source channel `ch` is: `held`, the source channels the block holds
+/// (`None`: every one, in order).
+fn place(held: Option<&[u16]>, ch: u16) -> Option<usize> {
+    match held {
+        Some(l) => l.iter().position(|c| *c == ch),
+        None => Some(ch.into()),
+    }
+}
+
 fn open_tap(taken: &TakenBuses, port: u16, secure: Option<SecureConfig>) -> Result<Input, String> {
-    // The desk counts its outputs from 1, IDN a source's channels from 0.
-    let channels = taken
-        .outputs
-        .iter()
-        .flatten()
-        .map(|o| (o - 1) as u16)
-        .collect();
+    let channels = channels_of(&taken.outputs).into_iter().flatten().collect();
     Input::open(InputConfig {
         receiver_name: "Vesper".into(),
         receive_video: false,
@@ -366,16 +376,20 @@ fn open_tap(taken: &TakenBuses, port: u16, secure: Option<SecureConfig>) -> Resu
     .map_err(|e| e.to_string())
 }
 
-fn receive(input: &Input, pairs: usize, life: &Life, f: &impl Fn(&[[&[f32]; 2]], u32)) {
+fn receive(input: &Input, pairs: &[[u16; 2]], life: &Life, f: &impl Fn(&[[&[f32]; 2]], u32)) {
     let mut warned = false;
     while !life.stop.load(Ordering::Relaxed) {
         match input.recv(Duration::from_millis(100)) {
             Some(InputEvent::Audio(a)) => {
                 let ms = life.start.elapsed().as_millis().max(1) as u64;
                 life.heard.store(ms, Ordering::Relaxed);
-                let ch = |i: usize| a.channels.get(i).map_or(&[][..], |c| &c[..]);
-                let got: Vec<[&[f32]; 2]> =
-                    (0..pairs).map(|i| [ch(2 * i), ch(2 * i + 1)]).collect();
+                let held = a.source_channels();
+                let ch = |c: u16| {
+                    place(held.as_deref(), c)
+                        .and_then(|i| a.channels.get(i))
+                        .map_or(&[][..], |c| &c[..])
+                };
+                let got: Vec<[&[f32]; 2]> = pairs.iter().map(|p| p.map(ch)).collect();
                 f(&got, a.header.sample_rate);
             }
             Some(InputEvent::Error(e)) if !warned => {
@@ -417,5 +431,24 @@ impl RemoteTap {
 impl Drop for RemoteTap {
     fn drop(&mut self) {
         self.life.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bus_is_found_in_a_block_of_all_channels_or_some() {
+        let channels = channels_of(&[[63, 64], [1, 2]]);
+        assert_eq!(channels, [[62, 63], [0, 1]]);
+        // The source sent only what was asked, in its own order; or every channel.
+        let some = [0, 1, 62, 63];
+        assert_eq!(
+            channels[0].map(|c| place(Some(&some), c)),
+            [Some(2), Some(3)]
+        );
+        assert_eq!(channels[0].map(|c| place(None, c)), [Some(62), Some(63)]);
+        assert_eq!(place(Some(&some), 7), None);
     }
 }

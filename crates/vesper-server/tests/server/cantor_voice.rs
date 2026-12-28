@@ -29,7 +29,7 @@ async fn start_voice(tag: &str, trust_localhost: bool) -> (Fixture, RunningServe
         trust_localhost,
         mdns: false,
         site: SiteConfig::loopback(),
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");

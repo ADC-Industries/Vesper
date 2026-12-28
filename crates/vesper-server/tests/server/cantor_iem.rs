@@ -37,7 +37,7 @@ async fn start_iem(tag: &str) -> (Fixture, RunningServer) {
         mdns: false,
         site: SiteConfig::loopback(),
         cantor_phone_port: 0,
-        ..ServerConfig::new(&fx.dir)
+        ..crate::common::config(&fx.dir)
     })
     .await
     .expect("server starts");

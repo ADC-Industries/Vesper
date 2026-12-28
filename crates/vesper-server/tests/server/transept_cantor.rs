@@ -15,7 +15,11 @@ use std::time::{Duration, Instant};
 const SINE: &str = "test-sine:740";
 
 /// `GET /api/v1/transept/sound` until `pred` holds (within 20 s).
-async fn mix_until(addr: SocketAddr, what: &str, pred: impl Fn(&Value) -> bool) -> Value {
+pub(crate) async fn mix_until(
+    addr: SocketAddr,
+    what: &str,
+    pred: impl Fn(&Value) -> bool,
+) -> Value {
     let end = Instant::now() + Duration::from_secs(20);
     loop {
         let m = get_json(addr, "/api/v1/transept/sound").await;
@@ -69,6 +73,24 @@ async fn output_patch(addr: SocketAddr) -> Vec<String> {
     }
 }
 
+/// An audio input of Vesper's that hears the sine device `name`, always on.
+pub(crate) fn sine_input(fx: &Fixture, name: &str) {
+    let input = model::AudioInput {
+        name: "Stream mic".into(),
+        sort_key: "a".into(),
+        mode: model::AudioInputMode::On,
+        ..model::AudioInput::default()
+    };
+    let binding = model::AudioInputBinding {
+        input: input.id,
+        source: model::InputSource::Device { name: name.into() },
+        ..model::AudioInputBinding::default()
+    };
+    let id = input.id.0.to_string();
+    write_doc(&fx.dir, "portable", "audioInput", &id, &input);
+    write_doc(&fx.dir, "machine", "audioInputBinding", &id, &binding);
+}
+
 async fn cantor(addr: SocketAddr, on: bool) {
     ok(
         &call(addr, "PUT", "/api/v1/cantor", Some(json!({"enabled": on}))).await,
@@ -88,20 +110,7 @@ async fn level(addr: SocketAddr, id: Option<&str>, body: Value) -> Resp {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_stream_is_mixed_in_cantor_while_it_runs() {
     let fx = fixture("transept-cantor");
-    let input = model::AudioInput {
-        name: "Stream mic".into(),
-        sort_key: "a".into(),
-        mode: model::AudioInputMode::On,
-        ..model::AudioInput::default()
-    };
-    let binding = model::AudioInputBinding {
-        input: input.id,
-        source: model::InputSource::Device { name: SINE.into() },
-        ..model::AudioInputBinding::default()
-    };
-    let id = input.id.0.to_string();
-    write_doc(&fx.dir, "portable", "audioInput", &id, &input);
-    write_doc(&fx.dir, "machine", "audioInputBinding", &id, &binding);
+    sine_input(&fx, SINE);
     let server = start_server(&fx, true, false).await;
     let addr = server.addr;
     transept_on(addr).await;

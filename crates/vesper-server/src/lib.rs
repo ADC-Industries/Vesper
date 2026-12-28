@@ -102,6 +102,7 @@ pub mod communication;
 pub mod config;
 pub mod content;
 pub mod desk;
+pub mod desk_link;
 pub mod displays;
 pub mod doc_times;
 pub mod edit;
@@ -261,6 +262,8 @@ pub struct ServerConfig {
     /// network port; 0: any free one, as tests use), opened while Cantor's desk runs (see
     /// [`cantor::iem_port`]).
     pub cantor_phone_port: u16,
+    /// The way to the desk program, which runs Cantor's desk (`None`: this process does).
+    pub desk: Option<vesper_programs::local::Client>,
 }
 
 impl ServerConfig {
@@ -296,6 +299,7 @@ impl ServerConfig {
             idn_doctor: None,
             launcher_api: format!("http://{}", vesper_launcher::config::DEFAULT_LISTEN),
             cantor_phone_port: protocol::CANTOR_PHONE_PORT,
+            desk: None,
         }
     }
 }
@@ -702,7 +706,7 @@ pub struct Shared {
     /// [`transept_sound`]).
     pub transept_sound: Arc<transept_sound::TranseptSound>,
     /// Vesper Cantor: the mixing desk (see [`cantor`]).
-    pub cantor: Arc<cantor::Cantor>,
+    pub cantor: Arc<desk_link::DeskLink>,
 }
 
 impl Shared {
@@ -754,10 +758,9 @@ impl Shared {
         {
             self.transept.node_came(node);
         }
-        if self.cantor.looks_again() {
-            // A stream or recording of Transept's may carry the desk's sound.
-            let streaming = self.transept_streams.status().busy;
-            self.cantor.look_again(streaming);
+        // (The desk program looks itself.)
+        if let Some(c) = self.cantor.here().filter(|c| c.looks_again()) {
+            c.look_again();
         }
     }
 
@@ -1574,10 +1577,15 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         transept_streams,
         transept_sound,
         transept_video: Arc::new(transept_video::VideoHub::new()),
-        cantor: Arc::new(cantor::Cantor::load(
-            &config.data_dir,
-            config.cantor_phone_port,
-        )),
+        cantor: Arc::new(match &config.desk {
+            Some(at) => {
+                desk_link::DeskLink::There(desk_link::RemoteDesk::new(at.clone(), &config.data_dir))
+            }
+            None => desk_link::DeskLink::Here(Arc::new(cantor::Cantor::load(
+                &config.data_dir,
+                config.cantor_phone_port,
+            ))),
+        }),
         signage: Arc::new(signage::Signage::load(
             &config.data_dir,
             config.open_meteo.clone(),
@@ -1635,8 +1643,12 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     programs::watch(&shared);
     shared.captions.bind(Arc::downgrade(&shared));
     // (Before anything asks the desk: it asks this server for the site and the library.)
-    let host = desk::DeskHost::new(&shared, &config.data_dir);
-    shared.cantor.set_host(Arc::new(host));
+    match &*shared.cantor {
+        desk_link::DeskLink::Here(c) => {
+            c.set_host(Arc::new(desk::DeskHost::new(&shared, &config.data_dir)));
+        }
+        desk_link::DeskLink::There(d) => d.bind(&shared),
+    }
     if let Some(look) = initial
         .look
         .and_then(|id| data.looks.iter().find(|l| l.id == id))
@@ -1876,7 +1888,9 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         // The Codex joins its own site (at once: the Site Manager runs beside it).
         sh.codex_member.follow(&sh.site, sh.codex_is_host());
         // So does Cantor's desk while Cantor is on (its phones' tokens and port).
-        sh.cantor.follow_site();
+        if let Some(c) = sh.cantor.here() {
+            c.follow_site();
+        }
         sh.codex_link
             .follow(&sh.codex_server(), sh.codex_member.enrollment());
     })
@@ -1913,8 +1927,10 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
             let ticked = tokio::task::spawn_blocking(move || {
                 s.site.tick();
                 s.codex_member.follow(&s.site, s.codex_is_host());
-                s.cantor.follow_site();
-                s.cantor.follow_library();
+                if let Some(c) = s.cantor.here() {
+                    c.follow_site();
+                    c.follow_library();
+                }
                 s.codex_link
                     .follow(&s.codex_server(), s.codex_member.enrollment());
                 s.adopt.resume(&s.codex_server());
@@ -1967,12 +1983,14 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     });
 
     // Vesper Cantor: the desk takes Vesper's program sound, and starts when the setting is on.
-    let sh = shared.clone();
-    tokio::task::spawn_blocking(move || {
-        // Recordings into the Codex's media library while this box hosts it.
-        sh.cantor.follow_library();
-        sh.cantor.start_saved();
-    });
+    // (One in its own program is started there.)
+    if let Some(c) = shared.cantor.here().cloned() {
+        tokio::task::spawn_blocking(move || {
+            // Recordings into the Codex's media library while this box hosts it.
+            c.follow_library();
+            c.start_saved();
+        });
+    }
 
     // What started without the machine's IDN Node (nothing of it goes out until the Node is
     // there), and a desk whose folder another one still held: looked at again.
@@ -1990,7 +2008,9 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     });
 
     // Cantor's phones: their expiry dates, looked at every second.
-    cantor::voice::start(&shared.cantor, stx.subscribe());
+    if let Some(c) = shared.cantor.here() {
+        cantor::voice::start(c, stx.subscribe());
+    }
 
     // Mosaic: the site's display boxes, read every few seconds (on the site's server).
     mosaic::start(&shared, stx.subscribe());

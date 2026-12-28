@@ -36,7 +36,7 @@ Rust workspace crates:
 | `vesper-codex` | Vesper Codex, the content store (one per server; several per site, `site_codexes`): loading the data folder (`data`) and atomic document writes (`store`), collections and the one serialized writer, change logs and trash, the media library (IDN's), uploads and the media worker, search, settings backups, encrypted exports, migrations, the box-to-Codex link, show boxes' mirrors, adopt, write-through. Reaches the server only through two traits: `codex::Server` (the server's state) and `codex::Show` (the show actor). |
 | `vesper-desk` | Vesper Cantor's sound desk (re-exported by `vesper-server` as `cantor`): IDN's mixing engine with its settings, recordings, markers, phones and control surfaces, its `/cantor` routes and sockets, and the table of what each request needs of whoever asks. Reaches the server only through the trait `Host` (the site, Vesper's sound, the media library, telling people); the server's side is `src/desk.rs` and `src/api/cantor.rs`, which checks who asks. `serve` and `client` are the two ends of the desk as a program of its own (`docs/PROGRAMS-PLAN.md`). Depends on neither the Codex, the site nor `render`. |
 | `vesper-site` | The server's site (re-exported by `vesper-server` as `site`, its `auth` as `auth`): its IDN Site Manager as a module, joins, devices, users, paired clients' keys, who a request comes from, the `/api/v1/site` routes. |
-| `vesper-programs` | The server as several programs (`docs/PROGRAMS-PLAN.md`): the starter (starts them, starts a crashed one again, stops them in order, one log, no orphans), a program's side of it (`Duty`), and the private connection between them (HTTP on a Unix socket, or loopback on Windows, with a key made at each start). `vesper` is the starter; `vesper --role node` hosts the machine's IDN Node, `vesper --role control` is everything else so far. What the programs do is in `vesper-server` (`src/programs/`: the node program's service, and `RemoteNode`, which is that Node for the control program). |
+| `vesper-programs` | The server as several programs (`docs/PROGRAMS-PLAN.md`): the starter (starts them, starts a crashed one again, stops them in order, one log, no orphans), a program's side of it (`Duty`), and the private connection between them (HTTP on a Unix socket, or loopback on Windows, with a key made at each start). `vesper` is the starter; `vesper --role node` hosts the machine's IDN Node, `vesper --role desk` is Cantor's sound desk, `vesper --role control` is everything else so far. What the programs do is in `vesper-server` (`src/programs/`: the node program's service, and `RemoteNode`, which is that Node for the control program; the desk program's service with what it needs of control, `RemoteHost`, and what control answers it; `src/desk_link.rs` is the desk for control, in its process or not). |
 | `vesper-idn-host` | The machine's IDN Node for a Vesper program (`docs/MOSAIC-DISPLAY-PLAN.md` §6a): hosted in the program's own process (the server: its node program) (`idn_node::host`, `Config::hosted`, state in `<data>/idn-node`), or a client of a Node already running; `--idn-node client-only` never hosts. Used by the server (Mosaic's own Node, `SiteStatus.idnNode`) and Vesper Mosaic Display; a crate of its own so the display program needn't take the site's crates. |
 | `vesper-core` | What the server's crates share: API errors as HTTP responses, request/response helpers, document revisions (`ConfigError`, `check_revision`), atomic file writes, free disk space, QR codes, IDN's refusals as API errors. |
 | `output`     | Frame sinks: IDN Open Protocol (compatible with NDI®; compiled in, see Licensing), PNG, ffmpeg pipe, OMT (`idn-omt`, compiled in); live IDN and OMT inputs; the tile maths on CPU frames (`tile`: crop, scale, Edge Blend ramps, a video wall tile's crop). A verification receiver and the `idn_*` probe tools. |
@@ -138,8 +138,8 @@ preview, scenes, streams and recording, captions, a vertical mix) are planned in
 `docs/TRANSEPT-PLAN.md`.
 
 ### Cantor (mixing desk)
-Vesper Cantor, the mixing desk, runs **inside the Vesper server** when the box's Cantor setting is
-on (`machine/cantor.json`, `PUT /api/v1/cantor`): the server owns IDN's mixing engine
+Vesper Cantor, the mixing desk, runs in the Vesper server's **desk program** when the box's Cantor setting is
+on (`machine/cantor.json`, `PUT /api/v1/cantor`; with `--one-process` in the server itself): it owns IDN's mixing engine
 (`idn_mixer::Console`, a git dependency at the same tag) in the crate `vesper-desk`, with its
 routes; the server checks who asks (`src/api/cantor.rs`) and passes each request on. The desk's own files (its settings, snapshots, presets) are the
 engine's, in `machine/cantor/`; Vesper keeps the setting and each snapshot's recall fade. The
@@ -172,6 +172,9 @@ data/
   machine/cantor.json         Vesper Cantor: the setting and the snapshots' recall fades
   machine/cantor-recording-stopped.json  the warning of a Cantor recording that stopped by
                               itself, until somebody puts it aside (never in a backup)
+  machine/cantor-running.json what runs on the desk that ends with it (a recording, a
+                              soundcheck), while it does: a desk that crashed records on
+  machine/cantor-server.json  what the desk program starts with while control is away
   machine/cantor/             the Cantor desk's own files (the engine's settings, snapshots,
                               presets); in a settings backup bundled into cantor.json's item
   machine/codex.json          this box's Codex role (host / client / dormant), its active

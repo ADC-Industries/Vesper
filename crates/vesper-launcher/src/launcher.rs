@@ -237,10 +237,12 @@ pub struct Launcher {
     app_key_busy: Mutex<BTreeMap<PcApp, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) auto_tried: Mutex<std::collections::BTreeSet<(String, String)>>,
     pub(crate) auto_night: Mutex<Option<chrono::NaiveDate>>,
-    /// Apps a server goes without: when they are tried again, and the night they last were
-    /// (those installed only when updates are).
+    /// Apps a server goes without: when they are tried again, the night they were last
+    /// installed by themselves, and whether a person asked for them since (chose what this PC
+    /// has, or carried on).
     pub(crate) apps_retry: Mutex<Option<Instant>>,
     pub(crate) apps_night: Mutex<Option<chrono::NaiveDate>>,
+    pub(crate) apps_asked: std::sync::atomic::AtomicBool,
     /// The site's "Local control of updates", as its server last said
     /// (`site-updates.json`, [`crate::local`]).
     pub(crate) site_updates: Mutex<crate::local::SiteUpdates>,
@@ -571,6 +573,7 @@ impl Launcher {
             auto_night: Mutex::new(None),
             apps_retry: Mutex::new(None),
             apps_night: Mutex::new(None),
+            apps_asked: std::sync::atomic::AtomicBool::new(false),
             site_updates: Mutex::new(site_updates),
             opened: Mutex::new(BTreeMap::new()),
             reopen: Mutex::new(BTreeMap::new()),

@@ -42,6 +42,24 @@ describe("a recording that stopped by itself", () => {
   });
 });
 
+describe("a desk that was started again", () => {
+  const restarted = { id: 9, atMs: at, recording: { before: "Evening", now: "Evening 2" }, stopped: ["soundcheck" as const] };
+
+  it("says what became of the recording and what is stopped", () => {
+    const [a, ...rest] = alertsOf({ restarted, problems: [] }, null, at + 1000);
+    expect(rest).toEqual([]);
+    expect(a).toMatchObject({ key: "restarted", level: "warning", dismiss: 9 });
+    expect(a!.title).toContain(whenText(at, at));
+    expect(a!.text).toBe("The recording “Evening” was cut off and goes on as “Evening 2”. The soundcheck was stopped: the stage is live. Talk and solo are off.");
+  });
+
+  it("comes after a recording that couldn't be started again", () => {
+    const list = alertsOf({ recordingStopped: { ...stopped, started: false }, restarted: { ...restarted, recording: { before: "Evening" }, stopped: [] }, problems: [] }, null, at);
+    expect(list.map((a) => a.key)).toEqual(["stopped", "restarted"]);
+    expect(list[1]!.text).toContain("couldn't be started again");
+  });
+});
+
 describe("what is wrong now", () => {
   it("is nothing without a status or a problem", () => {
     expect(alertsOf(null, null)).toEqual([]);
@@ -72,7 +90,7 @@ describe("what is wrong now", () => {
     const text = (nodeHere: boolean) => alertsOf({ problems: [{ kind: "waitingForNode", nodeHere }] }, desk)[0]!;
     expect(text(false)).toMatchObject({ key: "node", level: "error" });
     expect(text(false).text).toContain("nothing is sent unencrypted");
-    expect(text(true).text).toContain("tries again every few seconds");
+    expect(text(true).text).toContain("tries again every minute");
     // Before what is less urgent than silence.
     const list = alertsOf({ problems: [{ kind: "notSaved", file: "desk.json", error: "x" }, { kind: "waitingForNode", nodeHere: false }] }, desk);
     expect(list.map((a) => a.key)).toEqual(["node", "saved"]);

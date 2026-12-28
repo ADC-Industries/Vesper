@@ -55,6 +55,19 @@ pub struct DeskStatus {
     pub phones_port: Option<u16>,
 }
 
+impl DeskStatus {
+    pub fn of(c: &Cantor) -> DeskStatus {
+        DeskStatus {
+            status: c.status(),
+            running: c.running(),
+            version: c.desk_version(),
+            auto_markers: c.auto_markers_wanted(),
+            looks_again: c.looks_again(),
+            phones_port: c.phones_port(),
+        }
+    }
+}
+
 /// A cue of the show and how long ago it was: the two programs' clocks aren't compared.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,14 +95,6 @@ pub type StreamMeters = Vec<(String, Option<f64>, Option<f64>)>;
 pub struct Taken {
     pub taken: TakenBuses,
     pub port: u16,
-}
-
-/// What a look again needs to know of the server ([`Cantor::look_again`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Look {
-    /// A stream or recording of Transept's runs, which may carry the desk's sound.
-    pub streaming: bool,
 }
 
 /// Everything [`serve`] offers, for a listener that serves a router itself.
@@ -148,17 +153,7 @@ async fn run<T: Serialize + Send + 'static>(
 }
 
 async fn status(State(api): State<Api>) -> ApiResult<DeskStatus> {
-    run(&api, |c| {
-        Ok(DeskStatus {
-            status: c.status(),
-            running: c.running(),
-            version: c.desk_version(),
-            auto_markers: c.auto_markers_wanted(),
-            looks_again: c.looks_again(),
-            phones_port: c.phones_port(),
-        })
-    })
-    .await
+    run(&api, |c| Ok(DeskStatus::of(c))).await
 }
 
 async fn show_cue(State(api): State<Api>, Json(b): Json<CueSaid>) -> ApiResult<()> {
@@ -247,9 +242,9 @@ async fn follow_library(State(api): State<Api>) -> ApiResult<()> {
     .await
 }
 
-async fn look_again(State(api): State<Api>, Json(b): Json<Look>) -> ApiResult<()> {
-    run(&api, move |c| {
-        c.look_again(b.streaming);
+async fn look_again(State(api): State<Api>) -> ApiResult<()> {
+    run(&api, |c| {
+        c.look_again();
         Ok(())
     })
     .await

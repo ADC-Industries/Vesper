@@ -357,13 +357,15 @@ async fn a_channel_saved_following_a_camera_stays_open() {
     );
 
     // The tone on both channels: neither is touched, whichever camera is on air.
+    // (`running` comes before the engine has the scenes; the program is announced once they are
+    // all set up and the buses are back on them.)
     let end = Instant::now() + Duration::from_secs(20);
     let t = loop {
         let t = get_json(addr, "/api/v1/transept").await;
-        if t["running"] == true {
+        if t["running"] == true && t["programPublished"] == true {
             break t;
         }
-        assert!(Instant::now() < end, "Transept never ran: {t}");
+        assert!(Instant::now() < end, "Transept never had its scenes: {t}");
         tokio::time::sleep(Duration::from_millis(150)).await;
     };
     let (on_pulpit, on_wide) = (scene_of(&t, &pulpit), scene_of(&t, &wide));

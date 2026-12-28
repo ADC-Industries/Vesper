@@ -33,7 +33,9 @@ fn not_in_place(unused: &Value) -> String {
     let why = match unused["reason"].as_str().unwrap_or_default() {
         "machines_joined" => " Another computer joined the site before the restart.",
         "too_old" => " The restart came more than a week after the restore.",
-        "failed" => " Its files couldn't be put in place.",
+        "part_restored" => {
+            " Its files couldn't all be put in place, so this server's site may be part the old one and part the new one."
+        }
         _ => "",
     };
     format!(
@@ -739,7 +741,7 @@ mod tests {
         let said = |r: &str| not_in_place(&json!({"at": 1, "reason": r, "kept": "x"}));
         assert!(said("machines_joined").contains("Another computer joined"));
         assert!(said("too_old").contains("more than a week"));
-        assert!(said("failed").contains("couldn't be put in place"));
+        assert!(said("part_restored").contains("couldn't all be put in place"));
         assert!(not_in_place(&Value::Null).contains("can't come back. Restore it again"));
     }
 

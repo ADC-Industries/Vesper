@@ -37,7 +37,7 @@
 //   Config ▸ Control surfaces (off; a Mackie surface and OSC on; who is on the OSC port). The
 //   desk falling behind (the footer's warning while it is; the last time's figures after). The
 //   desk's warnings (a recording that stopped by itself, on every page; one that didn't start;
-//   changes not saved; the disk getting full; failed plugins; all at once: one bar, the others
+//   the desk started again; changes not saved; the disk getting full; failed plugins; all at once: one bar, the others
 //   listed).
 //   Synthetic data only.
 // - Both sizes run side by side, each with its own browser and stub (Oriel's scripts/shotsRun.mjs).
@@ -406,8 +406,8 @@ await open({ behind: { now: false, count: 3, lastMs: 12.3, worstMs: 21.5, totalM
 await step("desk behind, over", () => page.getByTestId("status-behind").getByText("worst 12 ms", { exact: false }).waitFor({ timeout: 3000 }));
 await shot("console-behind-over");
 // The desk's warnings (under the header, on every page): a recording that stopped by itself (the
-// disk full; put aside with Dismiss; gone once a recording runs), one that didn't start, changes
-// not saved, a recording in trouble, the disk getting full while one runs, failed plugins, everything at once, and after Cantor was
+// disk full; put aside with Dismiss; gone once a recording runs), one that didn't start, the
+// desk started again, changes not saved, a recording in trouble, the disk getting full while one runs, failed plugins, everything at once, and after Cantor was
 // turned off.
 const stopped = {
   id: 7, recording: "Christmas rehearsal", started: true, atMs: nowMs - 240_000, why: "No space left on device (os error 28)", freeBytes: 12_300_000, keptSeconds: 1325.4,
@@ -431,6 +431,14 @@ await step("recording stopped: a recording runs again", async () => {
 await open({ recordingStopped: { ...stopped, started: false, recording: "", why: "No such file or directory (os error 2)", freeBytes: undefined, keptSeconds: undefined } }, "#console", 1000);
 await step("recording didn't start", () => page.getByTestId("alert-stopped").getByText("Recording did NOT start").waitFor({ timeout: 3000 }));
 await shot("alert-recording-not-started");
+const restarted = { id: 8, atMs: nowMs - 60_000, recording: { before: "Christmas rehearsal", now: "Christmas rehearsal (2)" }, stopped: ["player"] };
+await open({ restarted }, "#console", 1000);
+await step("started again", () => page.getByTestId("alert-restarted").getByText("goes on as").waitFor({ timeout: 3000 }));
+await shot("alert-restarted");
+await step("started again: dismissed", async () => {
+  await page.getByTestId("alert-dismiss").click();
+  await page.getByTestId("alert-restarted").waitFor({ state: "detached", timeout: 3000 });
+});
 await open({ problems: notSaved }, "#console", 1000);
 await step("settings not saved", () => page.getByTestId("alert-saved").waitFor({ timeout: 3000 }));
 await shot("alert-not-saved");
