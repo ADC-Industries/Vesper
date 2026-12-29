@@ -140,7 +140,10 @@ async fn scene_thumbnails_and_the_multiview_layout() {
     )
     .await;
     assert_eq!(same.status, 304, "the same picture");
-    tokio::time::sleep(vesper_server::transept::THUMB_REFRESH + Duration::from_millis(100)).await;
+    tokio::time::sleep(
+        vesper_server::switcher::transept::THUMB_REFRESH + Duration::from_millis(100),
+    )
+    .await;
     let later = call(addr, "GET", &path, None).await;
     ok(&later, 200, "drawn again");
     assert_ne!(later.header("etag"), Some(tag.as_str()), "a new drawing");

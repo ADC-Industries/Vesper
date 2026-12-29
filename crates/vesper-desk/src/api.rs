@@ -2,7 +2,7 @@
 //! here: the server checks who asks and what they may do ([`crate::access`]), then passes the
 //! request on, naming who asks in the header [`CALLER_HEADER`] ([`Caller`]); a request without
 //! it is refused. An open socket ends when the server says its caller may no longer
-//! ([`Api::end_socket`]).
+//! ([`Sockets::end`]).
 //!
 //! | Route | |
 //! |---|---|
@@ -37,100 +37,39 @@ use crate::access;
 use crate::{Cantor, Talker};
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
-use axum::extract::{FromRequestParts, Path, Query, RawQuery, Request, State};
-use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderValue, header};
-use axum::middleware::{self, Next};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, Query, RawQuery, State};
+use axum::http::{HeaderMap, header};
+use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post, put};
-use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
     ApiError, CANTOR_METERS_PER_SECOND, CantorMetersRequest, CantorTalkReply, ErrorCode,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::net::IpAddr;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-use tokio::sync::{Notify, watch};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
-use vesper_core::http::{ApiResult, Error, err, ok, parse_body, query_param};
-use vesper_core::lock;
-
-/// The header that names who asks ([`Caller`], as JSON). The server sets it on every request
-/// it passes on, whatever the app sent.
-pub const CALLER_HEADER: &str = "x-vesper-caller";
-
-/// The close code of a socket whose caller may no longer have it (as the server's own).
-pub const CLOSE_UNAUTHORIZED: u16 = 4003;
-
-/// Who asks, as the server found out and checked. (The names are empty where the request needs
-/// no role: nothing it does names anybody.)
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Caller {
-    /// Who a marker is by: the signed-in user, else the PC.
-    pub by: String,
-    /// The PC (who deleted a recording).
-    pub client: String,
-    /// Where the request came from (a phone's wrong pairing codes count per address).
-    pub address: IpAddr,
-    /// The address the caller reached the server by, for a phone's pairing code.
-    pub server: String,
-    /// The number the server gave this socket, to end it by ([`Api::end_socket`]).
-    pub socket: Option<String>,
-}
-
-impl Caller {
-    /// As the header's value.
-    pub fn header(&self) -> HeaderValue {
-        // JSON writes control characters as escapes, so its UTF-8 bytes are a header's.
-        let json = serde_json::to_vec(self).unwrap_or_default();
-        HeaderValue::from_bytes(&json).unwrap_or(HeaderValue::from_static(""))
-    }
-
-    fn of(headers: &HeaderMap) -> Option<Caller> {
-        serde_json::from_slice(headers.get(CALLER_HEADER)?.as_bytes()).ok()
-    }
-}
-
-fn nobody() -> Error {
-    err(
-        ErrorCode::BadRequest,
-        "who asks isn't said: the desk is asked through its server",
-    )
-}
-
-impl<S: Sync> FromRequestParts<S> for Caller {
-    type Rejection = Error;
-
-    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Caller, Error> {
-        Caller::of(&parts.headers).ok_or_else(nobody)
-    }
-}
+use vesper_core::http::{ApiResult, Error, ok, parse_body, query_param};
+pub use vesper_core::passed::{CALLER_HEADER, CLOSE_UNAUTHORIZED, Caller};
+use vesper_core::passed::{Keep, Open, Sockets, close, named_only};
 
 /// The desk's routes and its open sockets.
 #[derive(Clone)]
 pub struct Api {
     cantor: Arc<Cantor>,
-    /// The program stops: every socket ends.
-    stop: watch::Receiver<bool>,
-    /// How often a socket is pinged; one that answers nothing three times as long is dropped.
-    ping: Duration,
-    /// Each open socket by its number, and what ends it.
-    sockets: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
+    sockets: Sockets,
 }
 
 impl Api {
     pub fn new(cantor: Arc<Cantor>, stop: watch::Receiver<bool>, ping: Duration) -> Api {
         Api {
             cantor,
-            stop,
-            ping,
-            sockets: Arc::default(),
+            sockets: Sockets::new(stop, ping),
         }
     }
 
@@ -139,19 +78,9 @@ impl Api {
         &self.cantor
     }
 
-    /// Whether the socket the server numbered `id` is open.
-    pub fn socket_open(&self, id: &str) -> bool {
-        lock(&self.sockets).contains_key(id)
-    }
-
-    /// Closes the socket the server numbered `id` ([`CLOSE_UNAUTHORIZED`]: its caller may no
-    /// longer have it); `false` when none is open.
-    pub fn end_socket(&self, id: &str) -> bool {
-        let ends = lock(&self.sockets).get(id).cloned();
-        if let Some(e) = &ends {
-            e.notify_one();
-        }
-        ends.is_some()
+    /// The open sockets.
+    pub fn sockets(&self) -> &Sockets {
+        &self.sockets
     }
 
     /// The routes, each as under `/api/v1` ([`access::ROUTES`]).
@@ -211,14 +140,6 @@ impl Api {
             .unwrap_or_else(|e| Err(ApiError::new(ErrorCode::Internal, e.to_string())));
         ok(r.map_err(Error)?)
     }
-}
-
-/// Every request says who asks, those that make no use of it too.
-async fn named_only(req: Request, next: Next) -> Response {
-    if Caller::of(req.headers()).is_none() {
-        return nobody().into_response();
-    }
-    next.run(req).await
 }
 
 async fn state(State(api): State<Api>) -> ApiResult<protocol::CantorState> {
@@ -361,159 +282,17 @@ async fn marker_delete(
 
 // ---- the sockets --------------------------------------------------------------------------
 
-/// An open socket, under the number the server gave it; dropped, it is closed.
-struct Open {
-    api: Api,
-    id: Option<String>,
-    ends: Arc<Notify>,
-}
-
-impl Open {
-    fn new(api: &Api, who: &Caller) -> Open {
-        let ends = Arc::new(Notify::new());
-        if let Some(id) = &who.socket {
-            lock(&api.sockets).insert(id.clone(), ends.clone());
-        }
-        Open {
-            api: api.clone(),
-            id: who.socket.clone(),
-            ends,
-        }
-    }
-}
-
-impl Open {
-    /// Nothing more goes over it: it isn't one of the open sockets any more.
-    fn over(&self) {
-        if let Some(id) = &self.id {
-            lock(&self.api.sockets).remove(id);
-        }
-    }
-}
-
-impl Drop for Open {
-    fn drop(&mut self) {
-        self.over();
-    }
-}
-
-/// What a socket's loop does besides its own work: the stop, pings, the server ending it.
-struct Keep {
-    /// Which socket, for the log.
-    what: &'static str,
-    open: Open,
-    stop: watch::Receiver<bool>,
-    alive: tokio::time::Interval,
-    last_heard: Instant,
-}
-
-/// What came up for a socket ([`Keep::turn`]).
-enum Turn {
-    Nothing,
-    Ping,
-    /// It ends: the program stops, or its client stopped answering.
-    End,
-    /// Its caller may no longer have it.
-    Refused,
-}
-
-impl Keep {
-    fn new(what: &'static str, open: Open) -> Keep {
-        let mut alive = tokio::time::interval(open.api.ping);
-        alive.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        Keep {
-            what,
-            stop: open.api.stop.clone(),
-            open,
-            alive,
-            last_heard: Instant::now(),
-        }
-    }
-
-    fn stopped(&self) -> bool {
-        *self.stop.borrow()
-    }
-
-    fn heard(&mut self) {
-        self.last_heard = Instant::now();
-    }
-
-    /// Waits for the next thing (may be dropped while it waits: nothing is lost).
-    async fn turn(&mut self) -> Turn {
-        tokio::select! {
-            r = self.stop.changed() => {
-                if r.is_err() || *self.stop.borrow() { Turn::End } else { Turn::Nothing }
-            }
-            _ = self.alive.tick() => {
-                if self.last_heard.elapsed() >= self.open.api.ping * 3 {
-                    tracing::info!("Cantor {} client stopped answering: dropped", self.what);
-                    Turn::End
-                } else {
-                    Turn::Ping
-                }
-            }
-            _ = self.open.ends.notified() => Turn::Refused,
-        }
-    }
-
-    /// Does what `turn` asks for: whether the socket goes on.
-    async fn act(
-        &self,
-        turn: Turn,
-        sink: &mut SplitSink<WebSocket, Message>,
-        stream: &mut SplitStream<WebSocket>,
-    ) -> bool {
-        match turn {
-            Turn::Nothing => true,
-            Turn::Ping => sink.send(Message::Ping(Default::default())).await.is_ok(),
-            Turn::End => false,
-            Turn::Refused => {
-                tracing::info!(
-                    "a key was revoked or the operator role lost: its Cantor {} socket closes",
-                    self.what
-                );
-                self.open.over();
-                close(sink, stream, CLOSE_UNAUTHORIZED, "no longer allowed").await;
-                false
-            }
-        }
-    }
-}
-
-/// How long the other side may take to get and answer a close.
-const CLOSES: Duration = Duration::from_secs(1);
-
-/// Says why, then reads on until the other side has it: a connection dropped with something
-/// unread is reset, and the reason can be lost with it.
-async fn close(
-    sink: &mut SplitSink<WebSocket, Message>,
-    stream: &mut SplitStream<WebSocket>,
-    code: u16,
-    why: &str,
-) {
-    let frame = CloseFrame {
-        code,
-        reason: Utf8Bytes::from(why),
-    };
-    let answered = async {
-        if sink.send(Message::Close(Some(frame))).await.is_ok() {
-            while let Some(Ok(_)) = stream.next().await {}
-        }
-    };
-    let _ = tokio::time::timeout(CLOSES, answered).await;
-}
-
 /// The meters socket: a binary frame about [`CANTOR_METERS_PER_SECOND`] times a second while
 /// the desk runs; the client may send a `CantorMetersRequest` (text) to add a channel's
 /// spectrum (RTA).
 async fn meters(State(api): State<Api>, who: Caller, ws: WebSocketUpgrade) -> Response {
-    let open = Open::new(&api, &who);
+    let open = api.sockets.open(&who);
     ws.on_upgrade(move |socket| meters_connection(api.cantor.clone(), socket, open))
 }
 
 async fn meters_connection(cantor: Arc<Cantor>, socket: WebSocket, open: Open) {
     let (mut sink, mut stream) = socket.split();
-    let mut k = Keep::new("meters", open);
+    let mut k = Keep::new("Cantor meters", open);
     let mut tick = tokio::time::interval(Duration::from_millis(
         1000 / u64::from(CANTOR_METERS_PER_SECOND.max(1)),
     ));
@@ -565,7 +344,7 @@ async fn headphones(
     RawQuery(q): RawQuery,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let open = Open::new(&api, &who);
+    let open = api.sockets.open(&who);
     let cantor = api.cantor.clone();
     if wants_idn(q.as_deref()) {
         return ws.on_upgrade(move |socket| headphones_idn_connection(cantor, socket, open));
@@ -592,7 +371,7 @@ const IDN_LOOK_EVERY: Duration = Duration::from_millis(250);
 async fn headphones_idn_connection(cantor: Arc<Cantor>, socket: WebSocket, open: Open) {
     let _listen = cantor.listen_idn();
     let (mut sink, mut stream) = socket.split();
-    let mut k = Keep::new("headphones (IDN)", open);
+    let mut k = Keep::new("Cantor headphones (IDN)", open);
     if k.stopped() {
         return;
     }
@@ -624,7 +403,7 @@ async fn headphones_connection(cantor: Arc<Cantor>, socket: WebSocket, open: Ope
     use tokio::sync::broadcast::error::RecvError;
     let mut chunks = cantor.headphones();
     let (mut sink, mut stream) = socket.split();
-    let mut k = Keep::new("headphones", open);
+    let mut k = Keep::new("Cantor headphones", open);
     if k.stopped() {
         return;
     }
@@ -668,14 +447,14 @@ async fn talkback(State(api): State<Api>, who: Caller, ws: WebSocketUpgrade) -> 
         Ok(t) => t,
         Err(e) => return Error(e).into_response(),
     };
-    let open = Open::new(&api, &who);
+    let open = api.sockets.open(&who);
     ws.max_message_size(protocol::CANTOR_TALKBACK_MAX_CHUNK)
         .on_upgrade(move |socket| talkback_connection(api.cantor.clone(), socket, open, talker))
 }
 
 async fn talkback_connection(cantor: Arc<Cantor>, socket: WebSocket, open: Open, talker: Talker) {
     let (mut sink, mut stream) = socket.split();
-    let mut k = Keep::new("talkback", open);
+    let mut k = Keep::new("Cantor talkback", open);
     if k.stopped() {
         return;
     }
@@ -830,23 +609,6 @@ async fn voice_session(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn who_asks_goes_in_a_header_whatever_the_name() {
-        let who = Caller {
-            by: "Zoë \"Z\" 田中\n".into(),
-            client: "Desk PC".into(),
-            address: "2001:db8::1".parse().unwrap(),
-            server: "192.0.2.10:48080".into(),
-            socket: Some("7".into()),
-        };
-        let mut h = HeaderMap::new();
-        assert_eq!(Caller::of(&h), None);
-        h.insert(CALLER_HEADER, who.header());
-        assert_eq!(Caller::of(&h), Some(who));
-        h.insert(CALLER_HEADER, HeaderValue::from_static("{}"));
-        assert_eq!(Caller::of(&h), None);
-    }
 
     #[test]
     fn the_headphones_socket_takes_format_idn_from_its_query() {

@@ -1,11 +1,9 @@
-//! `GET /transept/video`: Vesper Transept's preview video socket ([`crate::transept_video`]),
+//! `GET /transept/video`: Vesper Transept's preview video socket ([`crate::video`]),
 //! a WebSocket beside `/ws` so a large keyframe never queues a cut or an event behind it. For
-//! anyone who may see Transept: operators and admins (a viewer is refused `403`, audited as
-//! `transept.video`), with the same sign-in as `/ws` (`?token=` or `Authorization`, and a
-//! site session as `?session=` or its header, since a browser's WebSocket can't send one). While
-//! it stays open the key and the role are checked again (with the same session, every
-//! [`ws::RECHECK`]): a key revoked, a sign-out, an expired session or a PC set to viewer closes
-//! it (`4003`).
+//! anyone who may see Transept: operators and admins, who sign in as on `/ws` (`?token=` or
+//! `Authorization`, and a site session as `?session=` or its header, since a browser's
+//! WebSocket can't send one). The server checks that, and again while it is open: a key
+//! revoked, a sign-out, an expired session or a PC set to viewer closes it (`4003`).
 //!
 //! The client sends `TranseptVideoRequest` text messages; the server sends
 //! `TranseptVideoMessage` text messages and binary pictures (`TranseptVideoHeader` + an H.264
@@ -18,57 +16,26 @@
 //! with `streamError` saying why there is none.
 
 use super::*;
-use crate::transept_video::{ClientRx, ClientTx, Ctl, VideoHub};
+use crate::transept::MediaHold;
+use crate::video::{ClientRx, ClientTx, Ctl, VideoHub};
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
-    SiteRole, TranseptVideoFormat, TranseptVideoMessage, TranseptVideoRequest, TranseptVideoStream,
+    TranseptVideoFormat, TranseptVideoMessage, TranseptVideoRequest, TranseptVideoStream,
 };
-use serde_json::json;
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio::time::MissedTickBehavior;
+use vesper_core::passed::{CLOSE_UNAUTHORIZED, CLOSES, NO_LONGER, Turn};
 
-pub(super) fn routes() -> Router<AppState> {
+pub(super) fn routes() -> Router<Api> {
     Router::new().route("/transept/video", get(socket))
 }
 
-async fn socket(
-    State(app): State<AppState>,
-    axum::Extension(mut access): axum::Extension<Access>,
-    axum::Extension(peer): axum::Extension<SocketAddr>,
-    ws: WebSocketUpgrade,
-    req: Request,
-) -> Response {
-    // A browser's WebSocket can't send headers: its session comes as `?session=` (never
-    // logged or audited, like `?token=`).
-    if let Access::Paired(c) = &mut access
-        && c.session.is_none()
-    {
-        c.session = query_session(req.uri().query());
-    }
-    if let Err(e) = crate::codex::api::at_least(
-        &app,
-        &access,
-        peer,
-        SiteRole::Operator,
-        "transept.video",
-        &json!({}),
-    )
-    .await
-    {
-        return e.into_response();
-    }
-    let token = ws::paired_token(&access, &req);
-    ws.on_upgrade(move |socket| connection(app, socket, access, peer, token))
-}
-
-/// A site session's token from `?session=`, checked as the header's is (1–64 characters).
-pub(super) fn query_session(query: Option<&str>) -> Option<String> {
-    query_param(query, "session")
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 64)
-        .map(str::to_owned)
+async fn socket(State(api): State<Api>, who: Caller, ws: WebSocketUpgrade) -> Response {
+    let open = api.sockets.open(&who);
+    ws.on_upgrade(move |socket| connection(api, socket, open))
 }
 
 fn text(m: &TranseptVideoMessage) -> Message {
@@ -77,117 +44,50 @@ fn text(m: &TranseptVideoMessage) -> Message {
     ))
 }
 
-/// Whether the caller still may see Transept: its key still holds (when it gave one) and, with
-/// the same session, it is still an operator or admin (checked without making the session
-/// active again).
-pub(super) async fn still_allowed(
-    app: &AppState,
-    access: &Access,
-    peer: SocketAddr,
-    token: Option<&str>,
-) -> bool {
-    let (a, access, token) = (app.clone(), access.clone(), token.map(str::to_owned));
-    tokio::task::spawn_blocking(move || {
-        if let Some(t) = &token
-            && !ws::still_paired(&a, t)
-        {
-            return false;
-        }
-        let site = &a.shared.site;
-        let actor = site.actor_now(&access, peer.ip());
-        site.require(&actor, crate::site::idn_role(SiteRole::Operator))
-            .is_ok()
-    })
-    .await
-    .unwrap_or(true)
-}
-
-async fn connection(
-    app: AppState,
-    socket: WebSocket,
-    access: Access,
-    peer: SocketAddr,
-    token: Option<String>,
-) {
-    let hub: Arc<VideoHub> = app.shared.transept_video.clone();
+async fn connection(api: Api, socket: WebSocket, open: Open) {
+    let mut k = Keep::new("Transept video", open);
+    if k.stopped() {
+        return;
+    }
+    let service = api.service.clone();
+    let hub: Arc<VideoHub> = service.video.clone();
     let (client, rx) = hub.client();
     let (sink, mut stream) = socket.split();
     let (out_tx, out_rx) = mpsc::channel::<Message>(16);
-    let writer = tokio::spawn(writer(sink, rx, out_rx, app.ws_ping));
-    let mut shutdown = app.shutdown.clone();
-    let mut recheck = tokio::time::interval(ws::RECHECK);
-    recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut alive = tokio::time::interval(app.ws_ping);
-    alive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut last_heard = Instant::now();
-    let mut recheck_due = false;
-    // A paired caller (with a key, a session or both) is checked again while connected.
-    let recheck_on = token.is_some() || matches!(access, Access::Paired(_));
+    let writer = tokio::spawn(writer(sink, rx, out_rx, api.sockets.ping()));
     // The streams subscribed as IDN media: the engine's sources held for this client.
-    let mut held: HashMap<TranseptVideoStream, crate::transept::MediaHold> = HashMap::new();
+    let mut held: HashMap<TranseptVideoStream, MediaHold> = HashMap::new();
     // The held sources looked at: one gone (the engine stopped or started again, Transept
     // turned off) is let go and told as `streamError`, so the app asks again.
     let mut media_check = tokio::time::interval(MEDIA_CHECK);
-    media_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut media_due = false;
+    media_check.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut refused = false;
     loop {
-        let msg = tokio::select! {
-            m = stream.next() => m,
-            _ = shutdown.wait_for(|s| *s) => break,
-            _ = media_check.tick(), if !held.is_empty() => {
-                media_due = true;
-                None
-            }
-            _ = alive.tick() => {
-                if last_heard.elapsed() >= app.ws_ping * 3 {
-                    tracing::info!("Transept video client stopped answering: dropped");
-                    break;
-                }
-                continue;
-            }
-            _ = recheck.tick(), if recheck_on => {
-                recheck_due = true;
-                None
-            }
-            // (`shutdown.wait_for` holds a `watch::Ref`: nothing awaits inside the select.)
-        };
-        if std::mem::take(&mut media_due) {
-            let mut closed = false;
-            for m in media_gone(&app, &mut held) {
-                if out_tx.send(text(&m)).await.is_err() {
-                    closed = true;
-                    break;
+        let replies = tokio::select! {
+            m = stream.next() => {
+                let Some(Ok(msg)) = m else { break };
+                k.heard();
+                match msg {
+                    Message::Text(t) => {
+                        handle(&service, &hub, &client, &mut held, t.as_str()).await
+                    }
+                    Message::Binary(_) => vec![TranseptVideoMessage::Error {
+                        message: "binary messages are not accepted".to_string(),
+                    }],
+                    Message::Close(_) => break,
+                    _ => Vec::new(),
                 }
             }
-            if closed {
-                break;
-            }
-            continue;
-        }
-        if std::mem::take(&mut recheck_due) {
-            if !still_allowed(&app, &access, peer, token.as_deref()).await {
-                tracing::info!(
-                    "a key was revoked or the operator role lost: its Transept video socket closes"
-                );
-                let _ = out_tx
-                    .send(Message::Close(Some(CloseFrame {
-                        code: ws::CLOSE_UNAUTHORIZED,
-                        reason: Utf8Bytes::from_static("no longer allowed"),
-                    })))
-                    .await;
-                break;
-            }
-            continue;
-        }
-        let Some(Ok(msg)) = msg else { break };
-        last_heard = Instant::now();
-        let replies = match msg {
-            Message::Text(t) => handle(&app, &hub, &client, &mut held, t.as_str()).await,
-            Message::Binary(_) => vec![TranseptVideoMessage::Error {
-                message: "binary messages are not accepted".to_string(),
-            }],
-            Message::Close(_) => break,
-            _ => Vec::new(),
+            _ = media_check.tick(), if !held.is_empty() => media_gone(&service, &mut held),
+            t = k.turn() => match t {
+                // (The writer pings.)
+                Turn::Nothing | Turn::Ping => Vec::new(),
+                Turn::End => break,
+                Turn::Refused => {
+                    refused = true;
+                    break;
+                }
+            },
         };
         let mut closed = false;
         for m in replies {
@@ -203,6 +103,21 @@ async fn connection(
     // The IDN sources let go before the pictures (the multiview stops with its last hold).
     drop(held);
     hub.leave(&client);
+    if refused {
+        k.refused();
+        let frame = CloseFrame {
+            code: CLOSE_UNAUTHORIZED,
+            reason: Utf8Bytes::from_static(NO_LONGER),
+        };
+        // Read on until the other side has it: a connection dropped with something unread is
+        // reset, and the reason can be lost with it.
+        let answered = async {
+            if out_tx.send(Message::Close(Some(frame))).await.is_ok() {
+                while let Some(Ok(_)) = stream.next().await {}
+            }
+        };
+        let _ = tokio::time::timeout(CLOSES, answered).await;
+    }
     drop(out_tx);
     let _ = writer.await;
 }
@@ -212,10 +127,10 @@ const MEDIA_CHECK: Duration = Duration::from_secs(1);
 
 /// The held IDN sources that are gone, let go: a `streamError` for each saying why.
 fn media_gone(
-    app: &AppState,
-    held: &mut HashMap<TranseptVideoStream, crate::transept::MediaHold>,
+    service: &Service,
+    held: &mut HashMap<TranseptVideoStream, MediaHold>,
 ) -> Vec<TranseptVideoMessage> {
-    let transept = &app.shared.transept;
+    let transept = &service.transept;
     let gone: Vec<(TranseptVideoStream, String)> = held
         .iter()
         .filter_map(|(s, h)| transept.media_gone(h).map(|why| (*s, why)))
@@ -234,17 +149,17 @@ fn media_gone(
 
 /// Runs a client's message; what to send back (an error, the IDN sources asked for).
 async fn handle(
-    app: &AppState,
+    service: &Service,
     hub: &VideoHub,
     client: &ClientTx,
-    held: &mut HashMap<TranseptVideoStream, crate::transept::MediaHold>,
+    held: &mut HashMap<TranseptVideoStream, MediaHold>,
     text: &str,
 ) -> Vec<TranseptVideoMessage> {
     match serde_json::from_str::<TranseptVideoRequest>(text) {
         Ok(TranseptVideoRequest::Subscribe { streams, format }) => {
             let format = format.unwrap_or(TranseptVideoFormat::H264);
             if format == TranseptVideoFormat::Idn {
-                return idn_sources(app, hub, client, held, streams).await;
+                return idn_sources(service, hub, client, held, streams).await;
             }
             for s in streams {
                 held.remove(&s);
@@ -268,16 +183,16 @@ async fn handle(
 /// `streams` subscribed as IDN media: their pictures on this socket stop, and each is
 /// answered with its IDN source (held from now on) or why there is none.
 async fn idn_sources(
-    app: &AppState,
+    service: &Service,
     hub: &VideoHub,
     client: &ClientTx,
-    held: &mut HashMap<TranseptVideoStream, crate::transept::MediaHold>,
+    held: &mut HashMap<TranseptVideoStream, MediaHold>,
     streams: Vec<TranseptVideoStream>,
 ) -> Vec<TranseptVideoMessage> {
     for &s in &streams {
         hub.unsubscribe(client, s);
     }
-    let transept = app.shared.transept.clone();
+    let transept = service.transept.clone();
     // A hold already there is kept while the new one is taken (the multiview stays on).
     let found = tokio::task::spawn_blocking(move || {
         streams

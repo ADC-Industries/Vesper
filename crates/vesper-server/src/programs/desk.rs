@@ -13,7 +13,7 @@
 //! membership of the site are this program's own; Vesper's sound comes over IDN
 //! ([`super::sound`]).
 
-use super::node::Numbered;
+use super::machine::MachineNode;
 use super::remote::wait;
 use super::sound::Lender;
 use super::told::{CONTROL_FACTS, DESK_EVENTS, DeskTold, Facts, Item, OwnSite, Token, ask, tell};
@@ -27,7 +27,6 @@ use crate::lock;
 use axum::Router;
 use axum::extract::Request;
 use axum::routing::get;
-use idn_open_protocol::node::Node;
 use idn_open_protocol::trust::{DeviceRole, Enrollment, EnrollmentConfig};
 use protocol::{ApiError, CantorStatus, ErrorCode};
 use serde::Serialize;
@@ -38,7 +37,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
-use uuid::Uuid;
 use vesper_programs::local::{CallError, Client, Heard};
 
 /// What of the control program's facts a start without it takes, under the data folder.
@@ -49,8 +47,6 @@ const NODE_NAME: &str = "Vesper Cantor";
 
 /// How long a start waits for the control program, then for the Node.
 const START: Duration = Duration::from_secs(10);
-/// How long the Node may take to say how it is.
-const ASK_NODE: Duration = Duration::from_secs(2);
 /// How long the control program may take for something it knows.
 const ASK: Duration = Duration::from_secs(5);
 /// ... for something the Site Manager or the disk is asked for.
@@ -66,7 +62,7 @@ const AWAY: &str = "the server's control isn't running now; it is started again 
 pub struct RemoteHost {
     control: Client,
     lender: Lender,
-    node: Client,
+    machine: Arc<MachineNode>,
     rt: Handle,
     data: PathBuf,
     /// As last heard, and whether the control program told them itself since the start.
@@ -75,16 +71,7 @@ pub struct RemoteHost {
     /// Grows with everything told ([`DESK_EVENTS`]).
     changed: watch::Sender<u64>,
     notice: Mutex<Option<String>>,
-    machine: Mutex<Machine>,
     member: Mutex<Member>,
-}
-
-/// The machine's IDN Node as last seen.
-#[derive(Default)]
-struct Machine {
-    /// Which start of the node program the connection is to.
-    node: Option<(Uuid, Arc<Node>)>,
-    awaited: Option<bool>,
 }
 
 #[derive(Default)]
@@ -114,14 +101,13 @@ impl RemoteHost {
         let me = Arc::new(RemoteHost {
             control: control.clone(),
             lender: Lender::new(display),
-            node,
+            machine: MachineNode::new(node, NODE_NAME),
             rt: Handle::current(),
             data: data.to_path_buf(),
             facts: watch::Sender::new(kept),
             heard: watch::Sender::new(false),
             changed: watch::Sender::new(0),
             notice: Mutex::new(None),
-            machine: Mutex::default(),
             member: Mutex::default(),
         });
         let weak = Arc::downgrade(&me);
@@ -183,60 +169,17 @@ impl RemoteHost {
 
     /// Waits for the control program's word and the machine's Node, each for a while: a desk
     /// started with both has everything at once. It starts without them all the same.
-    async fn ready(self: &Arc<Self>) {
+    async fn ready(&self) {
         let mut heard = self.heard.subscribe();
         let there = tokio::time::timeout(START, heard.wait_for(|h| *h)).await;
         if !matches!(there, Ok(Ok(_))) {
             tracing::warn!("the control program isn't there yet: the desk starts as it did last");
         }
-        let end = Instant::now() + START;
-        loop {
-            let me = self.clone();
-            let d = tokio::task::spawn_blocking(move || me.discovery()).await;
-            if d.is_ok_and(|d| d.node.is_some() || !d.node_awaited) {
-                return;
-            }
-            if Instant::now() >= end {
-                return tracing::warn!("this machine's IDN Node isn't there yet");
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        self.machine.there(START).await;
     }
 
     fn tell(&self) {
         self.changed.send_modify(|n| *n += 1);
-    }
-
-    /// The Node, connected to by this program itself, and whether there is to be one.
-    /// Blocking.
-    fn machine_node(&self) -> (Option<Arc<Node>>, bool) {
-        if std::env::var("IDN_NODE").is_ok_and(|v| v.eq_ignore_ascii_case("off")) {
-            return (None, false);
-        }
-        let now = wait(&self.rt, self.node.call("/node/state", None, ASK_NODE))
-            .ok()
-            .and_then(|v| serde_json::from_value::<Numbered>(v).ok());
-        let mut m = lock(&self.machine);
-        if let Some(now) = now {
-            m.awaited = Some(now.state.awaited);
-            let connected = m.node.as_ref().is_some_and(|(run, _)| *run == now.run);
-            if let Some(ep) = now.state.endpoint.filter(|_| !connected) {
-                match Node::connect_to(&ep, NODE_NAME) {
-                    Ok(n) => m.node = Some((now.run, Arc::new(n))),
-                    Err(e) => {
-                        tracing::debug!("the IDN Node at {ep}: {e}");
-                        m.node = None;
-                    }
-                }
-            } else if !connected {
-                m.node = None;
-            }
-        }
-        // (Until the Node said otherwise there is to be one: nothing goes out unencrypted.)
-        (
-            m.node.as_ref().map(|(_, n)| n.clone()),
-            m.awaited.unwrap_or(true),
-        )
     }
 
     /// Asks the control program. Blocking.
@@ -280,7 +223,7 @@ impl RemoteHost {
 
 impl Host for RemoteHost {
     fn discovery(&self) -> Discovery {
-        let (node, node_awaited) = self.machine_node();
+        let (node, node_awaited) = self.machine.get();
         let f = self.facts.borrow();
         Discovery {
             mdns: f.mdns,

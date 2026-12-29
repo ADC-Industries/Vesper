@@ -21,6 +21,11 @@ model: CameraModel,
  */
 source?: string, 
 /**
+ * Its picture stays connected while no scene on program or preview uses it, so that it is
+ * there at once. It is then received and decoded all the time. (Absent: off.)
+ */
+keepConnected: boolean, 
+/**
  * How it is moved (absent: not moved from here).
  */
 control: CameraControl, 

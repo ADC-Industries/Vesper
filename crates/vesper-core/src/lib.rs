@@ -14,7 +14,11 @@
 //! - [`fs`]: files written atomically and durably (flushed before and after the rename).
 //! - [`idn`]: IDN's refusals as API errors.
 //! - [`lock`]: locks a mutex, ignoring poisoning.
+//! - [`passed`]: requests one program passes on to another (the desk, the switcher): who asks,
+//!   what a request needs, the open sockets.
 //! - [`qr`]: a text as a QR code (SVG).
+//! - [`sound`]: Vesper's program sound as the desk and the switcher take it.
+//! - [`way`]: the way to another of the server's programs over HTTP.
 
 pub mod address;
 pub mod cantor;
@@ -23,7 +27,10 @@ pub mod disk;
 pub mod fs;
 pub mod http;
 pub mod idn;
+pub mod passed;
 pub mod qr;
+pub mod sound;
+pub mod way;
 
 use std::sync::Mutex;
 

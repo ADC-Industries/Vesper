@@ -338,7 +338,7 @@ async fn a_channel_saved_following_a_camera_stays_open() {
     server.shutdown().await.unwrap();
 
     // The desk and its snapshot as saved while a channel could follow a camera.
-    let switcher = output::idn::full_name(vesper_server::transept::PROGRAM_NAME).unwrap();
+    let switcher = output::idn::full_name(vesper_server::switcher::transept::PROGRAM_NAME).unwrap();
     let dir = fx.dir.join("machine/cantor");
     for file in ["desk.json", "snapshots.json"] {
         assert_eq!(follow_in_file(&dir.join(file), &switcher), 1, "{file}");

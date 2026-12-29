@@ -140,6 +140,8 @@ fn caller(socket: Option<&str>) -> HeaderValue {
         address: "192.0.2.7".parse().unwrap(),
         server: "192.0.2.10:48080".into(),
         socket: socket.map(str::to_owned),
+        new_id: None,
+        titles_only: false,
     }
     .header()
 }

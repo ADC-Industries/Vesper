@@ -28,13 +28,14 @@
 
 use crate::display::DisplaySide;
 use crate::lock;
-use idn_ffmpeg::Ffmpeg;
-use idn_ffmpeg::gateway::{
-    Container, Destination, DestinationStatus, Gateway, State, StreamSettings,
-};
+use idn_ffmpeg::gateway::{Container, Destination, Gateway, State, StreamSettings};
 use idn_open_protocol::api::TappedFrame;
 use idn_open_protocol::codec::Codec;
 use idn_open_protocol::shq::{Fourcc, Plane};
+use media::sending::{
+    encoder_for, file_safe, name_of, redact_srt, server_of, srt_has_hidden_value, stamp,
+    unredact_srt, written_to,
+};
 use model::ScreenId;
 use protocol::{
     ErrorCode, GatewayState, NoticeLevel, RecordingContainer, RecordingSettings, RecordingStatus,
@@ -199,38 +200,6 @@ fn stream_codec(c: Codec) -> StreamCodec {
     }
 }
 
-/// The machine's FFmpeg encoding `codec`: its GPU's encoder, else its CPU's; `None` when
-/// neither takes it. With the encoder's name for people.
-pub fn encoder_for(codec: Codec) -> Option<(Arc<Ffmpeg>, String)> {
-    let ff = media::machine_ffmpeg();
-    if let Some((_, b)) = ff.encoders().iter().find(|e| e.0 == codec) {
-        return Some((
-            Arc::new(ff.with_decoder(ff.decoding())),
-            b.label().to_string(),
-        ));
-    }
-    let (_, b) = ff.cpu_encoders().iter().find(|e| e.0 == codec)?;
-    let cpu = ff.for_output(
-        idn_open_protocol::node::video::Processor::Cpu,
-        idn_open_protocol::node::video::Format::Auto,
-    );
-    Some((Arc::new(cpu), format!("{} (CPU)", b.label())))
-}
-
-/// The file a recording asked for at `asked` is really written to, as its gateway says
-/// (`status`): IDN never writes over a file, so a name taken since it was picked becomes the
-/// next free one ("NAME (2).mp4") with the first picture.
-pub fn written_to(asked: &Path, status: Option<&DestinationStatus>) -> PathBuf {
-    status.map_or_else(|| asked.to_path_buf(), |s| PathBuf::from(&s.target))
-}
-
-/// A file's name, for people.
-pub fn name_of(file: &Path) -> String {
-    file.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
 /// Every codec this box encodes, and with what.
 pub fn encoders() -> Vec<StreamEncoder> {
     [Codec::H264, Codec::Hevc, Codec::Av1]
@@ -242,70 +211,6 @@ pub fn encoders() -> Vec<StreamEncoder> {
             })
         })
         .collect()
-}
-
-/// An SRT URL with its query values hidden (passphrases, stream IDs).
-pub fn redact_srt(url: &str) -> String {
-    match url.split_once('?') {
-        None => url.to_string(),
-        Some((base, q)) => {
-            let q: Vec<String> = q
-                .split('&')
-                .map(|kv| match kv.split_once('=') {
-                    Some((k, _)) => format!("{k}={HIDDEN}"),
-                    None => kv.to_string(),
-                })
-                .collect();
-            format!("{base}?{}", q.join("&"))
-        }
-    }
-}
-
-/// An SRT URL with a query value that is the hidden marker `***` (see [`redact_srt`]).
-pub fn srt_has_hidden_value(url: &str) -> bool {
-    url.split_once('?').is_some_and(|(_, q)| {
-        q.split('&')
-            .any(|kv| kv.split_once('=').is_some_and(|(_, v)| v == "***"))
-    })
-}
-
-/// A hidden SRT query value, as clients see it.
-const HIDDEN: &str = "***";
-
-/// `url` with its hidden query values (`k=***`) taken from `saved`'s (where `saved` has `k`).
-pub fn unredact_srt(url: &str, saved: &str) -> String {
-    let Some((base, q)) = url.split_once('?') else {
-        return url.to_string();
-    };
-    let saved_q = saved.split_once('?').map(|x| x.1).unwrap_or("");
-    let value = |k: &str| {
-        saved_q
-            .split('&')
-            .filter_map(|kv| kv.split_once('='))
-            .find(|(sk, _)| *sk == k)
-            .map(|(_, v)| v)
-    };
-    let q: Vec<String> = q
-        .split('&')
-        .map(|kv| match kv.split_once('=') {
-            Some((k, v)) if v == HIDDEN => format!("{k}={}", value(k).unwrap_or(v)),
-            _ => kv.to_string(),
-        })
-        .collect();
-    format!("{base}?{}", q.join("&"))
-}
-
-/// The server a URL names: its scheme, host and port (lowercase), without user info, path or
-/// query. A saved secret is kept only for the same server.
-pub fn server_of(url: &str) -> String {
-    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    format!(
-        "{}://{}",
-        scheme.to_ascii_lowercase(),
-        host.to_ascii_lowercase()
-    )
 }
 
 /// A target as clients see it: no key, SRT query values hidden.
@@ -396,28 +301,6 @@ fn map_state(s: &State) -> (GatewayState, Option<String>) {
         State::Failed(m) => (GatewayState::Failed, Some(m.clone())),
         State::Done => (GatewayState::Idle, None),
     }
-}
-
-/// A file name part made of the screen's name (letters, digits, spaces, `-`, `_`).
-pub fn file_safe(name: &str) -> String {
-    let s: String = name
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let s = s.trim().to_string();
-    if s.is_empty() { "Screen".into() } else { s }
-}
-
-/// Local date and time for file names (`2026-11-25 14-03-07`), UTC where the offset is
-/// unknown.
-pub fn stamp() -> String {
-    chrono::Local::now().format("%Y-%m-%d %H-%M-%S").to_string()
 }
 
 impl Gateways {
@@ -590,10 +473,7 @@ impl Gateways {
             if same_server {
                 t.url = unredact_srt(&t.url, &old.url);
             }
-            if t.url.split_once('?').is_some_and(|(_, q)| {
-                q.split('&')
-                    .any(|kv| kv.split_once('=').is_some_and(|(_, v)| v == HIDDEN))
-            }) {
+            if srt_has_hidden_value(&t.url) {
                 return Err(bad(
                     "enter the SRT passphrase and stream ID again: they are kept only for the same server",
                 ));
@@ -1530,15 +1410,6 @@ mod tests {
     }
 
     #[test]
-    fn srt_query_values_are_hidden() {
-        assert_eq!(
-            redact_srt("srt://192.0.2.10:9000?streamid=abc&passphrase=secret1234"),
-            "srt://192.0.2.10:9000?streamid=***&passphrase=***"
-        );
-        assert_eq!(redact_srt("srt://192.0.2.10:9000"), "srt://192.0.2.10:9000");
-    }
-
-    #[test]
     fn rtmp_keys_are_appended_and_never_shown() {
         let t = StreamTarget {
             name: "Platform".into(),
@@ -1598,27 +1469,5 @@ mod tests {
         let p = to_planes(&px, 2, 1, &mut Vec::new());
         assert_eq!(p[0].data, vec![235, 16]);
         assert_eq!((p[1].data[0], p[2].data[0]), (128, 128));
-    }
-
-    #[test]
-    fn stamps_look_like_dates() {
-        let s = stamp();
-        assert_eq!(s.len(), 19, "{s}");
-        assert_eq!(&s[4..5], "-");
-    }
-
-    /// F05-6: file names carry the local time (not UTC).
-    #[test]
-    fn stamps_are_in_local_time() {
-        let mut got = Vec::new();
-        for _ in 0..3 {
-            let want = chrono::Local::now().format("%Y-%m-%d %H-%M-%S").to_string();
-            let s = stamp();
-            if s == want {
-                return;
-            }
-            got.push((s, want));
-        }
-        panic!("{got:?}");
     }
 }

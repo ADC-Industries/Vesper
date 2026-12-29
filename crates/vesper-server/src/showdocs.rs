@@ -33,8 +33,8 @@
 //!   has no actions; a macro that actions name and that is deleted leaves those actions doing
 //!   nothing.
 //! - **Transept's scenes and titles** (`/transept-scenes`, `/transept-titles`): documents of
-//!   the collection that every box's Transept shows ([`crate::transept`]). Checked as
-//!   documents only ([`crate::transept::check_scene_doc`]): a layer may name a camera or an
+//!   the collection that every box's Transept shows ([`crate::switcher::transept`]). Checked as
+//!   documents only ([`crate::switcher::transept::check_scene_doc`]): a layer may name a camera or an
 //!   input this box doesn't have (it shows "input missing" until one exists). Transept's own
 //!   routes (`/transept/scenes`, `/transept/inputs`) check them against the box first and
 //!   write them through here.
@@ -306,7 +306,7 @@ impl TranseptDoc for TranseptSceneDoc {
         self.sort_key = key;
     }
     fn check(&mut self) -> Result<(), ApiError> {
-        crate::transept::check_scene_doc(self)
+        crate::switcher::transept::check_scene_doc(self)
     }
 }
 
@@ -326,7 +326,7 @@ impl TranseptDoc for TranseptTitleDoc {
         self.sort_key = key;
     }
     fn check(&mut self) -> Result<(), ApiError> {
-        crate::transept::check_title_doc(self)
+        crate::switcher::transept::check_title_doc(self)
     }
 }
 
@@ -888,13 +888,13 @@ pub fn check_document(
         // Checked (and tidied: names trimmed, layers numbered) as documents, written back.
         DocumentKind::TranseptScene => {
             let mut d: TranseptSceneDoc = read(v)?;
-            crate::transept::check_scene_doc(&mut d)?;
+            crate::switcher::transept::check_scene_doc(&mut d)?;
             *v = serde_json::to_value(&d).unwrap_or_default();
             Ok(())
         }
         DocumentKind::TranseptTitle => {
             let mut d: TranseptTitleDoc = read(v)?;
-            crate::transept::check_title_doc(&mut d)?;
+            crate::switcher::transept::check_title_doc(&mut d)?;
             *v = serde_json::to_value(&d).unwrap_or_default();
             Ok(())
         }

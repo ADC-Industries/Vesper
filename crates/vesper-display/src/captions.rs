@@ -48,7 +48,6 @@
 
 use crate::display::{DisplaySide, Knock};
 use crate::lock;
-use crate::wire::FromDisplay;
 use model::{CaptionProcessor, CaptionSource, CaptionsConfig};
 use protocol::{CaptionLineState, CaptionsState, CaptionsStatus};
 use std::collections::VecDeque;
@@ -463,7 +462,7 @@ impl Hub {
             && !text.is_empty()
             && let Some(sh) = self.shared.get().and_then(Weak::upgrade)
         {
-            sh.tell(FromDisplay::Caption(text.clone()));
+            sh.lent.caption(&text);
         }
         if let Some(net) = lock(&self.network).as_ref() {
             let lang = lock(&self.config).language.clone();

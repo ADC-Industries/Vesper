@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use vesper_server::site::SiteConfig;
-use vesper_server::transept_video::{TestPattern, nal_types, nal_units};
+use vesper_server::switcher::video::{TestPattern, nal_types, nal_units};
 
 type VideoWs = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
@@ -175,7 +175,13 @@ async fn h264_streams_start_with_a_keyframe_and_share_one_encode() {
     let server = start_server(&fx, true, false).await;
     let addr = server.addr;
     let pattern = Arc::new(TestPattern::new(1280, 720, (30, 1), false));
-    server.shared.transept_video.set_source(pattern.clone());
+    server
+        .shared
+        .switcher
+        .here()
+        .unwrap()
+        .video
+        .set_source(pattern.clone());
 
     let mut a = open(addr, None, None).await.expect("the socket opens");
     send(&mut a, json!({"type": "subscribe", "streams": ["program"]})).await;
@@ -312,7 +318,7 @@ async fn a_slow_client_drops_to_the_next_keyframe() {
     let addr = server.addr;
     // Noise keeps the bit rate up, so the backlog builds fast.
     let pattern = Arc::new(TestPattern::new(1280, 720, (30, 1), true));
-    let hub = server.shared.transept_video.clone();
+    let hub = server.shared.switcher.here().unwrap().video.clone();
     hub.set_source(pattern.clone());
     let mut ws = open(addr, None, Some(4096))
         .await
@@ -376,7 +382,13 @@ async fn jpeg_pictures_and_a_stream_without_a_source() {
     assert!(e["message"].as_str().unwrap().contains("Transept"), "{e}");
 
     let pattern = Arc::new(TestPattern::new(320, 180, (30, 1), false));
-    server.shared.transept_video.set_source(pattern.clone());
+    server
+        .shared
+        .switcher
+        .here()
+        .unwrap()
+        .video
+        .set_source(pattern.clone());
     let info = next_text(&mut ws).await;
     assert!(stream_message(&info, "inputs"), "{info}");
     assert_eq!(info["codec"], "jpeg");
@@ -949,7 +961,16 @@ async fn the_previews_are_offered_as_idn_sources() {
         "{}",
         answers["vertProgram"]
     );
-    assert_eq!(server.shared.transept.multiview_holders(), 1);
+    assert_eq!(
+        server
+            .shared
+            .switcher
+            .here()
+            .unwrap()
+            .transept
+            .multiview_holders(),
+        1
+    );
 
     // The preview's source sends pictures (on this machine: its shared memory), at most the
     // size asked for.
@@ -978,7 +999,15 @@ async fn the_previews_are_offered_as_idn_sources() {
     )
     .await;
     let deadline = Instant::now() + Duration::from_secs(10);
-    while server.shared.transept.multiview_holders() != 0 {
+    while server
+        .shared
+        .switcher
+        .here()
+        .unwrap()
+        .transept
+        .multiview_holders()
+        != 0
+    {
         assert!(Instant::now() < deadline, "the multiview still held");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -988,7 +1017,15 @@ async fn the_previews_are_offered_as_idn_sources() {
     )
     .await;
     let deadline = Instant::now() + Duration::from_secs(10);
-    while server.shared.transept.multiview_holders() != 1 {
+    while server
+        .shared
+        .switcher
+        .here()
+        .unwrap()
+        .transept
+        .multiview_holders()
+        != 1
+    {
         assert!(Instant::now() < deadline, "the multiview held again");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -1017,7 +1054,15 @@ async fn the_previews_are_offered_as_idn_sources() {
         assert!(told.contains_key(s), "{s}: {told:?}");
     }
     let deadline = Instant::now() + Duration::from_secs(10);
-    while server.shared.transept.multiview_holders() != 0 {
+    while server
+        .shared
+        .switcher
+        .here()
+        .unwrap()
+        .transept
+        .multiview_holders()
+        != 0
+    {
         assert!(
             Instant::now() < deadline,
             "the multiview let go when Transept stopped"

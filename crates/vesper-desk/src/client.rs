@@ -2,70 +2,31 @@
 //! calls itself, the apps' requests and sockets passed on ([`Client::forward`]), and the desk's
 //! buses as sound ([`Client::tap_buses`]).
 //!
-//! The way there is the caller's: a function that opens a connection to wherever the desk
-//! answers now, and the headers every request carries (the key). Each call has a connection of
-//! its own, so none waits behind another, and a time it may take at most: a desk that hangs or
-//! is gone never holds up the server. Its answer is then `unavailable`.
+//! The way there is the caller's ([`Way`]): a desk that hangs or is gone never holds up the
+//! server. Its answer is then `unavailable`.
 
 use crate::markers::ShowCue;
 use crate::serve::{CueSaid, DeskStatus, StreamMeters, StreamMove, Taken};
 use crate::stream::TakenBuses;
-use axum::body::{Body, Bytes};
 use axum::extract::Request;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
-use axum::response::{IntoResponse, Response};
-use http_body_util::{BodyExt, Limited};
-use hyper::upgrade::OnUpgrade;
-use hyper_util::rt::TokioIo;
+use axum::http::HeaderMap;
+use axum::response::Response;
 use idn_open_protocol::input::{Input, InputConfig, InputEvent};
 use idn_open_protocol::secure::SecureConfig;
-use protocol::{ApiError, ErrorCode, ErrorResponse, PatchTranseptSoundLevel, TranseptCantorMix};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use protocol::{ApiError, PatchTranseptSoundLevel, TranseptCantorMix};
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncRead, AsyncWrite};
-use vesper_core::http::Error;
-
-/// How long a connection may take to be made: it is on this machine.
-const CONNECT: Duration = Duration::from_secs(3);
-
-/// How long a call that only asks or moves something may take.
-const QUICK: Duration = Duration::from_secs(5);
+use vesper_core::way::{Io, QUICK, Way};
 
 /// How long a call may take that joins the site, or stops and starts the desk.
 const LONG: Duration = Duration::from_secs(60);
 
-/// How long the answer to an app's request may take to begin (looking for plugins again reads
-/// every one on the machine).
-const FORWARD: Duration = Duration::from_secs(300);
-
-/// The largest answer to a call.
-const ANSWER: usize = 16 << 20;
-
-/// A connection to the desk.
-pub trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
-impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
-
-type Opening = Pin<Box<dyn Future<Output = std::io::Result<Box<dyn Io>>> + Send>>;
-
 /// The way to the desk in another program. Cheap to clone.
 #[derive(Clone)]
 pub struct Client {
-    connect: Arc<dyn Fn() -> Opening + Send + Sync>,
-    headers: HeaderMap,
-}
-
-fn away(why: impl std::fmt::Display) -> ApiError {
-    ApiError::new(
-        ErrorCode::Unavailable,
-        format!(
-            "Cantor's desk can't be reached now ({why}); if it stopped, it is started again by itself"
-        ),
-    )
+    way: Way,
 }
 
 impl Client {
@@ -78,24 +39,21 @@ impl Client {
         S: Io + 'static,
     {
         Client {
-            connect: Arc::new(move || {
-                let opening = connect();
-                Box::pin(async move { Ok(Box::new(opening.await?) as Box<dyn Io>) })
-            }),
-            headers,
+            way: Way::new("Cantor's desk", connect, headers),
         }
     }
 
     // ---- what the server calls itself ----
 
     pub async fn status(&self) -> Result<DeskStatus, ApiError> {
-        self.get("/desk/status").await
+        self.way.get("/desk/status").await
     }
 
     /// The show's cue, which happened at `at` ([`crate::Cantor::show_cue`]).
     pub async fn show_cue(&self, cue: ShowCue, at: Instant) -> Result<(), ApiError> {
         let ago_ms = at.elapsed().as_millis() as u64;
-        self.post("/desk/show-cue", &CueSaid { cue, ago_ms }, QUICK)
+        self.way
+            .post("/desk/show-cue", &CueSaid { cue, ago_ms }, QUICK)
             .await
     }
 
@@ -107,7 +65,9 @@ impl Client {
                 format!("{bus} isn't a bus of the desk"),
             ));
         }
-        self.get(&format!("/desk/stream?verticalBus={bus}")).await
+        self.way
+            .get(&format!("/desk/stream?verticalBus={bus}"))
+            .await
     }
 
     /// A move on it ([`crate::Cantor::stream_level`]).
@@ -120,13 +80,13 @@ impl Client {
             id: id.map(str::to_owned),
             patch: patch.clone(),
         };
-        self.post("/desk/stream", &body, QUICK).await
+        self.way.post("/desk/stream", &body, QUICK).await
     }
 
     /// Each desk channel's meters ([`crate::Cantor::stream_meters`]).
     pub async fn stream_meters(&self) -> Result<Vec<(String, f64, f64)>, ApiError> {
         let db = |v: Option<f64>| v.unwrap_or(f64::NEG_INFINITY);
-        let all: StreamMeters = self.get("/desk/stream/meters").await?;
+        let all: StreamMeters = self.way.get("/desk/stream/meters").await?;
         Ok(all
             .into_iter()
             .map(|(id, p, r)| (id, db(p), db(r)))
@@ -135,33 +95,34 @@ impl Client {
 
     /// The outputs carrying each of `buses` ([`crate::Cantor::bus_outputs`]).
     pub async fn bus_outputs(&self, buses: &[String]) -> Result<Option<Vec<[usize; 2]>>, ApiError> {
-        self.post("/desk/buses/outputs", &buses, QUICK).await
+        self.way.post("/desk/buses/outputs", &buses, QUICK).await
     }
 
     pub async fn reload_restored(&self) -> Result<(), ApiError> {
-        self.post("/desk/reload-restored", &(), LONG).await
+        self.way.post("/desk/reload-restored", &(), LONG).await
     }
 
     pub async fn follow_site(&self) -> Result<(), ApiError> {
-        self.post("/desk/follow-site", &(), LONG).await
+        self.way.post("/desk/follow-site", &(), LONG).await
     }
 
     pub async fn follow_library(&self) -> Result<(), ApiError> {
-        self.post("/desk/follow-library", &(), QUICK).await
+        self.way.post("/desk/follow-library", &(), QUICK).await
     }
 
     pub async fn look_again(&self) -> Result<(), ApiError> {
-        self.post("/desk/look-again", &(), LONG).await
+        self.way.post("/desk/look-again", &(), LONG).await
     }
 
     /// Whether the app's socket numbered `id` ([`crate::api::Caller::socket`]) is open.
     pub async fn socket_open(&self, id: &str) -> Result<bool, ApiError> {
-        self.get(&format!("/desk/sockets/{id}")).await
+        self.way.get(&format!("/desk/sockets/{id}")).await
     }
 
     /// Closes it: its caller may no longer have it. `false`: none is open.
     pub async fn end_socket(&self, id: &str) -> Result<bool, ApiError> {
-        self.post(&format!("/desk/sockets/{id}/end"), &(), QUICK)
+        self.way
+            .post(&format!("/desk/sockets/{id}/end"), &(), QUICK)
             .await
     }
 
@@ -177,7 +138,7 @@ impl Client {
         secure: Option<SecureConfig>,
         f: impl Fn(&[[&[f32]; 2]], u32) + Send + 'static,
     ) -> Result<RemoteTap, ApiError> {
-        let Taken { taken, port } = self.post("/desk/buses/take", &buses, QUICK).await?;
+        let Taken { taken, port } = self.way.post("/desk/buses/take", &buses, QUICK).await?;
         let pairs = channels_of(&taken.outputs);
         let tap = open_tap(&taken, port, secure).and_then(|input| {
             let life = Arc::new(Life::default());
@@ -197,119 +158,15 @@ impl Client {
                 life,
             }),
             Err(e) => {
-                let _: Result<(), _> = self.post("/desk/buses/free", &taken, QUICK).await;
-                Err(away(e))
+                let _: Result<(), _> = self.way.post("/desk/buses/free", &taken, QUICK).await;
+                Err(self.way.away(e))
             }
         }
     }
 
-    // ---- the apps' requests ----
-
-    /// Passes an app's request on (its path as the app asked it, `/api/v1/cantor…`; who asks in
-    /// its [`CALLER_HEADER`](crate::api::CALLER_HEADER)) and gives the desk's answer; a
-    /// WebSocket's bytes are carried both ways until either side closes. `503` while the desk
-    /// can't be reached.
+    /// Passes an app's request on (`/api/v1/cantor…`, [`Way::forward`]).
     pub async fn forward(&self, req: Request) -> Response {
-        match self.pass(req).await {
-            Ok(r) => r,
-            Err(e) => Error(e).into_response(),
-        }
-    }
-
-    async fn pass(&self, mut req: Request) -> Result<Response, ApiError> {
-        let ours = req.extensions_mut().remove::<OnUpgrade>();
-        let (parts, body) = req.into_parts();
-        let mut to = Request::new(body);
-        *to.method_mut() = parts.method;
-        *to.uri_mut() = parts.uri;
-        *to.headers_mut() = parts.headers;
-        let mut res = tokio::time::timeout(FORWARD, self.send(to))
-            .await
-            .map_err(|_| away("it doesn't answer"))??;
-        if res.status() == StatusCode::SWITCHING_PROTOCOLS {
-            let ours = ours.ok_or_else(|| away("it opened a socket nobody asked for"))?;
-            let theirs = hyper::upgrade::on(&mut res);
-            tokio::spawn(async move {
-                let (Ok(ours), Ok(theirs)) = tokio::join!(ours, theirs) else {
-                    return;
-                };
-                let (mut ours, mut theirs) = (TokioIo::new(ours), TokioIo::new(theirs));
-                let _ = tokio::io::copy_bidirectional(&mut ours, &mut theirs).await;
-            });
-        }
-        let (parts, body) = res.into_parts();
-        let mut answer = Response::new(Body::new(body));
-        *answer.status_mut() = parts.status;
-        *answer.headers_mut() = parts.headers;
-        Ok(answer)
-    }
-
-    // ---- the connection ----
-
-    async fn send(&self, mut req: Request) -> Result<Response<hyper::body::Incoming>, ApiError> {
-        let io = tokio::time::timeout(CONNECT, (self.connect)())
-            .await
-            .map_err(|_| away("no connection in time"))?
-            .map_err(away)?;
-        let (mut to, conn) = hyper::client::conn::http1::handshake(TokioIo::new(io))
-            .await
-            .map_err(away)?;
-        tokio::spawn(conn.with_upgrades());
-        let h = req.headers_mut();
-        for (name, value) in &self.headers {
-            h.insert(name, value.clone());
-        }
-        if !h.contains_key(header::HOST) {
-            h.insert(header::HOST, HeaderValue::from_static("vesper"));
-        }
-        to.send_request(req).await.map_err(away)
-    }
-
-    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
-        self.call(Method::GET, path, Bytes::new(), QUICK).await
-    }
-
-    async fn post<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        body: &impl Serialize,
-        limit: Duration,
-    ) -> Result<T, ApiError> {
-        let body = serde_json::to_vec(body)
-            .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?;
-        self.call(Method::POST, path, body.into(), limit).await
-    }
-
-    async fn call<T: DeserializeOwned>(
-        &self,
-        method: Method,
-        path: &str,
-        body: Bytes,
-        limit: Duration,
-    ) -> Result<T, ApiError> {
-        let asked = async {
-            let req = Request::builder()
-                .method(method)
-                .uri(path)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(body))
-                .map_err(away)?;
-            let res = self.send(req).await?;
-            let status = res.status();
-            let bytes = Limited::new(res.into_body(), ANSWER)
-                .collect()
-                .await
-                .map_err(away)?
-                .to_bytes();
-            if !status.is_success() {
-                return Err(serde_json::from_slice::<ErrorResponse>(&bytes)
-                    .map_or_else(|_| away(status), |e| e.error));
-            }
-            serde_json::from_slice(&bytes).map_err(away)
-        };
-        tokio::time::timeout(limit, asked)
-            .await
-            .unwrap_or_else(|_| Err(away("it doesn't answer")))
+        self.way.forward(req).await
     }
 }
 
@@ -423,6 +280,7 @@ impl RemoteTap {
     pub async fn release(self) -> Result<(), ApiError> {
         self.life.stop.store(true, Ordering::Relaxed);
         self.client
+            .way
             .post("/desk/buses/free", &self.taken, QUICK)
             .await
     }

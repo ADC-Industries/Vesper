@@ -253,8 +253,6 @@ pub enum FromDisplay {
     },
     /// What drawing couldn't do as asked, since the last one.
     Report(Report),
-    /// A finished caption line.
-    Caption(String),
     /// The network sources changed.
     Sources(Vec<LiveSource>),
     /// The answer to a [`ToDisplay::Transport`] or [`ToDisplay::Ask`].

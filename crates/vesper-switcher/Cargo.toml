@@ -1,0 +1,38 @@
+[package]
+name = "vesper-switcher"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Vesper Transept, the livestream switcher: IDN's switcher engine with its cameras, scenes, sound, streams, recording and preview video, its routes and sockets, and what it needs of the server behind one trait"
+
+# Never `vesper-server`, `render`, `vesper-codex`, `vesper-site` or `vesper-desk`: the switcher is
+# made to run as a program of its own (docs/SWITCHER-PROGRAM-DESIGN.md).
+[dependencies]
+vesper-core = { path = "../vesper-core" }
+protocol = { path = "../protocol" }
+model = { path = "../model" }
+# FFmpeg as Vesper probed it, and what a recording and a stream are written with (`media::sending`).
+media = { path = "../media" }
+# The engine: IDN's `idn-switcher` library with its GPU compositor (`gpu`), which composites on
+# the wgpu device it is handed (one device per process), and FFmpeg-backed inputs (`ffmpeg`); its
+# sound card feature isn't used.
+idn-switcher = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92", default-features = false, features = ["gpu", "ffmpeg"] }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
+# The streams and the recording (`streams`): IDN's FFmpeg gateway.
+idn-ffmpeg = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92", default-features = false }
+# The device handed to the engine (the version `render` and the engine use).
+wgpu = "31"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "sync", "time"] }
+axum = { version = "0.8.9", features = ["ws"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+uuid = { version = "1.28.0", features = ["v4"] }
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+# An IDN source for the library's tests.
+output = { path = "../output" }
+tempfile = "3.27.0"

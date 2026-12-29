@@ -1,12 +1,12 @@
 //! Vesper Transept's **stream mix**: the sound the stream and the program's recordings
 //! carry, mixed here from the sources the admins chose (`machine/transept.json`'s
 //! `streamMix`, see `transept/sound.rs`), with the operators' faders, mutes and solos. The
-//! room's mix (Vesper's sound card) is never changed by it. REST in `api/transept_sound.rs`.
+//! room's mix (Vesper's sound card) is never changed by it. REST in `api/sound.rs`.
 //!
 //! - **Sources.** A camera's or input's embedded sound and a sound card come from the engine
 //!   (`Switcher::tap_sound_tracks`: every program frame, the card as the engine's stream
 //!   sound on channels 1–2, then each input's own sound, lined up with the program).
-//!   Vesper's show sound comes from the display over IDN ([`Lender::sound`]), is
+//!   Vesper's show sound comes from the display over IDN ([`Host::program_sound`](crate::Host::program_sound)), is
 //!   queued here and taken a program frame's worth at a time (kept 20–150 ms ahead, so a
 //!   late bus block never clicks and the queue never grows).
 //! - **Mix.** Per program frame, on the engine's tap thread (it returns at once): each source
@@ -17,7 +17,7 @@
 //! - **Solo** is for monitoring only: the monitor is the soloed sources after their faders
 //!   (muted ones too), or the stream mix when nothing is soloed. The stream never changes with
 //!   a solo. The monitor goes to the operators' headphones as 16-bit PCM over its own socket
-//!   ([`TranseptSound::monitor`], `api/transept_sound.rs`) and moves the `monitor` meter.
+//!   ([`TranseptSound::monitor`], `api/sound.rs`) and moves the `monitor` meter.
 //! - **Meters.** Peak and RMS per source (after the fader, before mute), the master and the
 //!   monitor, over the last 100 ms, sent as `transeptSoundLevels` at most
 //!   [`protocol::TRANSEPT_SOUND_LEVELS_PER_SECOND`] a second, only while a level changes
@@ -26,7 +26,7 @@
 //!   ([`Transept::sound_plan`]) and taps again when the plan changed (another engine, the
 //!   sources changed, a camera added or removed), and every 100 ms it sends the meters.
 //! - **Mixed in Cantor.** While Vesper Cantor's desk runs on this server, the stream's sound
-//!   is the desk's stream bus instead ([`crate::cantor::stream`]: the desk's output tapped in
+//!   is the desk's stream bus instead ([`crate::Desk`]: the desk's output tapped in
 //!   process, queued here as Vesper's sound is and taken a program frame's worth at a time).
 //!   The switch either way is a [`CANTOR_FADE`] crossfade between the two, with no restart;
 //!   Transept's own mix keeps running underneath, so it is there at once when the desk stops.
@@ -36,11 +36,7 @@
 //!   the desk's channels' and the stream as taken; the monitor is the stream (solos are the
 //!   desk's).
 
-use crate::cantor::stream::STREAM_BUS;
-use crate::cantor::{ProgramSound, SoundBlock};
-use crate::desk_link::{DeskLink, DeskTap};
-use crate::lock;
-use crate::programs::sound::Lender;
+use crate::host::DeskTap;
 use crate::transept::{SoundPlan, SoundRoute, SoundTap, Transept};
 use idn_ffmpeg::gateway::Gateway;
 use idn_open_protocol::api::TappedFrame;
@@ -55,6 +51,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
+use vesper_core::cantor::STREAM_BUS;
+use vesper_core::lock;
+use vesper_core::sound::SoundBlock;
 
 /// How often the watcher plans the tap again.
 pub const PLAN_EVERY: Duration = Duration::from_millis(500);
@@ -214,10 +213,8 @@ pub struct TranseptSound {
     refused: Mutex<Option<SoundPlan>>,
     stop: Arc<AtomicBool>,
     started: OnceLock<()>,
-    /// Vesper Cantor on this server ([`TranseptSound::set_cantor`]).
-    cantor: OnceLock<Weak<DeskLink>>,
     /// The desk's buses tapped while the stream is mixed in Cantor.
-    bus_tap: Mutex<Option<DeskTap>>,
+    bus_tap: Mutex<Option<Box<dyn DeskTap>>>,
     /// What Cantor's side was last made from: the desk's version, the vertical version's
     /// bus, and when the last tap was refused (tried again when one changes, or after
     /// [`TAP_AGAIN`]).
@@ -248,21 +245,14 @@ impl TranseptSound {
             refused: Mutex::new(None),
             stop: Arc::new(AtomicBool::new(false)),
             started: OnceLock::new(),
-            cantor: OnceLock::new(),
             bus_tap: Mutex::new(None),
             cantor_seen: Mutex::new(None),
         }
     }
 
-    /// Lends the mix Vesper Cantor (the server's start; once): while its desk runs, the stream
-    /// is mixed there.
-    pub fn set_cantor(&self, cantor: &Arc<DeskLink>) {
-        let _ = self.cantor.set(Arc::downgrade(cantor));
-    }
-
     /// The stream is mixed in Cantor now (its desk tapped).
     pub fn in_cantor(&self) -> bool {
-        lock(&self.bus_tap).as_ref().is_some_and(DeskTap::alive)
+        lock(&self.bus_tap).as_ref().is_some_and(|t| t.alive())
     }
 
     /// Follows Cantor (watcher thread, and after a strip move with `force`): taps the desk's
@@ -270,8 +260,7 @@ impl TranseptSound {
     /// patch changed), lets go of them when it stops, and shows the desk's stream bus in the
     /// status.
     pub fn follow_cantor(&self, force: bool) {
-        let cantor = self.cantor.get().and_then(Weak::upgrade);
-        let Some(cantor) = cantor.filter(|c| c.running()) else {
+        let Some(cantor) = self.transept.desk().filter(|c| c.running()) else {
             if lock(&self.bus_tap).take().is_some() {
                 tracing::info!("Transept sound: Cantor's desk stopped: Transept's own mix again");
             }
@@ -291,7 +280,7 @@ impl TranseptSound {
         if separate {
             buses.push(vbus.clone());
         }
-        let version = cantor.desk_version();
+        let version = cantor.version();
         let seen = lock(&self.cantor_seen).clone();
         let changed = seen
             .as_ref()
@@ -305,7 +294,7 @@ impl TranseptSound {
                 Some(t) => {
                     !t.alive()
                         || t.buses() != buses
-                        || (changed && cantor.bus_outputs(&buses).as_ref() != Some(t.outputs()))
+                        || (changed && cantor.bus_outputs(&buses).as_deref() != Some(t.outputs()))
                 }
             }
         };
@@ -322,7 +311,9 @@ impl TranseptSound {
                 c.desk_v.clear();
             }
             let core = self.core.clone();
-            match cantor.tap_buses(&buses, move |pairs, rate| desk_block(&core, pairs, rate)) {
+            let blocks =
+                Box::new(move |pairs: &[[&[f32]; 2]], rate| desk_block(&core, pairs, rate));
+            match cantor.tap(&buses, blocks) {
                 Ok(t) => {
                     tracing::info!(buses = ?t.buses(), outputs = ?t.outputs(), "Transept sound: the stream is mixed in Cantor");
                     *lock(&self.bus_tap) = Some(t);
@@ -358,7 +349,7 @@ impl TranseptSound {
     /// The desk's channels' meters for the strip (`desk:N`), while the stream is mixed in
     /// Cantor.
     fn desk_levels(&self) -> Vec<TranseptSoundLevel> {
-        let Some(cantor) = self.cantor.get().and_then(Weak::upgrade) else {
+        let Some(cantor) = self.transept.desk() else {
             return Vec::new();
         };
         let db = |v: f64| {
@@ -391,15 +382,15 @@ impl TranseptSound {
     }
 
     /// Starts the watcher and the reader of Vesper's sound. Once; later calls do nothing.
-    pub fn start(self: &Arc<Self>, vesper: Lender) {
+    pub fn start(self: &Arc<Self>) {
         if self.started.set(()).is_err() {
             return;
         }
-        let core = self.core.clone();
+        let (transept, core) = (Arc::downgrade(&self.transept), self.core.clone());
         let (stop, running) = (self.stop.clone(), self.running.clone());
         if let Err(e) = std::thread::Builder::new()
             .name("transept-vesper-sound".into())
-            .spawn(move || read_vesper(&vesper, &core, &stop, &running))
+            .spawn(move || read_vesper(&transept, &core, &stop, &running))
         {
             tracing::warn!("Transept sound: Vesper's sound can't be read: {e}");
         }
@@ -606,7 +597,12 @@ fn watch(me: &Weak<TranseptSound>, stop: &AtomicBool) {
 }
 
 /// Reads Vesper's sound into the queue, while the mix runs.
-fn read_vesper(vesper: &Lender, core: &Mutex<Core>, stop: &AtomicBool, running: &AtomicBool) {
+fn read_vesper(
+    transept: &Weak<Transept>,
+    core: &Mutex<Core>,
+    stop: &AtomicBool,
+    running: &AtomicBool,
+) {
     let mut sound = None;
     let mut b = SoundBlock::default();
     while !stop.load(Ordering::Relaxed) {
@@ -619,7 +615,14 @@ fn read_vesper(vesper: &Lender, core: &Mutex<Core>, stop: &AtomicBool, running: 
             std::thread::sleep(Duration::from_millis(20));
             continue;
         }
-        let from = sound.get_or_insert_with(|| vesper.sound());
+        if sound.is_none() {
+            let Some(t) = transept.upgrade() else { return };
+            sound = t.program_sound();
+        }
+        let Some(from) = &mut sound else {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
         if !from.next(Duration::from_millis(100), &mut b) {
             continue;
         }

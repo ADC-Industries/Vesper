@@ -363,7 +363,9 @@ trap cleanup EXIT
 # unit's sandbox (namespaces, capabilities).
 # tmp.mount masked: Ubuntu's systemd (259 on 26.04) mounts a fresh tmpfs on /tmp at boot,
 # hiding the packages mounted there.
-podman run -d --name "$name" --privileged --systemd=always "${debs[@]}" "${prev_mount[@]}" "$image" \
+# --pids-limit=-1: with podman's 2048, systemd gives a service 15 % of that (307 tasks), far below
+# a real machine's thousands: the server's programs together need more on a machine of 16 cores.
+podman run -d --name "$name" --pids-limit=-1 --privileged --systemd=always "${debs[@]}" "${prev_mount[@]}" "$image" \
   bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd systemd-sysv >/dev/null && ln -sf /dev/null /etc/systemd/system/tmp.mount && exec /sbin/init' >/dev/null
 for _ in $(seq 120); do
   podman exec "$name" test -d /run/systemd/system 2>/dev/null && break
@@ -477,6 +479,12 @@ podman exec "$name" bash -euc '
   shown=""; for i in $(seq 30); do shown="$(pid_of display)"; [ -n "$shown" ] && [ "$shown" != "$display" ] && break; sleep 1; done
   [ -n "$shown" ] && [ "$shown" != "$display" ] || fail "the display program is not back"
   test "$(pid_of control)" = "$control" && test "$(pid_of desk)" = "$again" || fail "the other programs did not go on"
+  # The switcher program killed: the others go on, and it is back.
+  switcher="$(pid_of switcher)"; [ -n "$switcher" ] || fail "no switcher program"
+  kill -KILL "$switcher"
+  back=""; for i in $(seq 30); do back="$(pid_of switcher)"; [ -n "$back" ] && [ "$back" != "$switcher" ] && break; sleep 1; done
+  [ -n "$back" ] && [ "$back" != "$switcher" ] || fail "the switcher program is not back"
+  test "$(pid_of control)" = "$control" && test "$(pid_of display)" = "$shown" || fail "the other programs did not go on"
   # The server started (and restarted) without re-owning the machine'"'"'s folder or what a
   # separately installed Node keeps there.
   install -m 0660 -g idn /dev/null /run/idn-node/installed-node.lock
@@ -487,6 +495,8 @@ podman exec "$name" bash -euc '
   test -S /run/idn-node/node.sock || fail "no hosted Node socket after a restart"
   test "$(stat -c "%U" /run/idn-node/node.sock)" = vesper || fail "the socket is $(stat -c "%U:%G" /run/idn-node/node.sock)"
   echo "-- /run/idn-node not re-owned by the server'"'"'s restart"
+  # The programs were killed above, but none may have crashed by itself.
+  if journalctl -u vesper --no-pager -o cat --all | grep -A2 "panicked at"; then fail "a program of the server panicked"; fi
   echo "-- log"; journalctl -u vesper --no-pager -o cat | grep -E "Started|renderer ready|listening|pairing code|ERROR|Error" | cut -c1-160
   echo "-- data"; ls /var/lib/vesper
   systemd-analyze security vesper.service --no-pager | tail -n 1

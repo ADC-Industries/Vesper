@@ -24,7 +24,7 @@ Order of the work: starter and node, desk, display, switcher (its sound from the
 needs IDN Beta92, which fixes small gaps at 24–30 fps). Vesper works after every step; a part not
 split yet runs in control as before.
 
-**Done:** the starter, the node program, the desk program and the display program
+**Done:** the starter, the node program, the desk program, the display program and the switcher program
 (`crates/vesper-programs`, `vesper-server/src/programs/`, `docs/DISPLAY-PROGRAM-DESIGN.md`).
 
 ## Rules for every program
@@ -85,15 +85,16 @@ The Site Manager stays in control.
 
 ## Display, switcher
 
-Display: `docs/DISPLAY-PROGRAM-DESIGN.md` (its steps 1–6 are built: the display is a crate that control reaches over a connection only, still in one process). Switcher: planned in detail when its turn comes. Known already: the display program takes control's show
-state as a stream of whole states (as the render thread does today) and keeps the last one;
-control starts it again with what is live, a video at the place it had reached. The switcher keeps
-every input a show may need connected (`keep_active`): the engine lets go of one unused for about
-10 s (an input counts as used while its scene is on program or preview), and it can't come back
-while the node **or the Site Manager** is away: the Site Manager looks names up, so a restart of
-control blocks new connections by name on every machine of the site (measured by the IDN
-maintainers, 2026-12-27). A separate node doesn't cover that; `keep_active` does. The same goes
-for the desk's and the display program's network sources: hold what a show needs.
+Display: `docs/DISPLAY-PROGRAM-DESIGN.md`. The display program takes control's show state as a
+stream of whole states and keeps the last one; control starts it again with what is live, a video
+at the place it had reached.
+
+Switcher: `docs/SWITCHER-PROGRAM-DESIGN.md`. It takes pictures, Vesper's sound and captions from
+the display, the buses from the desk, and names and the library's scenes from control, and keeps
+what it last had of each. The engine lets go of an input unused for about 10 s, and it can't come
+back while the node **or the Site Manager** is away: the Site Manager looks names up, so a restart
+of control blocks new connections by name on every machine of the site (measured by the IDN
+maintainers, 2026-12-27). "Keep connected" holds a camera all the time, where the operator wants it.
 
 ## What must be shown to work
 

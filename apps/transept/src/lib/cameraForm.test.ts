@@ -56,16 +56,17 @@ describe("defaults", () => {
   });
 
   it("reads a kept camera into the form, the port written in", () => {
-    expect(formFrom({ name: "Band", model: "generic", source: "PTZ-3 (Band)", control: { kind: "visca", transport: "ip", address: "192.0.2.13" } })).toMatchObject({
+    expect(formFrom({ name: "Band", model: "generic", source: "PTZ-3 (Band)", keepConnected: true, control: { kind: "visca", transport: "ip", address: "192.0.2.13" } })).toMatchObject({
       name: "Band",
       source: "PTZ-3 (Band)",
+      keepConnected: true,
       control: "visca",
       transport: "ip",
       address: "192.0.2.13",
       port: "52381",
       replyTimeoutMs: "1000",
     });
-    const f = formFrom({ name: "Wide", model: "generic", control: { kind: "network" } });
+    const f = formFrom({ name: "Wide", model: "generic", keepConnected: false, control: { kind: "network" } });
     expect(f).toMatchObject({ source: "", control: "network" });
   });
 });
@@ -117,6 +118,7 @@ describe("toPayload", () => {
       name: "Pulpit",
       model: "ptzOptics",
       source: "PTZ-2 (Pulpit)",
+      keepConnected: false,
       control: { kind: "visca", transport: "tcp", address: "192.0.2.12", port: 5678, replyTimeoutMs: 1500 },
     });
   });
@@ -125,13 +127,20 @@ describe("toPayload", () => {
     expect(toPayload(visca({ port: "", replyTimeoutMs: "" }))).toEqual({
       name: "Camera 1",
       model: "generic",
+      keepConnected: false,
       control: { kind: "visca", transport: "tcp", address: "192.0.2.20" },
     });
   });
 
   it("sends only the kind for none and network", () => {
     expect(toPayload({ ...newForm(), address: "x" }).control).toEqual({ kind: "none" });
-    expect(toPayload({ ...newForm(), control: "network", source: "A (B)" })).toEqual({ name: "Camera 1", model: "generic", source: "A (B)", control: { kind: "network" } });
+    expect(toPayload({ ...newForm(), control: "network", source: "A (B)" })).toEqual({ name: "Camera 1", model: "generic", source: "A (B)", keepConnected: false, control: { kind: "network" } });
+  });
+
+  it("keeps a camera connected only when asked, and only one with a picture", () => {
+    expect(newForm().keepConnected).toBe(false);
+    expect(toPayload({ ...newForm(), source: "A (B)", keepConnected: true }).keepConnected).toBe(true);
+    expect(toPayload({ ...newForm(), source: " ", keepConnected: true }).keepConnected).toBe(false);
   });
 });
 

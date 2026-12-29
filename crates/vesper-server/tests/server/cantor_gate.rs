@@ -38,6 +38,8 @@ async fn the_desk_hears_only_from_the_server_who_asks() {
         address: "192.0.2.1".parse().unwrap(),
         server: "forged.example".into(),
         socket: None,
+        new_id: None,
+        titles_only: false,
     }
     .header();
     let forged = forged.to_str().unwrap();

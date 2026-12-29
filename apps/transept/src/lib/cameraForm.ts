@@ -14,6 +14,8 @@ export interface CameraForm {
   model: CameraModel;
   /** The picture: a network source's name (`HOST (name)`) or `host:port`; "" none. */
   source: string;
+  /** Received all the time, not only while a scene uses it. */
+  keepConnected: boolean;
   control: ControlKind;
   transport: ViscaTransport;
   address: string;
@@ -68,6 +70,7 @@ export function newForm(taken: readonly string[] = []): CameraForm {
     name: nextName(taken),
     model: "generic",
     source: "",
+    keepConnected: false,
     control: "none",
     transport: "tcp",
     address: "",
@@ -77,8 +80,8 @@ export function newForm(taken: readonly string[] = []): CameraForm {
 }
 
 /** A kept camera's form. */
-export function formFrom(c: Pick<TranseptCameraEntry, "name" | "model" | "source" | "control">): CameraForm {
-  const f: CameraForm = { ...newForm(), name: c.name, model: c.model, source: c.source ?? "", control: c.control.kind };
+export function formFrom(c: Pick<TranseptCameraEntry, "name" | "model" | "source" | "keepConnected" | "control">): CameraForm {
+  const f: CameraForm = { ...newForm(), name: c.name, model: c.model, source: c.source ?? "", keepConnected: c.keepConnected, control: c.control.kind };
   if (c.control.kind === "visca") {
     f.transport = c.control.transport;
     f.address = c.control.address;
@@ -160,7 +163,8 @@ export function toPayload(f: CameraForm): PutTranseptCamera {
       ...(timeout ? { replyTimeoutMs: Number(timeout) } : {}),
     };
   } else control = { kind: f.control };
-  return { name: f.name.trim(), model: f.model, ...(source ? { source } : {}), control };
+  // (Without a picture there is nothing to keep.)
+  return { name: f.name.trim(), model: f.model, ...(source ? { source } : {}), keepConnected: !!source && f.keepConnected, control };
 }
 
 /** The server's `error.field` as the form's field (null: no field of the form; shown above the buttons). */

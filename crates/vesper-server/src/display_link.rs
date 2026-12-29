@@ -559,7 +559,6 @@ fn hear(sh: &Shared, m: FromDisplay) {
             key,
         } => sh.notice_keyed(level, message, key),
         FromDisplay::Report(r) => sh.report(r),
-        FromDisplay::Caption(text) => sh.transept.vesper_caption(&text),
         FromDisplay::Sources(sources) => {
             let _ = sh
                 .events

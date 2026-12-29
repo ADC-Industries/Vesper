@@ -51,6 +51,7 @@ export function transeptControl() {
         name: "Wide",
         model: "generic",
         source: "BOOTH-PC (Wide)",
+        keepConnected: true,
         control: { kind: "network" },
         presets: presets({ 1: "Stage", 2: "Room", 3: "Choir" }),
         status: { state: "online", lastPreset: 1 },
@@ -60,6 +61,7 @@ export function transeptControl() {
         name: "Pulpit",
         model: "ptzOptics",
         source: "PTZ-2 (Pulpit)",
+        keepConnected: false,
         control: { kind: "visca", transport: "tcp", address: "192.0.2.12", port: 5678 },
         presets: presets({ 1: "Lectern", 2: "Close", 3: "Two shot", 5: "Piano" }),
         status: { state: "online", reply: "done" },
@@ -69,6 +71,7 @@ export function transeptControl() {
         name: "Band",
         model: "generic",
         source: "PTZ-3 (Band)",
+        keepConnected: false,
         control: { kind: "visca", transport: "ip", address: "192.0.2.13" },
         presets: presets({ 1: "Full band", 2: "Keys" }),
         status: { state: "unreachable", lastError: "The camera didn't answer within 1000 ms" },
@@ -437,7 +440,7 @@ function checkCamera(c, id, b) {
     const port = model === "ptzOptics" ? (control.port ?? DEFAULT_PORT[control.transport]) : control.port;
     control = { kind: "visca", transport: control.transport, address, ...(port ? { port } : {}), ...(control.replyTimeoutMs ? { replyTimeoutMs: control.replyTimeoutMs } : {}) };
   }
-  return { camera: { name, model, ...(source ? { source } : {}), control } };
+  return { camera: { name, model, ...(source ? { source } : {}), keepConnected: b.keepConnected === true, control } };
 }
 
 /** `addRoutes` entry: `(ctx) => handler`. */

@@ -11,6 +11,8 @@ import {
   deviceKindLine,
   deviceSummary,
   healthText,
+  eventLine,
+  eventText,
   importNote,
   isVesperBox,
   relayToggle,
@@ -192,6 +194,27 @@ describe("Recently", () => {
     const list = [ev("b", "2026-11-23T10:40:00Z"), ev("a", "2026-11-23T10:39:00Z")];
     expect(withSiteEvent(list, ev("c")).map((e) => e.text)).toEqual(["c", "b", "a"]);
     expect(withSiteEvent(list, ev("c"), 2).map((e) => e.text)).toEqual(["c", "b"]);
+  });
+
+  it("says how often the sound desk was late, by the desk's own figures", () => {
+    // The details as the site's log gave them.
+    const start = { now: true, count: 30, last_ms: 18.855, repeats: 13, threshold_ms: 5, worst_ms: 20.229 };
+    const end = { now: false, count: 30, times: 2, episode_worst_ms: 18.855, lasted_ms: 1001.09, repeats: 13 };
+    const line = (detail: object) => eventText({ name: "behind", text: "IDN's words", detail });
+    expect(line(start)).toBe("the sound desk started running late, by 18.9 ms; 30 times since it started");
+    expect(line(end)).toBe("the sound desk is on time again: it was late 2 times, up to 18.9 ms; 30 times since it started");
+    expect(line({ ...start, count: 1 })).toBe("the sound desk started running late, by 18.9 ms");
+    expect(line({ ...end, count: 1, times: 1 })).toBe("the sound desk is on time again: it was late once, up to 18.9 ms");
+    // Without the figures: the words as they came.
+    expect(line({})).toBe("IDN's words");
+  });
+
+  it("says how many of the same event the log held back before a line", () => {
+    const e = { name: "link_down", text: "network link Ethernet 2 is down" };
+    expect(eventText({ ...e, detail: { repeats: 3 } })).toBe("network link Ethernet 2 is down (and 3 more before this)");
+    expect(eventText({ ...e, detail: {} })).toBe(e.text);
+    expect(eventText({ ...e, detail: null })).toBe(e.text);
+    expect(eventLine({ ...e, at: "", detail: { repeats: 1 } })).toBe("network link Ethernet 2 is down (and 1 more before this)");
   });
 
   it("doesn't add an event a refetch already brought", () => {

@@ -18,7 +18,7 @@
 //! nobody receives costs its drawing only, and the app's low-resolution request is the
 //! preview profile. The video socket carries the request (`subscribe` with `format: "idn"`)
 //! and the answer (`idnSource`); a hold lasts while the stream stays subscribed so on that
-//! socket (`api/transept_video.rs`).
+//! socket (`api/video.rs`).
 
 use super::*;
 use protocol::TranseptVideoStream;

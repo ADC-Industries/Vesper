@@ -138,6 +138,10 @@ pub struct TranseptCamera {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub source: Option<String>,
+    /// Its picture stays connected while no scene on program or preview uses it, so that it is
+    /// there at once. It is then received and decoded all the time.
+    #[serde(default)]
+    pub keep_connected: bool,
     /// How it is moved.
     #[serde(default)]
     pub control: CameraControl,
@@ -160,6 +164,10 @@ pub struct PutTranseptCamera {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub source: Option<String>,
+    /// Its picture stays connected while no scene on program or preview uses it, so that it is
+    /// there at once. It is then received and decoded all the time. (Absent: off.)
+    #[serde(default)]
+    pub keep_connected: bool,
     /// How it is moved (absent: not moved from here).
     #[serde(default)]
     pub control: CameraControl,

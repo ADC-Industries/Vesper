@@ -151,7 +151,7 @@
             <dt>Model</dt>
             <dd>{modelText(cam.model)}</dd>
             <dt>Picture</dt>
-            <dd>{cam.source ?? "None (moved from here only)"}</dd>
+            <dd>{cam.source ?? "None (moved from here only)"}{#if cam.keepConnected}, kept connected{/if}</dd>
             <dt>Control</dt>
             <dd>{controlText(cam.control)}</dd>
             {#if cam.control.kind === "visca"}

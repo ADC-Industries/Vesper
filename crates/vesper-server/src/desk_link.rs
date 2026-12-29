@@ -6,27 +6,19 @@
 //! why in plain words (its status's `problem`; every app is told with `cantorChanged`). No call
 //! waits longer than its limit. Unless said otherwise the calls here block.
 
-use crate::cantor::client::{Client, RemoteTap};
+use crate::cantor::client::Client;
 use crate::cantor::markers::ShowCue;
 use crate::cantor::serve::DeskStatus;
-use crate::cantor::stream::BusTap;
 use crate::cantor::{Cantor, SETTINGS_FILE, alerts};
-use crate::programs::remote::wait;
 use crate::programs::told::{DESK_EVENTS, DeskTold};
+use crate::programs::{self, remote::wait};
 use crate::{Shared, lock};
-use axum::http::HeaderMap;
-use protocol::{
-    ApiError, CantorStatus, NoticeLevel, PatchTranseptSoundLevel, ProgramRole, ProgramState,
-    ServerMessage, TranseptCantorMix,
-};
+use protocol::{CantorStatus, NoticeLevel, ProgramRole, ServerMessage};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tokio::runtime::Handle;
 use vesper_programs::local::{self, Heard};
-
-/// How long the desk may take for what Transept's sound asks it several times a second.
-const OFTEN: Duration = Duration::from_millis(300);
 
 /// Why the desk doesn't run while its program is away.
 const STARTS_AGAIN: &str = "the server's sound desk isn't running now; it is started again by itself, with its settings as they were";
@@ -45,22 +37,6 @@ impl DeskLink {
         match self {
             DeskLink::Here(c) => Some(c),
             DeskLink::There(_) => None,
-        }
-    }
-
-    /// The desk runs.
-    pub fn running(&self) -> bool {
-        match self {
-            DeskLink::Here(c) => c.running(),
-            DeskLink::There(d) => d.told().is_some_and(|t| t.desk.running),
-        }
-    }
-
-    /// The desk's version: grows with every change of it.
-    pub fn desk_version(&self) -> u64 {
-        match self {
-            DeskLink::Here(c) => c.desk_version(),
-            DeskLink::There(d) => d.told().map_or(0, |t| t.desk.version),
         }
     }
 
@@ -97,115 +73,11 @@ impl DeskLink {
         }
     }
 
-    /// The stream mix strip.
-    pub fn stream_view(&self, bus: &str) -> Option<TranseptCantorMix> {
-        match self {
-            DeskLink::Here(c) => c.stream_view(bus),
-            DeskLink::There(d) => wait(&d.rt, d.client.stream_view(bus)).ok().flatten(),
-        }
-    }
-
-    /// A move on it.
-    pub fn stream_level(
-        &self,
-        id: Option<&str>,
-        patch: &PatchTranseptSoundLevel,
-    ) -> Result<(), ApiError> {
-        match self {
-            DeskLink::Here(c) => c.stream_level(id, patch),
-            DeskLink::There(d) => wait(&d.rt, d.client.stream_level(id, patch)),
-        }
-    }
-
-    /// Each desk channel's peak and RMS after its fader (none while the desk doesn't say in
-    /// time).
-    pub fn stream_meters(&self) -> Vec<(String, f64, f64)> {
-        match self {
-            DeskLink::Here(c) => c.stream_meters(),
-            DeskLink::There(d) => wait(&d.rt, async {
-                tokio::time::timeout(OFTEN, d.client.stream_meters()).await
-            })
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default(),
-        }
-    }
-
-    /// The outputs carrying each of `buses` (`None`: not all are).
-    pub fn bus_outputs(&self, buses: &[String]) -> Option<Vec<[usize; 2]>> {
-        match self {
-            DeskLink::Here(c) => c.bus_outputs(buses),
-            DeskLink::There(d) => wait(&d.rt, d.client.bus_outputs(buses)).ok().flatten(),
-        }
-    }
-
-    /// The desk's `buses` as sound: `f` gets each block. From the desk program it comes over
-    /// IDN's same-machine path.
-    pub fn tap_buses(
-        &self,
-        buses: &[String],
-        f: impl Fn(&[[&[f32]; 2]], u32) + Send + Sync + 'static,
-    ) -> Result<DeskTap, ApiError> {
-        match self {
-            DeskLink::Here(c) => c.tap_buses(buses, f).map(DeskTap::Here),
-            DeskLink::There(d) => {
-                // (The desk's sound is encrypted with the machine's Node, when it has one.)
-                let secure = d
-                    .server()
-                    .and_then(|sh| sh.mosaic.machine_node())
-                    .map(|n| n.secure_config());
-                wait(&d.rt, d.client.tap_buses(buses, secure, f))
-                    .map(|t| DeskTap::There(t, d.rt.clone()))
-            }
-        }
-    }
-
     /// The server stops: a desk in this process with it. (The desk program is stopped by the
     /// starter.)
     pub fn stop(&self) {
         if let DeskLink::Here(c) = self {
             c.stop();
-        }
-    }
-}
-
-/// The desk's buses tapped ([`DeskLink::tap_buses`]); dropped, it stops.
-pub enum DeskTap {
-    Here(BusTap),
-    There(RemoteTap, Handle),
-}
-
-impl DeskTap {
-    /// The desk's sound still comes; else let go of it and tap again.
-    pub fn alive(&self) -> bool {
-        match self {
-            DeskTap::Here(t) => t.alive(),
-            DeskTap::There(t, _) => t.alive(),
-        }
-    }
-
-    pub fn buses(&self) -> &[String] {
-        match self {
-            DeskTap::Here(t) => &t.buses,
-            DeskTap::There(t, _) => &t.buses,
-        }
-    }
-
-    pub fn outputs(&self) -> &Vec<[usize; 2]> {
-        match self {
-            DeskTap::Here(t) => &t.outputs,
-            DeskTap::There(t, _) => &t.outputs,
-        }
-    }
-
-    /// Stops it and frees the outputs patched for it.
-    pub fn release(self) {
-        match self {
-            DeskTap::Here(t) => t.release(),
-            DeskTap::There(t, rt) => {
-                // (A desk that is gone took them with it.)
-                let _ = wait(&rt, t.release());
-            }
         }
     }
 }
@@ -234,14 +106,8 @@ impl RemoteDesk {
     /// The desk program at `programs`; `data`: the data folder. (Within the runtime that does
     /// the work.) Followed from [`RemoteDesk::bind`] on.
     pub fn new(programs: local::Client, data: &Path) -> Arc<RemoteDesk> {
-        let (name, key) = programs.key();
-        let to = programs.clone();
-        let connect = move || {
-            let to = to.clone();
-            async move { to.connect().await.map_err(std::io::Error::from) }
-        };
         Arc::new(RemoteDesk {
-            client: Client::new(connect, HeaderMap::from_iter([(name, key)])),
+            client: programs::desk_client(&programs),
             programs,
             rt: Handle::current(),
             settings: data.join(SETTINGS_FILE),
@@ -298,7 +164,7 @@ impl RemoteDesk {
                 None
             }
         };
-        if told.is_none() && stopping(&sh) {
+        if told.is_none() && programs::stops(&sh, ProgramRole::Desk) {
             // (The desk stops first: nothing to tell anybody.)
             lock(&self.known).here = false;
             return;
@@ -371,11 +237,4 @@ impl RemoteDesk {
             ..status
         }
     }
-}
-
-/// The server is being stopped, the desk with it.
-fn stopping(sh: &Shared) -> bool {
-    crate::programs::statuses(sh)
-        .iter()
-        .any(|p| p.role == ProgramRole::Desk && p.state == ProgramState::Stopping)
 }

@@ -76,6 +76,7 @@ mod pp_import;
 mod presence;
 mod programs;
 mod programs_desk;
+mod programs_switcher;
 mod releases;
 mod remote_compat;
 mod reports;

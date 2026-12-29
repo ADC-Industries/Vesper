@@ -17,6 +17,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use vesper_core::passed::{CALLER_HEADER, Caller};
 use vesper_server::site::SiteConfig;
 use vesper_server::{RunningServer, ServerConfig, start};
 
@@ -733,6 +734,13 @@ async fn cameras_and_the_setting_are_kept_across_a_restart() {
                "presets": [{"number": 1, "name": "Wide"}, {"number": 12, "name": "Baptism"}]}),
     )
     .await;
+    // Kept connected only when asked.
+    let path = format!("/api/v1/transept/cameras/{id}");
+    assert_eq!(get_json(addr, &path).await["keepConnected"], false);
+    let body = json!({"name": "Center", "source": "BOOTH (Center)", "keepConnected": true,
+                      "control": visca("udp", port)});
+    let r = http(addr, "PUT", &path, &[], Some(body)).await;
+    assert_eq!(ok(&r, 200, "keep it connected")["keepConnected"], true);
     server.shutdown().await.unwrap();
 
     let server = start_server(&fx, true, false).await;
@@ -752,6 +760,7 @@ async fn cameras_and_the_setting_are_kept_across_a_restart() {
     assert_eq!(c["id"], id.as_str(), "{st}");
     assert_eq!(c["name"], "Center");
     assert_eq!(c["source"], "BOOTH (Center)");
+    assert_eq!(c["keepConnected"], true);
     assert_eq!(c["control"]["transport"], "udp");
     assert_eq!(c["control"]["port"], port);
     assert_eq!(c["presets"][0]["name"], "Wide");
@@ -769,11 +778,13 @@ async fn cameras_and_the_setting_are_kept_across_a_restart() {
 async fn a_server_stopped_at_once_leaves_no_engine_running() {
     for round in 0..3 {
         let fx = fixture(&format!("transept-quick-stop-{round}"));
-        let file = fx.dir.join(vesper_server::transept::SETTINGS_FILE);
+        let file = fx
+            .dir
+            .join(vesper_server::switcher::transept::SETTINGS_FILE);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, br#"{"enabled": true, "cameras": []}"#).unwrap();
         let server = start_server(&fx, true, false).await;
-        let transept = server.shared.transept.clone();
+        let transept = server.shared.switcher.here().unwrap().transept.clone();
         server.shutdown().await.unwrap();
         // Long enough for a start still on its way to have run.
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -835,21 +846,27 @@ async fn operators_move_cameras_and_admins_set_them_up() {
         200,
         "turn it on",
     );
-    let cam = ok(
-        &call(
-            addr,
-            "POST",
-            "/api/v1/transept/cameras",
-            Some(a_key),
-            Some(json!({"name": "Cam 1", "control": visca("udp", port)})),
-        )
-        .await,
-        201,
-        "add",
-    )["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    // (Who asks, and the new camera's ID, are the server's to say, whatever the app sends.)
+    let forged = Caller {
+        by: "Somebody else".into(),
+        client: "Somebody else".into(),
+        address: "192.0.2.1".parse().unwrap(),
+        server: "forged.example".into(),
+        socket: None,
+        new_id: Some("forged".into()),
+        titles_only: true,
+    }
+    .header();
+    let forged = forged.to_str().unwrap();
+    let path = "/api/v1/transept/cameras";
+    let body = Some(json!({"name": "Cam 1", "control": visca("udp", port)}));
+    let r = http(addr, "POST", path, &[(CALLER_HEADER, forged)], body.clone()).await;
+    assert_eq!(r.status, 401, "no key");
+    let bearer = format!("Bearer {a_key}");
+    let headers = [(CALLER_HEADER, forged), ("Authorization", bearer.as_str())];
+    let r = http(addr, "POST", path, &headers, body).await;
+    let cam = ok(&r, 201, "add")["id"].as_str().unwrap().to_string();
+    assert_ne!(cam, "forged");
 
     // Every PC an operator: moves, recalls, stores and names, but no setup.
     operator_pcs(addr, Some(a_key)).await;
@@ -1329,7 +1346,7 @@ async fn buses_scenes_transition_and_format_are_kept_across_a_restart() {
     );
 
     // The format: applied by restarting the engine.
-    let before = server.shared.transept.generation();
+    let before = server.shared.switcher.here().unwrap().transept.generation();
     let st = ok(
         &http(
             addr,
@@ -1346,14 +1363,17 @@ async fn buses_scenes_transition_and_format_are_kept_across_a_restart() {
     assert_eq!(st["format"], want, "{st}");
     assert_eq!(st["runningFormat"], want, "{st}");
     assert_eq!(st["running"], true);
-    assert!(server.shared.transept.generation() > before, "restarted");
+    assert!(
+        server.shared.switcher.here().unwrap().transept.generation() > before,
+        "restarted"
+    );
     // The buses came back on the new engine.
     status_until(addr, "the buses back after the format change", |t| {
         t["switcher"]["program"] == sb.as_str() && t["switcher"]["preview"] == sa.as_str()
     })
     .await;
     // The same format again: no restart.
-    let same = server.shared.transept.generation();
+    let same = server.shared.switcher.here().unwrap().transept.generation();
     http(
         addr,
         "PUT",
@@ -1362,7 +1382,11 @@ async fn buses_scenes_transition_and_format_are_kept_across_a_restart() {
         Some(json!({"format": want})),
     )
     .await;
-    assert_eq!(server.shared.transept.generation(), same, "not restarted");
+    assert_eq!(
+        server.shared.switcher.here().unwrap().transept.generation(),
+        same,
+        "not restarted"
+    );
     // Bad formats.
     for f in [
         json!({"format": {"resolution": "1920x1200", "fps": "30"}}),

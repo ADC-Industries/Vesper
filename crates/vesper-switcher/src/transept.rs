@@ -63,13 +63,13 @@
 //! - **The vertical version** (a second mix, 1080 × 1920, with its own buses, transition and
 //!   framing of every scene) is in [`vertical`].
 //! - **The stream mix** (the sound sources of the stream and recordings, their levels) is
-//!   kept here and tapped from the engine in [`sound`]; mixed in [`crate::transept_sound`].
+//!   kept here and tapped from the engine in [`sound`]; mixed in [`crate::sound`].
 //! - **The library** (inputs besides cameras, scenes made here, layers, global layers,
 //!   titles, the multiview's layout) is in [`library`]; the **rundowns** in [`rundowns`]; the
 //!   **captions** (closed captions in the stream, a band in the picture) in [`captions`].
 //!
-//! The REST routes are in `api/transept.rs`, `api/transept_library.rs`,
-//! `api/transept_rundowns.rs` and `api/transept_captions.rs`.
+//! The REST routes are in `api/cameras.rs`, `api/library.rs`,
+//! `api/rundowns.rs` and `api/captions.rs`.
 
 mod captions;
 mod documents;
@@ -83,12 +83,12 @@ mod vertical;
 
 pub use captions::CAPTIONS_GLOBAL;
 pub use documents::{DocChange, Documents};
-pub use library::{GLOBAL_LAYER_BASE, Host, ScreenPlace, check_scene_doc, check_title_doc};
+pub use library::{GLOBAL_LAYER_BASE, check_scene_doc, check_title_doc};
 pub use media::{MediaHold, MediaSource};
 pub use sound::{SoundPlan, SoundRoute, SoundTap};
 pub use thumbs::{SceneThumb, THUMB_REFRESH, THUMB_SETTLE, THUMB_WIDTH};
 
-use crate::lock;
+use crate::host::{Discovery, Host, ScreenPlace};
 use idn_open_protocol::api::TappedFrame;
 use idn_open_protocol::secure::SecureConfig;
 use idn_switcher::scene::{self, ItemSource};
@@ -110,6 +110,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
+use vesper_core::lock;
 
 /// Where the setting and the cameras are kept, under the data folder (machine-local).
 pub const SETTINGS_FILE: &str = "machine/transept.json";
@@ -199,24 +200,6 @@ fn is_all(l: &protocol::MultiviewLayout) -> bool {
     *l == protocol::MultiviewLayout::All
 }
 
-/// What the server hands the engine at each start: where it finds and announces sources,
-/// the GPU device and the machine's IDN Node.
-#[derive(Clone, Default)]
-pub struct Discovery {
-    /// Announce and browse on mDNS.
-    pub mdns: bool,
-    /// The site's discovery server while this box is in another server's site.
-    pub server: Option<String>,
-    /// The renderer's wgpu device and queue, when it renders on a hardware GPU (`None`: the
-    /// engine composites on the CPU).
-    pub gpu: Option<(wgpu::Device, wgpu::Queue)>,
-    /// This machine's IDN Node, when the server has one.
-    pub node: Option<Arc<idn_open_protocol::node::Node>>,
-    /// The machine is to have a Node: with none in `node` it is late, and the engine's
-    /// outputs take no receiver until it came ([`Transept::node_came`]).
-    pub node_awaited: bool,
-}
-
 /// The encryption of what is sent by this machine: its Node's; while a Node that is to be
 /// there (`awaited`) isn't, `waiting` (every receiver refused); without one, none.
 pub fn secure_of(
@@ -227,17 +210,6 @@ pub fn secure_of(
     match node {
         Some(n) => Some(n.secure_config()),
         None => awaited.then(waiting),
-    }
-}
-
-impl std::fmt::Debug for Discovery {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Discovery")
-            .field("mdns", &self.mdns)
-            .field("server", &self.server)
-            .field("gpu", &self.gpu.is_some())
-            .field("node", &self.node.is_some())
-            .finish()
     }
 }
 
@@ -302,6 +274,8 @@ struct Engine {
     tbar_done: AtomicBool,
     /// Ends the watcher (see [`shut`]).
     watch_stop: AtomicBool,
+    /// When the watcher last came round.
+    seen: Mutex<Instant>,
     watcher: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
@@ -479,7 +453,12 @@ impl Transept {
                 tracing::warn!("Transept: {}", e.message);
             }
         }
-        if lock(&self.inner).doc.enabled {
+        // (Somebody may have turned it on meanwhile.)
+        let start = {
+            let inner = lock(&self.inner);
+            inner.doc.enabled && inner.engine.is_none()
+        };
+        if start {
             self.start_engine(&c, discovery);
         }
         self.publish();
@@ -629,6 +608,17 @@ impl Transept {
         self.publish();
     }
 
+    /// The engine runs, and its watcher hasn't come round for `limit`: it hangs.
+    pub fn hangs(&self, limit: Duration) -> bool {
+        let inner = lock(&self.inner);
+        let on = inner.engine.as_ref().filter(|_| !inner.starting);
+        on.is_some_and(|e| {
+            !e.watch_stop.load(Ordering::Relaxed)
+                && lock(&e.watcher).is_some()
+                && lock(&e.seen).elapsed() > limit
+        })
+    }
+
     /// The server is stopping (its shutdown began).
     pub fn stopping(&self) -> bool {
         self.stopping.load(Ordering::SeqCst)
@@ -674,7 +664,8 @@ impl Transept {
         self.camera(id)
     }
 
-    /// Changes a camera, whole (blocking): its engine input is set up again.
+    /// Changes a camera, whole (blocking): its engine input is set up again, unless only
+    /// `keep_connected` changed (its picture may be on air).
     pub fn update(
         &self,
         id: &str,
@@ -684,7 +675,21 @@ impl Transept {
         let mut doc = lock(&self.inner).doc.clone();
         let i = index(&doc, id)?;
         let camera = checked(&doc, id, put, Some(&doc.cameras[i]))?;
-        doc.cameras[i] = camera.clone();
+        let old = std::mem::replace(&mut doc.cameras[i], camera.clone());
+        let on = camera.keep_connected;
+        if on != old.keep_connected
+            && camera
+                == (TranseptCamera {
+                    keep_connected: on,
+                    ..old
+                })
+            && self.keep_now(&camera)
+        {
+            self.save(&doc)?;
+            lock(&self.inner).doc = doc;
+            self.publish();
+            return self.camera(id);
+        }
         sync_scenes(&mut doc);
         // (Renamed: scenes from the collection naming a camera of its new name show it.)
         self.relink(&mut doc);
@@ -1043,7 +1048,7 @@ impl Transept {
     }
 
     /// The scene on preview as last read from the engine (`None`: none, or the engine isn't
-    /// running), for the video's preview tap ([`crate::transept_video`]).
+    /// running), for the video's preview tap ([`crate::video`]).
     pub fn preview_scene(&self) -> Option<String> {
         let inner = lock(&self.inner);
         inner.engine.as_ref()?;
@@ -1284,6 +1289,7 @@ impl Transept {
                     publish_asked: AtomicBool::new(false),
                     tbar_done: AtomicBool::new(false),
                     watch_stop: AtomicBool::new(false),
+                    seen: Mutex::new(Instant::now()),
                     watcher: Mutex::new(None),
                 });
                 let doc = {
@@ -1364,6 +1370,23 @@ impl Transept {
         if let Some(engine) = engine {
             self.attach(&engine, c);
         }
+    }
+
+    /// Has the running engine keep `c`'s picture connected or not, as it says; `false`: there is
+    /// no engine or it doesn't have the camera.
+    fn keep_now(&self, c: &TranseptCamera) -> bool {
+        let Some(engine) = lock(&self.inner).engine.clone() else {
+            return false;
+        };
+        let input = lock(&engine.inputs).get(&c.id).copied();
+        input.is_some_and(|n| {
+            let on = c.keep_connected && c.source.is_some();
+            let done = engine.sw.keep_active(n, on);
+            if let Err(e) = &done {
+                tracing::warn!(camera = %c.name, "Transept: keeping it connected ({on}): {e}");
+            }
+            done.is_ok()
+        })
     }
 
     /// Takes a camera out of the running engine, if there is one.
@@ -1472,6 +1495,12 @@ impl Transept {
         match engine.sw.add_input(&c.name, source) {
             Ok(input) => {
                 lock(&engine.inputs).insert(c.id.clone(), input);
+                if c.keep_connected
+                    && c.source.is_some()
+                    && let Err(e) = engine.sw.keep_active(input, true)
+                {
+                    tracing::warn!(camera = %c.name, "Transept: keeping it connected: {e}");
+                }
                 let control = match &c.control {
                     CameraControl::None => None,
                     CameraControl::Network if c.source.is_none() => {
@@ -1557,7 +1586,7 @@ impl Transept {
     fn write_file(&self, doc: &Doc) -> Result<(), ApiError> {
         let bytes = serde_json::to_vec_pretty(doc)
             .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?;
-        crate::store::write_atomic(&self.root.join(SETTINGS_FILE), &bytes).map_err(|e| {
+        vesper_core::fs::write_atomic(&self.root.join(SETTINGS_FILE), &bytes).map_err(|e| {
             ApiError::new(
                 ErrorCode::Internal,
                 format!("saving the Transept settings: {e}"),
@@ -1711,6 +1740,7 @@ fn watch(me: &Weak<Transept>, engine: &Weak<Engine>) {
         if e.watch_stop.load(Ordering::Relaxed) {
             return;
         }
+        *lock(&e.seen) = Instant::now();
         after = e.sw.wait_change(after, WATCH_EVERY);
         if e.watch_stop.load(Ordering::Relaxed) {
             return;
@@ -2268,6 +2298,7 @@ fn checked(
         name,
         model,
         source,
+        keep_connected: put.keep_connected,
         control,
         presets,
     })
@@ -2308,6 +2339,7 @@ mod tests {
             name: name.into(),
             model: CameraModel::Generic,
             source: None,
+            keep_connected: false,
             control,
             presets: None,
         }

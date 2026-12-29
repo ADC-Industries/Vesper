@@ -173,7 +173,8 @@ function spanText(ms: number): string {
 
 /** The footer's item for the desk falling behind real time (null: it never did since it
  *  started). While it is behind: a quiet warning with how late its blocks start; after, the
- *  last time behind's figures, greyed. `clock` shows a time of day (ms since 1970). */
+ *  last time behind's figures, greyed: how late, not how long, since the desk counts
+ *  `lastedMs` in whole seconds (one late block reads as one). `clock` shows a time of day (ms since 1970). */
 export function behindLine(
   b: CantorBehind | null | undefined,
   clock: (ms: number) => string = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
@@ -190,7 +191,7 @@ export function behindLine(
   if (!e) return null;
   return {
     status: "off",
-    text: `Fell behind at ${clock(e.endedMs - e.lastedMs)} for ${spanText(e.lastedMs)} · worst ${msText(e.worstMs)} ms`,
+    text: `Fell behind at ${clock(e.endedMs - e.lastedMs)}, up to ${msText(e.worstMs)} ms late`,
     title: `The last time behind ended at ${clock(e.endedMs)}${e.times > 1 ? ` (late ${e.times} times in it)` : ""}. ${all}`,
   };
 }

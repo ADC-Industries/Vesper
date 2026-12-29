@@ -8,6 +8,8 @@ description = "Video and sound decoding through IDN's FFmpeg adapter (system FFm
 [dependencies]
 anyhow = "1.0.104"
 log = "0.4.34"
+# The local time in recordings' file names (`sending`).
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 # FFmpeg comes from the system (apt), linked dynamically through pkg-config: never vendored,
 # never built from source, never static (see ARCHITECTURE.md, "Media dependency policy").
 # IDN's FFmpeg adapter (same system FFmpeg, decode-only: no capture/WHEP/voice extras).

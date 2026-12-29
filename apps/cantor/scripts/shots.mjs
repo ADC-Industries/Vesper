@@ -403,7 +403,7 @@ await open({ behind: { now: true, count: 3, lastMs: 8.4, worstMs: 21.5, totalMs:
 await step("desk running behind", () => page.getByTestId("status-behind").getByText("Desk running behind — 8.4 ms").waitFor({ timeout: 3000 }));
 await shot("console-behind");
 await open({ behind: { now: false, count: 3, lastMs: 12.3, worstMs: 21.5, totalMs: 1290, thresholdMs: 5, sinceMs: nowMs - 600_000, last: { times: 2, lastedMs: 1350, worstMs: 12.3, endedMs: nowMs - 598_000 } } }, "#console", 1000);
-await step("desk behind, over", () => page.getByTestId("status-behind").getByText("worst 12 ms", { exact: false }).waitFor({ timeout: 3000 }));
+await step("desk behind, over", () => page.getByTestId("status-behind").getByText("up to 12 ms late", { exact: false }).waitFor({ timeout: 3000 }));
 await shot("console-behind-over");
 // The desk's warnings (under the header, on every page): a recording that stopped by itself (the
 // disk full; put aside with Dismiss; gone once a recording runs), one that didn't start, the

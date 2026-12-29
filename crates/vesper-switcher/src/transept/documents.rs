@@ -40,7 +40,7 @@ pub struct Documents {
 }
 
 /// A document to write (`Some`) or remove (`None`), by ID.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum DocChange {
     /// A scene.
     Scene(String, Option<TranseptSceneDoc>),
@@ -750,6 +750,7 @@ mod tests {
             name: name.into(),
             model: Default::default(),
             source: None,
+            keep_connected: false,
             control: Default::default(),
             presets: Vec::new(),
         });

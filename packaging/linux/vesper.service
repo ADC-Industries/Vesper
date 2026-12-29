@@ -37,11 +37,11 @@ Restart=on-failure
 RestartSec=3
 # The server is several programs (docs/PROGRAMS-PLAN.md): the one started here runs the others
 # and starts one that crashed again, without this unit. At a stop only it gets SIGTERM, and it
-# stops them in order (the sound desk with its recording; the screens with theirs; Site Manager
-# and mDNS; the IDN Node), at most 15 s, 15 s, 20 s and 8 s; what is left after TimeoutStopSec is
-# killed.
+# stops them in order (the livestream switcher with its streams and recordings; the sound desk
+# with its recording; the screens with theirs; Site Manager and mDNS; the IDN Node), at most
+# 15 s, 15 s, 15 s, 20 s and 8 s; what is left after TimeoutStopSec is killed.
 KillMode=mixed
-TimeoutStopSec=65
+TimeoutStopSec=80
 # Out of memory, the kernel ends one of them: the others go on.
 OOMPolicy=continue
 # The private sockets between them: /run/vesper.

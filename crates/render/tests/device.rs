@@ -176,3 +176,17 @@ fn a_device_replaced_by_a_submit_moves_the_generation() {
     assert!(moved, "the generation moved with the replacement");
     assert!(!recovered_again);
 }
+
+/// A device made on request is the process's own: the one that is there, else a new one, which
+/// the renderers made afterwards take too.
+#[test]
+fn a_device_made_on_request_is_the_processs_one() {
+    let _g = serial();
+    let (made, _, adapter) = render::make_process_device().expect("a device");
+    let (there, _, _) = render::process_device().expect("the process's device");
+    assert!(made == there);
+    assert!(!adapter.name.is_empty());
+    let r = Renderer::new(RendererOptions::default()).expect("renderer");
+    drop(r);
+    assert!(render::process_device().expect("still there").0 == made);
+}

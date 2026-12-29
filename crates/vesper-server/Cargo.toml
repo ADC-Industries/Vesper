@@ -1,6 +1,6 @@
 [package]
 name = "vesper-server"
-version = "0.5.21"
+version = "0.5.22"
 edition.workspace = true
 license.workspace = true
 description = "Vesper, the headless render/playout server: show state, render loops, outputs, control API (REST + WebSocket), pairing, mDNS"
@@ -25,6 +25,8 @@ vesper-display = { path = "../vesper-display" }
 vesper-programs = { path = "../vesper-programs" }
 # Vesper Cantor's sound desk, in this process (`cantor`; `desk` is this server's side of it).
 vesper-desk = { path = "../vesper-desk" }
+# Vesper Transept, the livestream switcher (re-exported as `switcher`).
+vesper-switcher = { path = "../vesper-switcher" }
 # (`plugin-host`: the desk's plugin host is this program too, `vesper --idn-helper idn-plugin-host`.)
 vesper-idn-host = { path = "../vesper-idn-host", features = ["plugin-host"] }
 # The link's stream classes per request (`class::class_of`, shared with the PC's proxy);
@@ -70,13 +72,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # Signage's data feeds (`signage::feeds`): IDN's feed reader (Google Sheets, CSV/TSV, JSON,
 # XML/RSS); it turns on the IDN library's HTTP client, which also reads the weather.
 idn-feeds = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
-# Vesper Transept's switcher engine (`transept`): IDN's `idn-switcher` library with its GPU
-# compositor (`gpu`), which composites on the renderer's wgpu device (one device per process).
-# Its `ffmpeg` feature too (FFmpeg-backed inputs; Transept's streams use idn-ffmpeg's gateway,
-# `transept_streams`); its sound card feature isn't used yet.
-idn-switcher = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92", default-features = false, features = ["gpu", "ffmpeg"] }
-# The renderer's wgpu device handed to Transept's engine (the version `render` uses).
-wgpu = "31"
 anyhow = "1.0.104"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

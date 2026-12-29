@@ -117,10 +117,10 @@ impl Server for Shared {
             .collect()
     }
     fn reload_transept(&self) {
-        self.transept.reload_restored(&self.transept_discovery());
+        self.switcher.reload_restored();
     }
     fn transept_busy(&self) -> Option<String> {
-        self.transept_streams.busy_with()
+        self.switcher.busy_with()
     }
     fn reload_cantor(&self) {
         self.cantor.reload_restored();

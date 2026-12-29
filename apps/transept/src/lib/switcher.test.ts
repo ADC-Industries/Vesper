@@ -211,6 +211,7 @@ const camera = (id: string, s: Partial<CameraStatus> = {}, control: TranseptCame
   id,
   name: id,
   model: "generic",
+  keepConnected: false,
   control,
   presets: [],
   status: status(s),

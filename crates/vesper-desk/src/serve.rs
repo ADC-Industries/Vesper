@@ -251,9 +251,9 @@ async fn look_again(State(api): State<Api>) -> ApiResult<()> {
 }
 
 async fn socket_open(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<bool> {
-    ok(api.socket_open(&id))
+    ok(api.sockets().is_open(&id))
 }
 
 async fn end_socket(State(api): State<Api>, Path(id): Path<String>) -> ApiResult<bool> {
-    ok(api.end_socket(&id))
+    ok(api.sockets().end(&id))
 }

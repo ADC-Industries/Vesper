@@ -13,7 +13,7 @@ use idn_open_protocol::node::Node;
 use output::{IdnFinder, IdnReceiver};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,6 +30,7 @@ pub(crate) struct Vesper {
     pub(crate) fx: Fixture,
     /// How long until the API answered with every program running.
     pub(crate) took: Duration,
+    more: Vec<String>,
 }
 
 impl Drop for Vesper {
@@ -72,34 +73,32 @@ impl Vesper {
             .port();
         let addr: SocketAddr = ([127, 0, 0, 1], port).into();
         let log = fx.dir.join("vesper.log");
-        let t0 = Instant::now();
-        let starter = Command::new(env!("CARGO_BIN_EXE_vesper"))
-            .arg("--data")
-            .arg(&fx.dir)
-            .arg("--log-file")
-            .arg(&log)
-            .args(["--listen", &addr.to_string(), "--audio-device", ""])
-            .args(["--no-mdns", "--no-displays", "--no-site-manager"])
-            .args(["--software", "--software-decode"])
-            .args(["--idn-node-endpoint", &endpoint])
-            .args(more)
-            .env("IDN_NODE", &endpoint)
-            // (Not asking the internet for releases.)
-            .env("HTTPS_PROXY", "http://127.0.0.1:9")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("vesper starts");
+        let more: Vec<String> = more.iter().map(|m| (*m).to_owned()).collect();
         let mut v = Vesper {
-            starter,
+            starter: spawn(&fx, addr, &endpoint, &log, &more),
             addr,
             endpoint,
             log,
             fx,
             took: Duration::ZERO,
+            more,
         };
-        if more.contains(&"--no-trust-localhost") || more.contains(&"--one-process") {
+        v.runs(tag).await;
+        v
+    }
+
+    /// Started once more, its starter being gone, with the same data and ports.
+    pub(crate) async fn start_again(&mut self) {
+        self.starter = spawn(&self.fx, self.addr, &self.endpoint, &self.log, &self.more);
+        self.runs("again").await;
+    }
+
+    /// Waits until everything runs.
+    async fn runs(&mut self, tag: &str) {
+        let (t0, v) = (Instant::now(), self);
+        let addr = v.addr;
+        let given = |a: &str| v.more.iter().any(|m| m == a);
+        if given("--no-trust-localhost") || given("--one-process") {
             // (Nobody may ask for the programs, or there are none: the server answers, that is
             // all.)
             let end = Instant::now() + Duration::from_secs(60);
@@ -115,7 +114,9 @@ impl Vesper {
         }
         v.took = t0.elapsed();
         eprintln!("PROGRAMS {tag}: every program runs after {:.2?}", v.took);
-        v
+        if v.took > Duration::from_secs(5) {
+            eprintln!("--- a slow start ---\n{}", v.log());
+        }
     }
 
     /// The programs, or nothing while control doesn't answer.
@@ -150,6 +151,27 @@ impl Vesper {
     pub(crate) fn log(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap()
     }
+}
+
+fn spawn(fx: &Fixture, addr: SocketAddr, endpoint: &str, log: &Path, more: &[String]) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_vesper"))
+        .arg("--data")
+        .arg(&fx.dir)
+        .arg("--log-file")
+        .arg(log)
+        .args(["--listen", &addr.to_string(), "--audio-device", ""])
+        .args(["--no-mdns", "--no-displays", "--no-site-manager"])
+        .args(["--software", "--software-decode"])
+        .args(["--idn-node-endpoint", endpoint])
+        .args(more)
+        .env("IDN_NODE", endpoint)
+        // (Not asking the internet for releases.)
+        .env("HTTPS_PROXY", "http://127.0.0.1:9")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("vesper starts")
 }
 
 /// `GET path`, or nothing when nobody answers.
@@ -191,7 +213,7 @@ pub(crate) fn runs(pid: i32) -> bool {
 }
 
 /// Every process whose parent is `pid`, and theirs.
-fn below(pid: i32) -> Vec<i32> {
+pub(crate) fn below(pid: i32) -> Vec<i32> {
     let mut all = vec![pid];
     let parents: Vec<(i32, i32)> = std::fs::read_dir("/proc")
         .unwrap()
@@ -433,7 +455,7 @@ async fn a_stop_ends_the_programs_in_order_and_the_log_names_them() {
     let all = below(starter);
     let programs = v.programs().await;
     assert!(
-        ["node", "desk", "display", "control"]
+        ["node", "desk", "display", "switcher", "control"]
             .iter()
             .all(|r| pid_of(&programs, r).is_some_and(|p| all.contains(&p)))
     );
@@ -447,6 +469,7 @@ async fn a_stop_ends_the_programs_in_order_and_the_log_names_them() {
             "[starter] ",
             "[node] ",
             "[desk] ",
+            "[switcher] ",
             "[display] ",
             "[control] ",
         ]
@@ -479,8 +502,8 @@ async fn a_stop_ends_the_programs_in_order_and_the_log_names_them() {
         log.find(what)
             .unwrap_or_else(|| panic!("no `{what}`: {log}"))
     };
-    let ended =
-        ["desk", "display", "control", "node"].map(|r| at(&format!("{r} ended with exit code 0")));
+    let ended = ["switcher", "desk", "display", "control", "node"]
+        .map(|r| at(&format!("{r} ended with exit code 0")));
     assert!(ended.is_sorted(), "{log}");
     assert!(!log.contains("killed"), "nobody had to be killed: {log}");
     assert!(log.lines().all(|l| l.starts_with('[')), "{log}");

@@ -629,7 +629,12 @@ await step("config add", async () => {
   await form.waitFor({ timeout: 3000 });
   await page.locator("#cam-name").fill("Balcony");
   await form.getByRole("radio", { name: "PTZOptics" }).click();
+  // Kept connected only when asked, and nothing to keep without a picture.
+  const keep = page.getByTestId("camera-keep");
+  if (!(await keep.isDisabled())) throw new Error("Keep connected can be turned on without a picture");
   await form.getByRole("option", { name: /PTZ-4 \(Balcony\)/ }).click();
+  if ((await keep.getAttribute("aria-checked")) !== "false") throw new Error("Keep connected starts on");
+  await keep.click();
   await form.getByRole("radio", { name: "VISCA" }).click();
   await page.locator("#cam-transport").selectOption("tcp");
   await page.locator("#cam-address").fill("192.0.2.14");

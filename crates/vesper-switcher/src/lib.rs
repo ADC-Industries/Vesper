@@ -1,0 +1,108 @@
+//! # `vesper-switcher` — Vesper Transept, the livestream switcher
+//!
+//! IDN's `idn-switcher` engine with its cameras, scenes and titles ([`transept`]), the stream's
+//! sound ([`sound`]), the streams and the recording ([`streams`]) and the apps' preview video
+//! ([`video`]). What was on air when it ended by itself goes on at the next start ([`again`]).
+//! `docs/TRANSEPT-PLAN.md` has the plan. It runs in a program of its own
+//! (`docs/SWITCHER-PROGRAM-DESIGN.md`), or in the server's process (`--one-process`, tests):
+//!
+//! - **What it needs of the server** is behind one trait, [`Host`]. It knows none of the
+//!   server's types.
+//! - **What it offers** are its routes and sockets ([`api`]), which trust whoever calls them:
+//!   the server checks who asks and what they may do ([`access`] says what each request
+//!   needs), then passes the request on with who asks ([`vesper_core::passed::Caller`]).
+//!   [`serve`] has them for the private connection between the server's programs.
+
+// Proving wgpu's types `Send` and `Sync` (the engine is handed a GPU device, and idn-switcher's
+// compositor is built in) goes deeper than the default limit of 128.
+#![recursion_limit = "256"]
+
+pub mod access;
+pub mod again;
+pub mod api;
+pub mod host;
+pub mod serve;
+pub mod sound;
+pub mod streams;
+pub mod transept;
+pub mod video;
+
+pub use host::{BusBlocks, Desk, DeskTap, Discovery, Gpu, Host, ScreenPlace};
+
+use protocol::ServerMessage;
+use sound::TranseptSound;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+use streams::TranseptStreams;
+use tokio::sync::broadcast;
+use transept::Transept;
+use video::{TranseptSource, VideoHub};
+
+/// The switcher whole (see the module docs).
+pub struct Service {
+    /// The engine and its cameras, scenes and titles.
+    pub transept: Arc<Transept>,
+    /// The sound of the streams and recordings.
+    pub sound: Arc<TranseptSound>,
+    /// The streams and the recording.
+    pub streams: Arc<TranseptStreams>,
+    /// The preview video: the streams and their subscribers.
+    pub video: Arc<VideoHub>,
+}
+
+impl Service {
+    /// The switcher of data folder `data`, as its settings say; `events`: what every app is
+    /// told. Nothing runs until [`Service::start`].
+    pub fn load(data: &Path, events: broadcast::Sender<Arc<ServerMessage>>) -> Service {
+        let transept = Arc::new(Transept::load(data, events.clone()));
+        let sound = Arc::new(TranseptSound::new(transept.clone(), events.clone()));
+        let streams = Arc::new(TranseptStreams::load(
+            data,
+            transept.clone(),
+            sound.clone(),
+            events,
+        ));
+        let video = Arc::new(VideoHub::new());
+        video.set_source(Arc::new(TranseptSource::new(&transept)));
+        Service {
+            transept,
+            sound,
+            streams,
+            video,
+        }
+    }
+
+    /// Gives it its server and starts what always runs; the engine is started by
+    /// [`Service::start_saved`].
+    pub fn start(&self, host: Arc<dyn Host>) {
+        self.transept.set_host(host);
+        self.streams.start();
+        self.sound.start();
+    }
+
+    /// Something streams or records.
+    pub fn busy(&self) -> bool {
+        self.streams.busy()
+    }
+
+    /// Takes the settings a restore wrote (blocking).
+    pub fn reload_restored(&self) {
+        self.transept.reload_restored(&self.transept.discovery());
+    }
+
+    /// The engine runs and hasn't come back for `limit` (its state, or the pictures of what
+    /// streams or records): only a new start of the program helps.
+    pub fn hangs(&self, limit: Duration) -> bool {
+        self.transept.hangs(limit) || self.streams.hangs(limit)
+    }
+
+    /// Stops it all (blocking): the recording's files finished and the streams closed first.
+    /// `told`: somebody stopped it, so none of it goes on at the next start ([`again`]).
+    pub fn shutdown(&self, told: bool) {
+        self.streams.again.end(told);
+        self.streams.shutdown();
+        self.sound.shutdown();
+        self.transept.stop();
+    }
+}

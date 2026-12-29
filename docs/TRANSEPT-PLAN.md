@@ -64,7 +64,7 @@ Vesper Transept is the livestream switcher of the Vesper family. Owner decisions
 
 ## Done: inputs, scenes, layers and titles (lane 3, server side)
 
-Server only (`crates/vesper-server/src/transept/library.rs`, `src/api/transept_library.rs`,
+Server only (`crates/vesper-switcher/src/transept/library.rs`, `src/api/library.rs`,
 capability `transeptLibrary`); the protocol README's "Inputs, scenes and layers" has the API.
 The Library UI (lane U3) is done: `apps/transept` README, "The Library page".
 
@@ -104,7 +104,7 @@ The Library UI (lane U3) is done: `apps/transept` README, "The Library page".
 
 ## Done: scenes and titles as Vesper documents (lane T3)
 
-Server side (`crates/vesper-server/src/transept/documents.rs`; the protocol README's "Scenes and
+Server side (`crates/vesper-switcher/src/transept/documents.rs`; the protocol README's "Scenes and
 titles as documents"). Designed as the nearest collection document kinds (macros and clear
 groups: `showdocs`, `CollectionUpdate`, the Codex writer).
 
@@ -240,7 +240,7 @@ Frontend only (`apps/transept`); details in `apps/transept/README.md`, "Output".
 
 Server side; the app's Stream & record panel and Config ▸ Recording / Streaming are lane U4. API
 in the protocol README, "Transept" ▸ "Streams" and "Recording" (capability `transeptStreams`);
-code in `crates/vesper-server/src/transept_streams.rs` and `src/api/transept_streams.rs`.
+code in `crates/vesper-switcher/src/streams.rs` and `src/api/streams.rs`.
 
 - **How:** the engine's `ffmpeg` feature is on, but Vesper embeds the engine (`Switcher`), not
   its service, and the service's streams (`stream_add`, its destinations, health watch) are
@@ -275,9 +275,9 @@ code in `crates/vesper-server/src/transept_streams.rs` and `src/api/transept_str
 ## Done: the stream mix (lane S7)
 
 The owner's simple stream mix (Cantor's full mixer comes later). Server:
-`crates/vesper-server/src/transept_sound.rs` (the mix, meters, the feed to the gateways),
+`crates/vesper-switcher/src/sound.rs` (the mix, meters, the feed to the gateways),
 `src/transept/sound.rs` (settings in `machine/transept.json`, the engine's tap),
-`src/api/transept_sound.rs`; API in the protocol README, "Transept" ▸ "Stream mix" (capability
+`src/api/sound.rs`; API in the protocol README, "Transept" ▸ "Stream mix" (capability
 `transeptSound`). App: the Switcher's Stream mix strip and Config ▸ Stream sound
 (`apps/transept/README.md`).
 
@@ -323,7 +323,7 @@ is the desk's stream bus, and the Switcher's Stream mix strip shows "Mixed in Ca
 per desk channel (its send into the stream bus) and the stream bus as the master. When the desk
 stops, Transept's own mix (above) is back at once; the switch is a 100 ms crossfade, nothing
 restarts. Server: `crates/vesper-desk/src/stream.rs` (the desk's buses tapped, the strip's view and moves)
-and `src/transept_sound.rs` (the queue and the crossfade, the vertical gateways); API in the
+and `src/sound.rs` (the queue and the crossfade, the vertical gateways); API in the
 protocol README, "Stream mix" ▸ "Mixed in Cantor"; the plan in `docs/CANTOR-PLAN.md`.
 
 - **Why in process, not `switcher_feed`:** the engine's `switcher_feed` routes a desk bus to a
@@ -372,7 +372,7 @@ Frontend only (`apps/transept`, and `transeptStreamsChanged` in `@vesper/client`
 ## Done: rundowns (lane S6)
 
 Transept keeps its **own** rundowns (owner: not Oriel's playlists, no Planning Center import).
-Server: `crates/vesper-server/src/transept/rundowns.rs`, `src/api/transept_rundowns.rs`,
+Server: `crates/vesper-switcher/src/transept/rundowns.rs`, `src/api/rundowns.rs`,
 capability `transeptRundowns`; the protocol README's "Rundowns" has the API. App: the Switcher's
 Rundown tab and the Library's rundown editor (`apps/transept/README.md`).
 
@@ -398,7 +398,7 @@ Rundown tab and the Library's rundown editor (`apps/transept/README.md`).
 
 ## Done: the vertical version (lane S8b)
 
-Server: `crates/vesper-server/src/transept/vertical.rs`, `src/api/transept_vertical.rs`,
+Server: `crates/vesper-switcher/src/transept/vertical.rs`, `src/api/vertical.rs`,
 capability `transeptVertical`; the protocol README's "Vertical version" has the API. App: Config
 ▸ Output's toggle, the Switcher's vertical pair, Library ▸ Scenes' Main / Vertical framing
 (`apps/transept/README.md`).
@@ -430,7 +430,7 @@ capability `transeptVertical`; the protocol README's "Vertical version" has the 
   multiview as extra tiles (`other` in the status); no T-bar for the vertical bus.
 ## Done: captions (lane S8a)
 
-Server: `crates/vesper-server/src/transept/captions.rs`, `src/api/transept_captions.rs`,
+Server: `crates/vesper-switcher/src/transept/captions.rs`, `src/api/captions.rs`,
 capability `transeptCaptions`; the protocol README's "Captions" has the API. App: the Switcher's
 captions control under Program and Config ▸ Captions (`apps/transept/README.md`).
 
@@ -516,7 +516,7 @@ computer only).
 
 Capability `transeptThumbs`; the protocol README's "Multiview" (Transept) has the API.
 
-- **Scene thumbnails** (`crates/vesper-server/src/transept/thumbs.rs`,
+- **Scene thumbnails** (`crates/vesper-switcher/src/transept/thumbs.rs`,
   `GET /api/v1/transept/scenes/{id}/thumbnail`): the engine's `scene_jpeg`, 320 wide, kept per
   scene; drawn again at most every 3 s while unchanged, or 0.5 s after the scene's layers or the
   global layers changed (one drawing at a time; never one from an earlier engine). Any paired
@@ -525,7 +525,7 @@ Capability `transeptThumbs`; the protocol README's "Multiview" (Transept) has th
 - **App:** a scene without a live multiview tile (the Switcher's scene buttons, Library ▸ Scenes)
   shows that drawing, asked for every 3 s while on screen (not while scrolled away or the window
   hidden) and 0.6 s after its look settles; drawn from its layers until it arrives.
-- **Multiview layout** (`crates/vesper-server/src/transept/multiview.rs`,
+- **Multiview layout** (`crates/vesper-switcher/src/transept/multiview.rs`,
   `PUT /api/v1/transept/multiview`, admins): `all` (the engine's own), `scenes`, `cameras` or
   `buses` (preview and program only), made with the engine's `default_layout` geometry for the
   scenes or cameras chosen; kept in `machine/transept.json`, handed to the engine
@@ -686,8 +686,8 @@ plugins-good alone, but a second encoder on the server for that case isn't worth
 
 ### Server side (lane SV, 2026-12-06)
 
-Done in `crates/vesper-server/src/transept_video.rs` (the hub, encoders, JPEG, a test pattern)
-and `src/api/transept_video.rs` (the socket); the wire format is in the protocol README,
+Done in `crates/vesper-switcher/src/video.rs` (the hub, encoders, JPEG, a test pattern)
+and `src/api/video.rs` (the socket); the wire format is in the protocol README,
 "Transept" ▸ "Preview video" (capability `transeptVideo`). Owner's choice: the separate socket.
 
 - **The JPEG fallback** is the same socket with `"format": "jpeg"` on `subscribe`: the same
@@ -719,7 +719,7 @@ meters and everything else stay on the sockets. Off-site media (through IDN's si
 is not part of this: off site the app uses the socket as before. Capability `transeptIdnMedia`;
 the wire is in the protocol README, "Transept" ▸ "Previews as IDN media".
 
-- **Server** (`crates/vesper-server/src/transept/media.rs`): the sources are the switcher
+- **Server** (`crates/vesper-switcher/src/transept/media.rs`): the sources are the switcher
   engine's own outputs, named as IDN names them: the program `HOST (Transept)` (announced while
   there is a scene), the preview bus `HOST (Transept Preview)` (`preview_output`, on from the
   engine's start: the engine has no switch for it at run time) and the multiview

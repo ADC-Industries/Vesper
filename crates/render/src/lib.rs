@@ -144,6 +144,14 @@ pub fn process_device() -> Option<(wgpu::Device, wgpu::Queue, AdapterSummary)> {
     let g = gpu::Gpu::existing()?;
     Some((g.device.clone(), g.queue.clone(), g.summary.clone()))
 }
+
+/// [`process_device`], made (hardware first) when the process has none yet: for a program that
+/// composites on the GPU and draws nothing with this crate (the switcher as a program of its
+/// own). A renderer made later takes the same one.
+pub fn make_process_device() -> anyhow::Result<(wgpu::Device, wgpu::Queue, AdapterSummary)> {
+    let g = gpu::Gpu::current()?;
+    Ok((g.device.clone(), g.queue.clone(), g.summary.clone()))
+}
 pub use media::{ImageSource, MAX_IMAGE_SIDE, MediaResolver};
 pub use report::{MediaIssue, RenderReport};
 pub use screen::{RenderedFrame, ScreenConfig, ScreenTarget};

@@ -5,6 +5,9 @@
 # get their second of steady sound (2026-12-23: 16 at once failed in both runs, 8 and 4 passed).
 [test-groups]
 desks = { max-threads = 4 }
+# Each is a whole server on air (an encoder, two streams, a recording) that measures gaps in its
+# pictures: two at a time, and room beside them.
+on-air = { max-threads = 2 }
 
 [[profile.default.overrides]]
 filter = '(package(vesper-server) & test(/^cantor/)) | (package(vesper-desk) & binary(program))'
@@ -17,3 +20,9 @@ priority = 50
 [[profile.default.overrides]]
 filter = 'package(vesper-server) & test(/^programs_desk::the_(control|sound)/)'
 threads-required = "num-test-threads"
+
+[[profile.default.overrides]]
+filter = 'package(vesper-server) & test(/^programs_switcher::/)'
+test-group = 'on-air'
+threads-required = 4
+priority = 60

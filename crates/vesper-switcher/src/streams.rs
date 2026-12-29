@@ -1,11 +1,11 @@
 //! Vesper Transept's **streams and recording**: the switcher's program sent live to RTMP,
 //! RTMPS and SRT destinations and recorded to the server's disk, the cameras on their own
-//! beside it (ISO) if asked. The REST routes are in `api/transept_streams.rs`.
+//! beside it (ISO) if asked. The REST routes are in `api/streams.rs`.
 //!
 //! - **How.** IDN's FFmpeg gateway (`idn_ffmpeg::gateway`), fed in this process: one
 //!   [`Gateway`] for the program, tapped from the engine ([`Transept::tap`] with
 //!   [`Feed::Program`]: every composed frame; its sound is the stream mix's, see
-//!   [`crate::transept_sound`], the engine's own while that doesn't run), holds every live
+//!   [`crate::sound`], the engine's own while that doesn't run), holds every live
 //!   destination (its main and backup ingest) and the program's recording. Destinations with
 //!   the same settings share one encode; an adaptive one has its own (its bit rate follows its
 //!   connection, never under [`ADAPTIVE_FLOOR_MBPS`]); the recording has its own rate, so its
@@ -15,7 +15,7 @@
 //!   so the files line up). The program's gateway and tap exist only while something streams
 //!   or records.
 //! - **Encoder.** The machine's H.264 encoder: the GPU's, else the CPU's (OpenH264, else
-//!   libx264 on Linux), as [`crate::gateways::encoder_for`] picks it for screen recordings;
+//!   libx264 on Linux), as [`media::sending::encoder_for`] picks it for screen recordings;
 //!   its name is reported with each stream and recording. A GPU encoder that fails at run time
 //!   is replaced by the CPU's inside the library (IDN Beta46), which the status can't see.
 //! - **Format.** Streams and recordings take the program's size and rate (the gateway's size
@@ -45,18 +45,18 @@
 //!   targets would make one key list serve two products with different live states; only
 //!   the URL and key helpers are shared.
 
-use crate::gateways::{
-    encoder_for, file_safe, name_of, server_of, srt_has_hidden_value, stamp, unredact_srt,
-    written_to,
-};
-use crate::lock;
+use crate::again::{Again, Running};
+use crate::sound::TranseptSound;
 use crate::transept::{Feed, FrameTap, Transept};
-use crate::transept_sound::TranseptSound;
 use idn_ffmpeg::Ffmpeg;
 use idn_ffmpeg::gateway::{
     AddOptions, Container, Destination, DestinationStatus, Gateway, State, StreamSettings,
 };
 use idn_open_protocol::codec::Codec;
+use media::sending::{
+    encoder_for, file_safe, name_of, server_of, srt_has_hidden_value, stamp, unredact_srt,
+    written_to,
+};
 use protocol::{
     ApiError, ErrorCode, FACEBOOK_INGEST, PutTranseptDestination, RecordingContainer,
     ServerMessage, StreamCodec, StreamEncoder, StreamMix, StreamQuality, StreamService,
@@ -73,6 +73,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
+use vesper_core::lock;
 
 /// Where the destinations (with their keys) and the recording settings are kept, under the
 /// data folder. Owner-only; never in settings backups.
@@ -83,6 +84,11 @@ pub const RECORDINGS_DIR: &str = "recordings/transept";
 pub const ADAPTIVE_FLOOR_MBPS: f64 = 1.5;
 /// A problem lasting this long is an alert.
 pub const ALERT_AFTER: Duration = Duration::from_secs(5);
+/// After streams went on by themselves ([`crate::again`]) their problems are no alerts for so
+/// long: an SRT server that still holds the dead connection refuses the first try.
+const AGAIN_CALM: Duration = Duration::from_secs(15);
+/// The longest name of a destination.
+const MAX_NAME: usize = 64;
 /// How often the watcher looks while anything runs.
 const TICK: Duration = Duration::from_secs(1);
 /// How often it reads the recordings disk while recording.
@@ -131,7 +137,12 @@ struct Program {
     tap: FrameTap,
     ff: Arc<Ffmpeg>,
     encoder: String,
+    /// When the engine last gave it a picture (or it was made, or tapped again).
+    fed: Fed,
 }
+
+/// When a picture last came.
+type Fed = Arc<Mutex<Instant>>;
 
 /// A destination that is live.
 struct Live {
@@ -202,6 +213,8 @@ struct Inner {
     /// The recordings disk's free bytes at the last reading.
     free: Option<u64>,
     disk_read: Option<Instant>,
+    /// When streams went on by themselves.
+    again_at: Option<Instant>,
     sent: Option<TranseptStreamsStatus>,
 }
 
@@ -221,6 +234,19 @@ pub struct TranseptStreams {
     /// Recordings' lengths, by file, size and time written.
     durations: Mutex<HashMap<PathBuf, Known>>,
     stopped: AtomicBool,
+    /// What the next start goes on from, should this program end by itself.
+    pub(crate) again: Again,
+}
+
+/// What streams (to these destinations) or records, in words; `None` when nothing does.
+pub fn busy_words<'a>(live: impl Iterator<Item = &'a str>, recording: bool) -> Option<String> {
+    let live: Vec<&str> = live.collect();
+    let live = (!live.is_empty()).then(|| format!("live to {}", live.join(", ")));
+    let what: Vec<String> = live
+        .into_iter()
+        .chain(recording.then(|| "recording".into()))
+        .collect();
+    (!what.is_empty()).then(|| what.join(", "))
 }
 
 fn now_ms() -> u64 {
@@ -277,7 +303,7 @@ fn key_hint(key: &str) -> Option<String> {
 /// An SRT URL's query values hidden.
 fn shown_url(url: &str) -> String {
     if url.starts_with("srt://") {
-        crate::gateways::redact_srt(url)
+        media::sending::redact_srt(url)
     } else {
         url.to_string()
     }
@@ -362,7 +388,7 @@ fn checked(
     kept: Option<&StoredDestination>,
 ) -> Result<StoredDestination, ApiError> {
     let name = put.name.trim().to_string();
-    if name.is_empty() || name.chars().count() > crate::config::MAX_NAME {
+    if name.is_empty() || name.chars().count() > MAX_NAME {
         return Err(field(bad("name must be 1–64 characters"), "name"));
     }
     let given = put.url.as_deref().map(str::trim).filter(|u| !u.is_empty());
@@ -424,7 +450,7 @@ fn checked(
 
 fn check_recording(r: &TranseptRecordingSettings) -> Result<(), ApiError> {
     let name = r.name.trim();
-    if name.is_empty() || name.chars().count() > crate::config::MAX_NAME {
+    if name.is_empty() || name.chars().count() > MAX_NAME {
         return Err(field(bad("name must be 1–64 characters"), "name"));
     }
     if r.split_minutes > 24 * 60 {
@@ -563,6 +589,7 @@ impl TranseptStreams {
             }),
             durations: Mutex::new(HashMap::new()),
             stopped: AtomicBool::new(false),
+            again: Again::new(data_dir),
         }
     }
 
@@ -715,18 +742,21 @@ impl TranseptStreams {
         !g.live.is_empty() || g.recording.is_some()
     }
 
+    /// The running engine has given what streams or records no picture for `limit`.
+    pub fn hangs(&self, limit: Duration) -> bool {
+        let generation = self.transept.generation();
+        let g = lock(&self.inner);
+        (g.program.as_ref())
+            .is_some_and(|p| p.tap.generation == generation && lock(&p.fed).elapsed() > limit)
+    }
+
     /// What streams or records, in words ("live to Main, recording"); `None` when nothing does.
     pub fn busy_with(&self) -> Option<String> {
         let g = lock(&self.inner);
-        let mut what: Vec<String> = Vec::new();
-        if !g.live.is_empty() {
-            let names: Vec<&str> = g.live.iter().map(|l| l.name.as_str()).collect();
-            what.push(format!("live to {}", names.join(", ")));
-        }
-        if g.recording.is_some() {
-            what.push("recording".into());
-        }
-        (!what.is_empty()).then(|| what.join(", "))
+        busy_words(
+            g.live.iter().map(|l| l.name.as_str()),
+            g.recording.is_some(),
+        )
     }
 
     /// The program's gateway, made and tapped if there is none (`ops` held).
@@ -751,8 +781,9 @@ impl TranseptStreams {
         let (ff, encoder) = encoder_for(Codec::H264)
             .ok_or_else(|| conflict("this server has no H.264 encoder: nothing can be sent"))?;
         let gw = Arc::new(Gateway::new(ff.clone()));
+        let fed: Fed = Arc::new(Mutex::new(Instant::now()));
         let tap = match mix {
-            StreamMix::Main => self.tap_program(&gw)?,
+            StreamMix::Main => self.tap_program(&gw, &fed)?,
             StreamMix::Vertical => self.tap_vertical(&gw)?,
         };
         // Both carry the stream mix (each program frame's mix, stamped as that frame; the
@@ -767,6 +798,7 @@ impl TranseptStreams {
             tap,
             ff: ff.clone(),
             encoder,
+            fed,
         };
         let mut g = lock(&self.inner);
         match mix {
@@ -778,9 +810,11 @@ impl TranseptStreams {
 
     /// Taps the program's pictures for `gw`: its sound is the stream mix's
     /// ([`TranseptSound::attach`]) while that runs, the engine's own otherwise.
-    fn tap_program(&self, gw: &Arc<Gateway>) -> Result<FrameTap, ApiError> {
-        let (feed, sound) = (gw.clone(), self.sound.clone());
+    fn tap_program(&self, gw: &Arc<Gateway>, fed: &Fed) -> Result<FrameTap, ApiError> {
+        let (feed, sound, fed) = (gw.clone(), self.sound.clone(), fed.clone());
+        *lock(&fed) = Instant::now();
         self.transept.tap(Feed::Program, move |f| {
+            *lock(&fed) = Instant::now();
             if let Some(p) = sound.picture_for_gateway(f) {
                 feed.send(&p);
             }
@@ -824,6 +858,23 @@ impl TranseptStreams {
     /// `autoRecord` is set and none runs (a recording that can't start doesn't stop the
     /// streams: it is an alert).
     pub fn go_live(&self, ids: Option<Vec<String>>) -> Result<TranseptStreamsStatus, ApiError> {
+        self.send_live(ids, true)
+    }
+
+    /// Destination `id`, live when the switcher ended by itself, is again; its name. (The
+    /// recording is as it was then, whatever `autoRecord` says.)
+    pub(crate) fn live_again(&self, id: &str) -> Result<String, ApiError> {
+        lock(&self.inner).again_at = Some(Instant::now());
+        let st = self.send_live(Some(vec![id.to_owned()]), false)?;
+        let name = st.streams.into_iter().find(|s| s.destination == id);
+        Ok(name.map_or_else(String::new, |s| s.name))
+    }
+
+    fn send_live(
+        &self,
+        ids: Option<Vec<String>>,
+        may_record: bool,
+    ) -> Result<TranseptStreamsStatus, ApiError> {
         {
             let _ops = lock(&self.ops);
             let (dests, auto) = {
@@ -851,7 +902,7 @@ impl TranseptStreams {
                     .collect();
                 (
                     chosen,
-                    g.stored.recording.auto_record && g.recording.is_none(),
+                    may_record && g.stored.recording.auto_record && g.recording.is_none(),
                 )
             };
             for d in &dests {
@@ -980,7 +1031,7 @@ impl TranseptStreams {
             format,
             cameras.len() + usize::from(record_vertical),
         );
-        if let Ok(space) = vesper_codex::disk::space(&folder) {
+        if let Ok(space) = vesper_core::disk::space(&folder) {
             lock(&self.inner).free = Some(space.available);
             if space.available < needed {
                 return Err(ApiError::new(
@@ -1226,7 +1277,7 @@ impl TranseptStreams {
     /// `GET /transept/streams/status`: the disk read afresh (off the lock).
     pub fn status(&self) -> TranseptStreamsStatus {
         let folder = self.disk_folder(&lock(&self.inner));
-        let free = vesper_codex::disk::space(&folder).ok().map(|s| s.available);
+        let free = vesper_core::disk::space(&folder).ok().map(|s| s.available);
         let mut g = lock(&self.inner);
         // (Kept only while the folder is still the one read: a recording may have started.)
         if free.is_some() && self.disk_folder(&g) == folder {
@@ -1335,8 +1386,11 @@ impl TranseptStreams {
             if health == TranseptHealth::Ok {
                 return;
             }
+            let calm =
+                about != "recording" && g.again_at.is_some_and(|at| at.elapsed() < AGAIN_CALM);
             if let Some((since, since_ms)) = g.trouble.get(about)
                 && since.elapsed() >= ALERT_AFTER
+                && !calm
             {
                 alerts.push(TranseptAlert {
                     level: health,
@@ -1389,6 +1443,13 @@ impl TranseptStreams {
     /// status.
     fn publish(&self) -> TranseptStreamsStatus {
         let mut g = lock(&self.inner);
+        let running = Running {
+            live: g.live.iter().map(|l| l.destination.clone()).collect(),
+            recording: g.recording.is_some(),
+            paused: (g.recording.as_ref()).is_some_and(|r| r.paused_since.is_some()),
+            black: (self.transept.status().switcher).is_some_and(|s| s.ftb),
+        };
+        self.again.keep(running);
         let now = self.build(&g);
         if g.sent.as_ref() != Some(&now) {
             g.sent = Some(now.clone());
@@ -1416,7 +1477,7 @@ impl TranseptStreams {
                 .then(|| self.disk_folder(&g));
             drop(g);
             if let Some(folder) = folder {
-                let free = vesper_codex::disk::space(&folder).ok().map(|s| s.available);
+                let free = vesper_core::disk::space(&folder).ok().map(|s| s.available);
                 let mut g = lock(&self.inner);
                 g.disk_read = Some(Instant::now());
                 if free.is_some() && self.disk_folder(&g) == folder {
@@ -1451,7 +1512,7 @@ impl TranseptStreams {
                 .map(|r| (r.folder.clone(), r.min_free))
         };
         if let Some((folder, min_free)) = disk {
-            let free = vesper_codex::disk::space(&folder).ok().map(|s| s.available);
+            let free = vesper_core::disk::space(&folder).ok().map(|s| s.available);
             {
                 let mut g = lock(&self.inner);
                 g.disk_read = Some(Instant::now());
@@ -1551,7 +1612,7 @@ impl TranseptStreams {
             };
             let gw = p.gw.clone();
             let tap = match mix {
-                StreamMix::Main => self.tap_program(&gw),
+                StreamMix::Main => self.tap_program(&gw, &p.fed),
                 StreamMix::Vertical => self.tap_vertical(&gw),
             };
             match tap {

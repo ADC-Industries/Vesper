@@ -285,12 +285,7 @@ impl Client {
         };
         tokio::time::timeout(limit, opened)
             .await
-            .unwrap_or_else(|_| {
-                Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "the program didn't answer in time",
-                ))
-            })
+            .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, NO_ANSWER)))
     }
 
     /// A connection to where the program answers now, for a caller that speaks HTTP on it
@@ -368,7 +363,7 @@ impl Client {
                             }
                             Ok(Ok(None)) => break "it went away".to_owned(),
                             Ok(Err(e)) => break e.to_string(),
-                            Err(_) => break "it went silent".to_owned(),
+                            Err(_) => break WENT_SILENT.to_owned(),
                         }
                     }
                 }
@@ -482,7 +477,11 @@ impl Events {
     }
 }
 
-/// Why a [`talk`] ended when the other end is there but says nothing.
+/// Why a stream didn't open ([`Client::open`]) when the program is there but doesn't answer.
+pub const NO_ANSWER: &str = "the program didn't answer in time";
+
+/// Why a [`talk`] ended, or what is followed was lost, when the other end is there but says
+/// nothing.
 pub const WENT_SILENT: &str = "it went silent";
 
 /// Without a word for this long the other end of a [`talk`] is taken for gone.

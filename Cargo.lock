@@ -3878,6 +3878,7 @@ name = "media"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "idn-ffmpeg",
  "idn-open-protocol",
  "log",
@@ -7458,6 +7459,10 @@ name = "vesper-core"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "idn-common",
  "libc",
  "protocol",
@@ -7465,6 +7470,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "tokio",
  "tracing",
  "windows-sys 0.61.2",
 ]
@@ -7477,9 +7483,6 @@ dependencies = [
  "axum",
  "chrono",
  "futures-util",
- "http-body-util",
- "hyper",
- "hyper-util",
  "idn-common",
  "idn-library",
  "idn-mixer",
@@ -7707,7 +7710,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-server"
-version = "0.5.21"
+version = "0.5.22"
 dependencies = [
  "anyhow",
  "audio",
@@ -7733,7 +7736,6 @@ dependencies = [
  "idn-open-protocol",
  "idn-rclone",
  "idn-site-manager",
- "idn-switcher",
  "idn-voice-client",
  "idn-web",
  "if-addrs",
@@ -7777,8 +7779,8 @@ dependencies = [
  "vesper-server",
  "vesper-show",
  "vesper-site",
+ "vesper-switcher",
  "vesper-translate",
- "wgpu",
  "zip",
 ]
 
@@ -7846,6 +7848,31 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "tungstenite 0.30.0",
+]
+
+[[package]]
+name = "vesper-switcher"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "futures-util",
+ "idn-ffmpeg",
+ "idn-open-protocol",
+ "idn-switcher",
+ "image",
+ "media",
+ "model",
+ "output",
+ "protocol",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+ "vesper-core",
+ "wgpu",
 ]
 
 [[package]]

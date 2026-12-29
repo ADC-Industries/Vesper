@@ -1,11 +1,12 @@
 //! What the display gives other programs of this server: Vesper's program sound (the desk, the
 //! switcher) and the screens' pictures (the switcher), each as an IDN source of this machine
-//! only, announced and listed nowhere.
+//! only, announced and listed nowhere; and the finished caption lines (the switcher).
 //!
 //! | Route | |
 //! |---|---|
 //! | `GET /lent/sound` | [`Place`] lines: the program sound |
 //! | `GET /lent/screen/{id}` | [`Place`] lines: a screen, with its alpha |
+//! | `GET /lent/captions` | each finished caption line, as a JSON string |
 //!
 //! A source is there while somebody holds such a stream (and [`LINGER`] after), so a machine
 //! without a desk and a switcher pays nothing for it. `?port=` is where the asker had it last:
@@ -26,11 +27,14 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 use vesper_programs::local::{self, Events};
 
 /// The program sound's route.
 pub const SOUND: &str = "/lent/sound";
+
+/// The caption lines' route.
+pub const CAPTIONS: &str = "/lent/captions";
 
 /// A screen's route.
 pub fn screen_path(id: ScreenId) -> String {
@@ -64,10 +68,20 @@ enum Thing {
 }
 
 /// The sources there are now.
-#[derive(Default)]
 pub struct Lent {
     held: Mutex<HashMap<Thing, Weak<Source>>>,
     stopped: AtomicBool,
+    captions: broadcast::Sender<String>,
+}
+
+impl Default for Lent {
+    fn default() -> Lent {
+        Lent {
+            held: Mutex::default(),
+            stopped: AtomicBool::new(false),
+            captions: broadcast::Sender::new(64),
+        }
+    }
 }
 
 /// One, as long as someone holds it. Its thread ends with it.
@@ -83,6 +97,11 @@ impl Drop for Source {
 }
 
 impl Lent {
+    /// A finished caption line, for whoever listens.
+    pub fn caption(&self, line: &str) {
+        let _ = self.captions.send(line.to_owned());
+    }
+
     /// The display stops: every source goes.
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Relaxed);
@@ -206,7 +225,8 @@ fn screen(
                 frame_rate: fr,
                 port,
                 private: true,
-                ..IdnSenderConfig::new(format!("Vesper screen {id}"))
+                // (With the machine's name before it, it may have 63 characters.)
+                ..IdnSenderConfig::new(format!("Vesper screen {:.8}", id.to_string()))
             };
             match IdnSink::new(cfg) {
                 Ok(s) => sink = Some(s),
@@ -261,14 +281,40 @@ fn screen(
 
 /// The routes, for the display's listener.
 pub fn routes(side: Arc<DisplaySide>) -> Router {
-    let s = side.clone();
+    let (s, c) = (side.clone(), side.clone());
+    let captions = async move |req: Request| captions(&c, req);
     let sound = async move |Query(b): Query<Before>, req: Request| lend(&s, Thing::Sound, b, req);
     let screen = async move |Path(id): Path<ScreenId>, Query(b): Query<Before>, req: Request| {
         lend(&side, Thing::Screen(id), b, req)
     };
     Router::new()
         .route(SOUND, get(sound))
+        .route(CAPTIONS, get(captions))
         .route("/lent/screen/{id}", get(screen))
+}
+
+fn captions(side: &DisplaySide, req: Request) -> axum::response::Response {
+    let mut lines = side.lent.captions.subscribe();
+    local::stream(req, move |s| async move {
+        let (tx, rx) = mpsc::channel(16);
+        let told = async {
+            loop {
+                match lines.recv().await {
+                    Ok(line) => {
+                        if tx.send(serde_json::json!(line)).await.is_err() {
+                            return;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        };
+        tokio::select! {
+            _ = Events::on(s).send(rx) => {}
+            _ = told => {}
+        }
+    })
 }
 
 fn lend(

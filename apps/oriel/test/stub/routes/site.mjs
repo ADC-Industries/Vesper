@@ -190,6 +190,10 @@ function initial() {
       { name: "join_code_issued", level: "info", text: "A new site code was made", at: at(0.5), codeId: 12, detail: {} },
       { name: "join_requested", level: "info", text: "node-7f3a asks to join the site", at: at(2), fingerprint: "fp-7f3a", requestId: 7, detail: {} },
       { name: "key_requested", level: "info", text: "Youth Laptop asks to pair with Booth A", at: at(4), machine: "Booth A", detail: { pairing: "p3" } },
+      // The sound desk late for a moment, and a line whose repeats the log held back.
+      { name: "behind", level: "ok", text: "the desk is on time again: it was behind real time for 1005 ms, up to 7.7 ms late", at: at(5), detail: { now: false, count: 12, times: 2, episode_worst_ms: 7.7, lasted_ms: 1005, repeats: 4, threshold_ms: 5 } },
+      { name: "behind", level: "warning", text: "the desk fell behind real time: a block started 7.7 ms late (more than 5.0 ms)", at: at(5), detail: { now: true, count: 11, last_ms: 7.7, repeats: 4, threshold_ms: 5 } },
+      { name: "link_down", level: "warning", text: "Lobby Box: network link Ethernet 2 is down", at: at(6), detail: { repeats: 3 } },
       { name: "device_offline", level: "warning", text: "Side Screen Node went offline", at: at(3 * 1440 + 200), fingerprint: "fp-side", detail: {} },
       { name: "device_joined", level: "ok", text: "Chapel Box joined the site", at: at(60 * 1440), fingerprint: "fp-chapel", detail: {} },
     ],

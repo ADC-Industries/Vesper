@@ -204,11 +204,34 @@ export function mmss(seconds: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
+/**
+ * An event in words. The site's log holds the same event back for a minute and says with the next
+ * one how many it held (`repeats`, that one not counted), so a line says "and 3 more before this".
+ * The sound desk running late (`behind`) has better figures of its own: how often in this spell
+ * (`times`) and since the desk started (`count`). Its `lasted_ms` counts in whole seconds, so no
+ * line shows it.
+ */
+export function eventText(e: Pick<SiteEvent, "name" | "text" | "detail">): string {
+  const d = (e.detail ?? {}) as Record<string, unknown>;
+  const num = (k: string) => (typeof d[k] === "number" ? (d[k] as number) : null);
+  const often = (n: number) => (n === 1 ? "once" : `${n} times`);
+  const count = num("count");
+  const late = num(d.now === true ? "last_ms" : "episode_worst_ms");
+  if (e.name === "behind" && count !== null && late !== null) {
+    const since = count > 1 ? `; ${count} times since it started` : "";
+    const ms = `${late.toFixed(1)} ms`;
+    if (d.now === true) return `the sound desk started running late, by ${ms}${since}`;
+    return `the sound desk is on time again: it was late ${often(num("times") ?? 1)}, up to ${ms}${since}`;
+  }
+  const more = num("repeats") ?? 0;
+  return more > 0 ? `${e.text} (and ${more} more before this)` : e.text;
+}
+
 /** A line of "Recently": "10:41 Chapel Box joined the site". */
-export function eventLine(e: Pick<SiteEvent, "at" | "text">): string {
+export function eventLine(e: Pick<SiteEvent, "at" | "name" | "text" | "detail">): string {
   const t = Date.parse(e.at);
   const time = Number.isNaN(t) ? "" : new Date(t).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-  return `${time} ${e.text}`.trim();
+  return `${time} ${eventText(e)}`.trim();
 }
 
 /** How many events "Recently" keeps (the first load asks for as many). */

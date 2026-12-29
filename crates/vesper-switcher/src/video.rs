@@ -1,6 +1,6 @@
 //! Vesper Transept's preview video: Program, Preview and the inputs strip (the engine's
 //! multiview) encoded once each as low-latency H.264 and sent to every subscriber of the
-//! socket `/api/v1/transept/video` (`api/transept_video.rs`; wire format in
+//! socket `/api/v1/transept/video` (`api/video.rs`; wire format in
 //! [`protocol::transept_video`], design in `docs/TRANSEPT-PLAN.md`, "Preview video in the
 //! app").
 //!
@@ -28,7 +28,6 @@
 mod engine;
 pub use engine::TranseptSource;
 
-use crate::lock;
 use idn_open_protocol::codec::{Codec, Encoded, EncoderConfig, VideoEncoder};
 use idn_open_protocol::shq::{Fourcc, Plane};
 use protocol::{
@@ -40,6 +39,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
+use vesper_core::lock;
 
 /// Pictures a client's queue holds per stream before it drops to the next keyframe.
 pub const QUEUE: usize = 3;
@@ -261,7 +261,7 @@ impl VideoHub {
 
     /// Starts `stream` for the client in `format` (again, in another format, when it had it).
     /// IDN media (`Format::Idn`) sends no pictures here: the stream is stopped for the client
-    /// (the socket answers with the engine's IDN source, `api/transept_video.rs`).
+    /// (the socket answers with the engine's IDN source, `api/video.rs`).
     pub fn subscribe(&self, client: &ClientTx, stream: Stream, format: Format) {
         if format == Format::Idn {
             self.unsubscribe(client, stream);

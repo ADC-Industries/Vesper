@@ -139,7 +139,7 @@ describe("the desk falling behind", () => {
   it("shows the last time's figures, quietly, after", () => {
     const l = behindLine({ ...b, now: false, count: 1, last: { times: 2, lastedMs: 1350, worstMs: 12.25, endedMs: 9_000 } }, clock)!;
     expect(l.status).toBe("off");
-    expect(l.text).toBe("Fell behind at t7650 for 1.4 s · worst 12 ms");
+    expect(l.text).toBe("Fell behind at t7650, up to 12 ms late");
     expect(l.title).toContain("ended at t9000 (late 2 times in it)");
     expect(l.title).toContain("Fallen behind once");
   });

@@ -174,7 +174,7 @@ async fn stream_keys_stay_on_the_box_and_out_of_backups() {
         );
     }
     // Kept on the box, owner-only, never in a backup.
-    let file = fx.dir.join(vesper_server::transept_streams::SETTINGS_FILE);
+    let file = fx.dir.join(vesper_server::switcher::streams::SETTINGS_FILE);
     let saved = std::fs::read_to_string(&file).unwrap();
     assert!(saved.contains(KEY) && saved.contains("synthetic-pass-1"));
     #[cfg(unix)]

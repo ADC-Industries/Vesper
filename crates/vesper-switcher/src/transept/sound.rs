@@ -1,6 +1,6 @@
 //! The stream mix's settings in `machine/transept.json` and its side of the engine: which
 //! sources carry which channels of the engine's multi-track sound tap. The mixing itself, the
-//! meters and the feed to the streams are in [`crate::transept_sound`].
+//! meters and the feed to the streams are in [`crate::sound`].
 //!
 //! - **Settings.** [`TranseptStreamMix`] is kept in the document (`streamMix`) with the rest,
 //!   so settings backups carry it. Admins choose the sources ([`Transept::set_sound_sources`]),
@@ -10,7 +10,7 @@
 //!   `Switcher::tap_sound_tracks` with the cameras' and inputs' engine inputs: every program
 //!   frame, channels 1–2 the engine's stream sound (the card), then two per input, lined up
 //!   with the program. The answer says which channels belong to which source.
-//! - **Mixed in Cantor.** While Vesper Cantor runs, [`crate::transept_sound`] shows the
+//! - **Mixed in Cantor.** While Vesper Cantor runs, [`crate::sound`] shows the
 //!   desk's stream bus here ([`Transept::set_cantor_mix`]: the status's `streamMix.cantor`);
 //!   the kept mix stays as it is for when Cantor stops. The desk bus the vertical version
 //!   takes in its separate mode is kept with the mix (`cantorVerticalBus`).
@@ -26,7 +26,7 @@ use protocol::{
 /// Where a source's sound comes from in a tap ([`SoundTap::routes`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SoundRoute {
-    /// Vesper's program audio bus (mixed in by [`crate::transept_sound`]).
+    /// Vesper's program audio bus (mixed in by [`crate::sound`]).
     Vesper,
     /// The tap's channels `n` and `n + 1`.
     Channels(usize),

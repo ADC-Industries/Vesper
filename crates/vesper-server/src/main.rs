@@ -12,6 +12,7 @@
 //! The server is several programs (`docs/PROGRAMS-PLAN.md`, crate `vesper_programs`), all of
 //! this binary: `vesper` starts them, starts one that crashed again, and stops them in order.
 //! `--role node` hosts the machine's IDN Node; `--role desk` is Vesper Cantor's sound desk;
+//! `--role switcher` is Vesper Transept, the livestream switcher;
 //! `--role display` is everything seen and heard: screens, outputs, sound, captions, recording
 //! (`docs/DISPLAY-PROGRAM-DESIGN.md`); `--role control` is everything else. Only `vesper` starts
 //! those. `--one-process` does it all in one, for a debugger.
@@ -43,6 +44,7 @@ use vesper_idn_host::MachineNode;
 use vesper_programs::{Duty, Role, starter};
 use vesper_server::outputs::DevOutputs;
 use vesper_server::programs::desk::{DeskService, RemoteHost};
+use vesper_server::programs::switcher::{self, SwitcherService};
 use vesper_server::programs::{self, OwnNode, RemoteNode};
 use vesper_server::{ServerConfig, start};
 
@@ -56,6 +58,10 @@ const NODE_STOPS: Duration = Duration::from_secs(8);
 const DESK_STOPS: Duration = Duration::from_secs(15);
 /// (So is the display's recording.)
 const DISPLAY_STOPS: Duration = Duration::from_secs(15);
+/// (So are the switcher's; its streams are closed.)
+const SWITCHER_STOPS: Duration = Duration::from_secs(15);
+/// An engine that hasn't come back for this long never does.
+const SWITCHER_HANGS: Duration = Duration::from_secs(30);
 /// A pass over the screens that takes this long never ends: the GPU's driver hangs.
 const DISPLAY_HANGS: Duration = Duration::from_secs(30);
 /// How often an app's WebSocket is pinged.
@@ -331,13 +337,14 @@ fn start_programs(a: &Args) -> anyhow::Result<()> {
     };
     let s = starter::Starter::new(starter::Options {
         program: None,
-        // The desk stops first, then the display whose sound it takes, then control, while the
-        // Node they all use is still there.
+        // The switcher stops first, then the desk whose sound it takes, then the display whose
+        // pictures and sound they take, then control, while the Node they all use is still there.
         plans: vec![
-            plan(Role::Node, 3, NODE_STOPS, false),
-            plan(Role::Desk, 0, DESK_STOPS, false),
-            plan(Role::Display, 1, DISPLAY_STOPS, false),
-            plan(Role::Control, 2, CONTROL_STOPS, true),
+            plan(Role::Node, 4, NODE_STOPS, false),
+            plan(Role::Desk, 1, DESK_STOPS, false),
+            plan(Role::Display, 2, DISPLAY_STOPS, false),
+            plan(Role::Switcher, 0, SWITCHER_STOPS, false),
+            plan(Role::Control, 3, CONTROL_STOPS, true),
         ],
         version: vesper_server::VERSION.into(),
         waits: starter::Waits::default(),
@@ -416,6 +423,7 @@ async fn run(a: Args) -> anyhow::Result<()> {
         (Some(duty), Some(Role::Node)) => node(a, duty).await,
         (Some(duty), Some(Role::Desk)) => desk(a, duty).await,
         (Some(duty), Some(Role::Display)) => display(a, duty).await,
+        (Some(duty), Some(Role::Switcher)) => switcher(a, duty).await,
         (duty, _) => control(a, duty).await,
     }
 }
@@ -502,6 +510,49 @@ async fn desk(a: Args, duty: Duty) -> anyhow::Result<()> {
         _ = stopped(Some(&duty)) => Ok(()),
     };
     service.stop().await;
+    done
+}
+
+/// The switcher program: Vesper Transept, the livestream switcher, and nothing else.
+async fn switcher(a: Args, duty: Duty) -> anyhow::Result<()> {
+    vesper_idn_host::programs::init(a.idn_programs.clone());
+    media_worker_stands_in();
+    if a.software_decode {
+        media::set_decode_mode(media::DecodeMode::Software);
+    }
+    let data = a.data.clone().unwrap_or_else(default_data_dir);
+    let host = switcher::RemoteHost::follow(
+        duty.client(Role::Control),
+        duty.client(Role::Node),
+        duty.client(Role::Display),
+        duty.client(Role::Desk),
+        &data,
+        a.software,
+    );
+    let service = SwitcherService::new(host, &data, WS_PING);
+    let listener = duty.listen()?;
+    #[cfg(feature = "mimalloc")]
+    vesper_server::heap::rust_on_mimalloc();
+    vesper_server::heap::start_trimmer();
+    duty.ready(Some(listener.address()));
+    let done = tokio::select! {
+        r = listener.serve(service.routes(), std::future::pending()) => {
+            Err(anyhow::anyhow!("the private connection ended: {r:?}"))
+        }
+        _ = service.run() => Err(anyhow::anyhow!("the switcher is no longer looked after")),
+        _ = service.hangs(SWITCHER_HANGS) => {
+            tracing::error!(
+                "the switcher's engine hasn't come back for {} s: this program ends, to be \
+                 started again",
+                SWITCHER_HANGS.as_secs()
+            );
+            // (Nothing here can be stopped in order any more.)
+            std::process::abort();
+        }
+        _ = stopped(Some(&duty)) => Ok(()),
+    };
+    // (Without its starter it goes on from here at the next start.)
+    service.stop(!duty.alone()).await;
     done
 }
 
@@ -766,6 +817,10 @@ async fn control(a: Args, duty: Option<Duty>) -> anyhow::Result<()> {
             client: d.client(Role::Display),
             hangs: Arc::new(d.hangs(Role::Display)),
         }),
+        switcher: duty.as_ref().map(|d| vesper_server::display_link::Program {
+            client: d.client(Role::Switcher),
+            hangs: Arc::new(d.hangs(Role::Switcher)),
+        }),
         audio_device: a.audio_device,
         scripture_dir,
         // YouVersion Platform: the project's app key, when the release build compiled one in
@@ -822,7 +877,7 @@ async fn control(a: Args, duty: Option<Duty>) -> anyhow::Result<()> {
             let routes = programs::control::routes(&server.shared, &data);
             tokio::select! {
                 r = listener.serve(routes, std::future::pending()) => {
-                    // (Everything but the desk program goes on without it.)
+                    // (Everything but the desk and switcher programs goes on without it.)
                     tracing::error!("the private connection ended: {r:?}");
                     stopped(Some(d)).await;
                 }
@@ -858,6 +913,8 @@ mod tests {
         assert_eq!(a.role, Some(Role::Display));
         let a = args(&["--role", "desk"]).unwrap();
         assert_eq!(a.role, Some(Role::Desk));
+        let a = args(&["--role", "switcher"]).unwrap();
+        assert_eq!(a.role, Some(Role::Switcher));
         assert!(args(&["--role", "desktop"]).is_err());
         assert!(args(&["--role", "node", "--one-process"]).is_err());
         let help = Args::command().render_long_help().to_string();

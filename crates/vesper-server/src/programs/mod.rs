@@ -4,26 +4,64 @@
 //! - [`node`]: the node program, which hosts the machine's IDN Node.
 //! - [`desk`]: the desk program, Vesper Cantor's sound desk; [`control`] answers it, and
 //!   [`crate::desk_link`] is that desk for the control program.
+//! - [`switcher`]: the switcher program, Vesper Transept; [`control`] answers it, and
+//!   [`crate::switcher_link`] is that switcher for the control program.
 //! - [`sound`]: what the display lends the desk and the switcher.
 //! - [`RemoteNode`]: that Node, for the control program.
 //! - [`OwnNode`]: the Node wherever it is hosted.
 
 pub mod control;
 pub mod desk;
+mod machine;
 pub mod node;
 mod own;
 pub(crate) mod remote;
 pub mod sound;
+pub mod switcher;
 pub(crate) mod told;
 
 pub use own::{NodeState, OwnNode};
 pub use remote::RemoteNode;
 
 use crate::Shared;
+use axum::http::HeaderMap;
 use protocol::{NoticeLevel, ProgramRole, ProgramState, ProgramStatus};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::watch;
-use vesper_programs::Entry;
+use vesper_core::way::Way;
+use vesper_programs::{Entry, local};
+
+/// The way to program `to` for the apps' requests and sockets; `what` it is, for people.
+pub(crate) fn way(to: &local::Client, what: &'static str) -> Way {
+    let (connect, key) = reached(to);
+    Way::new(what, connect, key)
+}
+
+/// The desk of the desk program `to`.
+pub(crate) fn desk_client(to: &local::Client) -> crate::cantor::client::Client {
+    let (connect, key) = reached(to);
+    crate::cantor::client::Client::new(connect, key)
+}
+
+type Connecting = Pin<Box<dyn Future<Output = std::io::Result<local::Connection>> + Send>>;
+
+/// How to connect to `to`, and the key every request carries.
+fn reached(to: &local::Client) -> (impl Fn() -> Connecting + Send + Sync + 'static, HeaderMap) {
+    let key = HeaderMap::from_iter([to.key()]);
+    let to = to.clone();
+    let connect = move || -> Connecting {
+        let to = to.clone();
+        Box::pin(async move { to.connect().await.map_err(std::io::Error::from) })
+    };
+    (connect, key)
+}
+
+/// The server is being stopped, program `role` with it.
+pub(crate) fn stops(sh: &Shared, role: ProgramRole) -> bool {
+    (statuses(sh).iter()).any(|p| p.role == role && p.state == ProgramState::Stopping)
+}
 
 /// How the server's programs do, as the starter tells (`None`: one process does everything).
 pub type Programs = Option<watch::Receiver<Vec<Entry>>>;
@@ -107,6 +145,7 @@ fn said_of(p: &ProgramStatus, down: bool) -> Option<Said> {
             ProgramRole::Node => "This server's IDN connection is running again.".into(),
             ProgramRole::Desk => "This server's sound desk is running again.".into(),
             ProgramRole::Display => "The screens are running again.".into(),
+            ProgramRole::Switcher => "The livestream switcher is running again.".into(),
             ProgramRole::Control => "The server's control is running again.".into(),
         })),
         _ => None,

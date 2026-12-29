@@ -59,7 +59,7 @@ fn by_cue(age: Option<Duration>, live: bool) -> bool {
 
 /// A service is on now.
 pub fn on(sh: &Shared) -> bool {
-    sh.transept_streams.busy()
+    sh.switcher.busy()
         || by_cue(
             sh.cues.age(),
             !crate::codex::server::live_items(sh).is_empty(),

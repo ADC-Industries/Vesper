@@ -41,6 +41,7 @@
 //! - [`convert`]: a file made into the house MP4 (IDN's `media::convert`: H.264 or HEVC 8-bit
 //!   4:2:0, a constant frame rate, AAC 48 kHz), for media preparation.
 //! - [`loudness`]: a file's EBU R128 integrated loudness and peak (media preparation's gain).
+//! - [`sending`]: what recordings and streams share: encoders, file names, URLs without secrets.
 //! - **One FFmpeg probe per process, before rendering.** [`warm_up`] probes IDN's FFmpeg once
 //!   (everything here reuses that `Ffmpeg`; its clones share its devices). On Linux the probe
 //!   makes a wgpu Vulkan instance and an FFmpeg Vulkan device of its own, so it must not run
@@ -64,6 +65,7 @@ mod frame;
 pub mod loudness;
 mod player;
 mod probe;
+pub mod sending;
 
 pub use audio::{
     AUDIO_RATE, AudioDecoder, AudioInfo, AudioOptions, AudioTap, open_audio, probe_audio,

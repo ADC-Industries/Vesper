@@ -1,6 +1,6 @@
 <script lang="ts">
   // Add or edit a camera (admins): name, model, picture (a discovered network source, or a name
-  // or host:port typed), control (none, network, VISCA with transport, address, port and reply
+  // or host:port typed) and whether it stays connected while no scene uses it, control (none, network, VISCA with transport, address, port and reply
   // timeout). The form's checks run before saving; the server's `error.field` lands on its field.
   import { tick } from "svelte";
   import Loader from "lucide-svelte/icons/loader-circle";
@@ -9,6 +9,7 @@
   import Field from "@vesper/ui/Field.svelte";
   import Segmented from "@vesper/ui/Segmented.svelte";
   import Select from "@vesper/ui/Select.svelte";
+  import Switch from "@vesper/ui/Switch.svelte";
   import { ApiRequestError, errorText } from "@vesper/client";
   import type { CameraModel, LiveSource, TranseptCameraEntry, ViscaTransport } from "$protocol";
   import * as act from "./actions";
@@ -144,6 +145,21 @@
       {:else}
         <p class="none">{sources.length ? "No network source matches; the name typed is used as it is." : "No network sources found yet. Type the source's name or host:port."}</p>
       {/each}
+    </div>
+
+    <div class="field">
+      <Switch
+        label="Keep connected"
+        showLabel
+        checked={form.keepConnected && !!form.source.trim()}
+        disabled={!form.source.trim()}
+        onchange={(v) => (form.keepConnected = v)}
+        data-testid="camera-keep"
+      />
+      <p class="hint">
+        On: its picture is always there, for a camera you must be able to cut to at any moment. It costs one more full picture on the network (often 100 Mb/s or more) and some processor time, all the time. Off: it connects when a scene on
+        preview or program uses it.
+      </p>
     </div>
 
     <div class="field" id="cam-control">

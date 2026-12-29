@@ -48,36 +48,6 @@ use protocol::{
 /// scene's own layers stay below it).
 pub const GLOBAL_LAYER_BASE: u32 = 0x1_0000;
 
-/// Where a screen's pictures are.
-pub trait ScreenPlace: Send {
-    /// The port of the IDN source on this machine (`None`: not there yet).
-    fn port(&self) -> Option<u16>;
-}
-
-/// What the server lends Transept's library: Vesper's screens and media library.
-pub trait Host: Send + Sync {
-    /// The pictures of Vesper screen `screen`, for as long as this is held (`None`: there are
-    /// none to have).
-    fn screen(&self, screen: &str) -> Option<Box<dyn ScreenPlace>>;
-    /// `screen` is one of this server's screens.
-    fn has_screen(&self, screen: &str) -> bool;
-    /// The file of media asset `media`, an image (`Err`: why not).
-    fn still_path(&self, media: &str) -> Result<PathBuf, String>;
-    /// Transept's documents (scenes made here, titles) in the collection this box shows
-    /// (`None`, the default: no collection, as in unit tests; the library is then kept in the
-    /// settings file whole).
-    fn documents(&self) -> Option<super::Documents> {
-        None
-    }
-    /// Writes Transept's documents into the collection this box shows (blocking): through the
-    /// Codex writer, or forwarded to the site's Codex on a show box (`503` while it can't be
-    /// reached).
-    fn write_documents(&self, changes: Vec<super::DocChange>) -> Result<(), ApiError> {
-        let _ = changes;
-        Ok(())
-    }
-}
-
 /// A title (an operator's to change).
 fn is_title(s: &TranseptInputSource) -> bool {
     matches!(s, TranseptInputSource::Title { .. })
@@ -103,6 +73,28 @@ impl Transept {
     /// Lends the library Vesper's screens and media library (the server's start).
     pub fn set_host(&self, host: Arc<dyn Host>) {
         let _ = self.host.set(host);
+    }
+
+    /// The server (`None`: there is none yet).
+    pub(crate) fn host(&self) -> Option<&Arc<dyn Host>> {
+        self.host.get()
+    }
+
+    /// What the server hands the engine at a start now (nothing without a server).
+    pub fn discovery(&self) -> Discovery {
+        self.host
+            .get()
+            .map_or_else(Discovery::default, |h| h.discovery())
+    }
+
+    /// The server's sound desk.
+    pub fn desk(&self) -> Option<Arc<dyn crate::Desk>> {
+        self.host.get()?.desk()
+    }
+
+    /// Vesper's program sound from now on.
+    pub fn program_sound(&self) -> Option<Box<dyn vesper_core::sound::ProgramSound>> {
+        self.host.get()?.program_sound()
     }
 
     /// One input with its problem.
@@ -2165,6 +2157,22 @@ mod tests {
     }
 
     impl Host for FakeHost {
+        fn discovery(&self) -> Discovery {
+            Discovery::default()
+        }
+        fn program_sound(&self) -> Option<Box<dyn vesper_core::sound::ProgramSound>> {
+            None
+        }
+        fn documents(&self) -> Option<Documents> {
+            None
+        }
+        fn write_documents(&self, _: Vec<DocChange>) -> Result<(), ApiError> {
+            Ok(())
+        }
+        fn notice(&self, _: String) {}
+        fn desk(&self) -> Option<Arc<dyn crate::Desk>> {
+            None
+        }
         fn screen(&self, screen: &str) -> Option<Box<dyn ScreenPlace>> {
             let place = Box::new(FakePlace(self.port.clone()));
             (screen == self.screen).then_some(place as Box<dyn ScreenPlace>)
@@ -2203,6 +2211,76 @@ mod tests {
         }
         drop(tap);
         last
+    }
+
+    /// Two cameras no scene on program or preview uses: the engine lets go of the one, and goes
+    /// on receiving the one set to be kept, also once it is started again.
+    #[test]
+    fn a_camera_kept_connected_is_received_while_no_scene_uses_it() {
+        let dir = std::env::temp_dir().join(format!("transept-kept-{}", uuid::Uuid::new_v4()));
+        let file = dir.join(SETTINGS_FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, r#"{"enabled": true}"#).unwrap();
+        let (tx, _) = broadcast::channel(64);
+        let t = Arc::new(Transept::load(&dir, tx));
+        t.start_saved(&Discovery::default());
+        assert!(t.status().running, "{:?}", t.status().problem);
+        let source = Shown::new([90, 90, 90, 255]);
+        let put = |name: &str, source: Option<u16>, keep_connected| protocol::PutTranseptCamera {
+            name: name.into(),
+            source: source.map(|p| format!("127.0.0.1:{p}")),
+            keep_connected,
+            ..Default::default()
+        };
+        // Cameras without a picture on program and preview.
+        for (id, name) in [("one", "One"), ("two", "Two")] {
+            t.add(id, put(name, None, true)).unwrap();
+        }
+        t.add("kept", put("Kept", Some(source.1), false)).unwrap();
+        t.add("other", put("Other", Some(source.1), false)).unwrap();
+        let input = |camera: &str| {
+            let engine = lock(&t.inner).engine.clone().unwrap();
+            let n = lock(&engine.inputs)[camera];
+            (n, engine)
+        };
+        let received = |camera: &str| {
+            let (n, engine) = input(camera);
+            let state = engine.sw.state();
+            let inputs = state["inputs"].as_array().unwrap();
+            let i = inputs.iter().find(|i| i["id"] == n).unwrap();
+            i["active"].as_bool().expect("the state says whether")
+        };
+        let until = |what: &str, camera: &str, on: bool| {
+            let deadline = Instant::now() + Duration::from_secs(25);
+            while received(camera) != on {
+                assert!(Instant::now() < deadline, "{what}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        until("not used, still received", "kept", false);
+        until("not used, still received", "other", false);
+
+        // Turned on: received, on the input it had (its picture may be on air).
+        let before = input("kept").0;
+        let c = t.update("kept", put("Kept", Some(source.1), true)).unwrap();
+        assert!(c.camera.keep_connected);
+        assert_eq!(input("kept").0, before);
+        until("not received", "kept", true);
+        // Well past the time an unused input is let go after.
+        let since = Instant::now();
+        while since.elapsed() < Duration::from_secs(12) {
+            assert!(received("kept"), "let go after {:?}", since.elapsed());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(!received("other"));
+
+        t.restart(&Discovery::default()).unwrap();
+        until("not received after a restart", "kept", true);
+        t.update("kept", put("Kept", Some(source.1), false))
+            .unwrap();
+        until("turned off, still received", "kept", false);
+        t.stop();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Inputs of every kind on a running engine (CPU): a colour, a still, a screen as

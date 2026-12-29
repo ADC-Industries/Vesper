@@ -5,7 +5,7 @@
 //!   (admins: the mode, the source, the roll-up lines shown in the picture, the quiet seconds
 //!   before they clear) and whether an operator turned them on.
 //! - **Lines** come from Vesper's live captions (their final lines, the transcription the
-//!   screens show: [`crate::captions::Hub::line`] hands each one to
+//!   screens show: the server's caption hub hands each one to
 //!   [`Transept::vesper_caption`]; drafts never, closed captions can't take a line back) unless
 //!   the source is `manual`, and from operators typing one ([`Transept::type_caption`]),
 //!   whatever the source. Nothing goes out while they are off, the mode is `off` or the
@@ -13,7 +13,7 @@
 //! - **Closed captions:** the engine's `caption` (CEA-608 roll-up, two rows, about 15
 //!   characters a second) and `captions` (on, and its own clearing after the quiet seconds).
 //!   The engine puts them on the program's frames (`TappedFrame::captions`); the program's
-//!   gateway, fed by [`Transept::tap`]`(Feed::Program)` (`transept_streams`), puts them in the
+//!   gateway, fed by [`Transept::tap`]`(Feed::Program)` ([`crate::streams`]), puts them in the
 //!   video it encodes (A/53 in the H.264 stream) for every live destination and the program's
 //!   recording alike. ISO recordings are a camera's own picture and carry none.
 //! - **In the picture:** an engine title input (`Source::Title`, not one of the library's

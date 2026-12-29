@@ -1,14 +1,19 @@
-//! What the desk program and the control program tell each other as it changes: each follows
-//! the other's events, whose every line says all there is to know.
+//! What the desk and the switcher programs and the control program tell each other as it
+//! changes: each follows the other's events. Every line says all there is to know, but for the
+//! switcher's ([`SwitcherTold`]).
 
 use crate::cantor::serve::DeskStatus;
 use crate::cantor::{PhoneSite, VoiceAdmin};
 use axum::extract::Request;
 use axum::response::{IntoResponse, Response};
+use protocol::{
+    ServerMessage, TranseptSceneDoc, TranseptStatus, TranseptStreamsStatus, TranseptTitleDoc,
+};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::mpsc;
+use uuid::Uuid;
 use vesper_programs::local::{self, Events};
 
 /// Where the desk program answers with [`DeskTold`] lines.
@@ -68,6 +73,63 @@ pub mod ask {
     pub const TITLE: &str = "/control/desk/library/title";
     /// [`Item`](super::Item): deleted, by `text`.
     pub const DELETE: &str = "/control/desk/library/delete";
+}
+
+/// Where the switcher program answers with [`SwitcherTold`] lines.
+pub const SWITCHER_EVENTS: &str = "/program/events";
+/// Where the control program answers the switcher with [`SwitcherFacts`] lines.
+pub const SWITCHER_FACTS: &str = "/control/switcher/facts";
+/// A media asset's ID → its picture's file.
+pub const SWITCHER_STILL: &str = "/control/switcher/still";
+/// [`DocChange`](crate::switcher::transept::DocChange)s to write → the documents then ([`NumberedDocuments`]), or why not.
+pub const SWITCHER_WRITE: &str = "/control/switcher/documents";
+
+/// What the switcher says.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SwitcherTold {
+    /// How it is: first of all, and again when something was left out.
+    Now {
+        status: Box<TranseptStatus>,
+        streams: Box<TranseptStreamsStatus>,
+        /// What people are to be told now.
+        notice: Option<String>,
+    },
+    /// What every app is to be told.
+    Said(Box<ServerMessage>),
+    /// What people are to be told from now on.
+    Notice(Option<String>),
+}
+
+/// What the switcher has to know of the server.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SwitcherFacts {
+    /// Announce and browse on mDNS.
+    pub mdns: bool,
+    /// The site's discovery server, in another server's site.
+    pub server: Option<String>,
+    /// This server's screens, by ID.
+    pub screens: Vec<String>,
+    pub documents: NumberedDocuments,
+}
+
+/// Transept's documents as one run of the control program had them: of two, the higher number
+/// is the later.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NumberedDocuments {
+    pub run: Uuid,
+    pub number: u64,
+    pub scenes: Vec<TranseptSceneDoc>,
+    pub titles: Vec<TranseptTitleDoc>,
+}
+
+impl NumberedDocuments {
+    /// Later than `other`, or of another run.
+    pub fn is_news_after(&self, other: &NumberedDocuments) -> bool {
+        self.run != other.run || self.number > other.number
+    }
 }
 
 /// A site token asked for.

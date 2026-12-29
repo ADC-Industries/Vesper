@@ -33,8 +33,8 @@ use std::sync::Weak;
 /// The engine's "off" for a fader or a send, dB (its faders: "−144 and below is off").
 pub const DESK_OFF_DB: f64 = -144.0;
 
-/// The desk's stream bus, as [`bus_pair`] names it.
-pub const STREAM_BUS: &str = "stream";
+// The desk's stream bus, as [`bus_pair`] names it.
+pub use vesper_core::cantor::STREAM_BUS;
 
 /// The output patch's labels (`bus:J`, left then right) of a desk bus: `stream`, `main`,
 /// `aux:N` (1–16), `group:N` (1–8) or `matrix:N` (1–8). `None` for anything else.

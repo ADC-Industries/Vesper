@@ -1,5 +1,9 @@
 //! Where Vesper Cantor's files are, under the data folder: its desk (`vesper-desk`) writes
-//! them, the Codex's settings backups hold them as one item.
+//! them, the Codex's settings backups hold them as one item. And the name of the bus the stream is
+//! mixed on, which the desk and Transept both know.
+
+/// The desk's bus the stream is mixed on, as its settings and Transept's name it.
+pub const STREAM_BUS: &str = "stream";
 
 /// Vesper Cantor's settings file.
 pub const CANTOR_KEY: &str = "machine/cantor.json";

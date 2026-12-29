@@ -98,11 +98,16 @@ impl Duty {
         let _ = self.stop.clone().wait_for(|s| *s).await;
     }
 
+    /// The starter is gone: this program stops, but nobody told it to.
+    pub fn alone(&self) -> bool {
+        self.alone.load(Ordering::SeqCst)
+    }
+
     /// This program's work is over and it is about to end (also when this is dropped). Without
     /// a starter to see to it, what this program started and left running ends here, and this
     /// program with it.
     pub fn finished(&self) {
-        if self.alone.load(Ordering::SeqCst) {
+        if self.alone() {
             crate::os::end_now();
         }
     }

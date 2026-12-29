@@ -1,6 +1,6 @@
 //! What the display program lends ([`vesper_display::lent`]) as the others take it: Vesper's
-//! program sound for the desk and the stream's mix, and where a screen's pictures are. All of
-//! it goes over IDN on this machine. Nothing here holds sound back.
+//! program sound for the desk and the stream's mix, and where a screen's pictures are. These
+//! go over IDN on this machine; the caption lines for the stream over the private connection. Nothing here holds sound back.
 
 use crate::cantor::{ProgramSound, SoundBlock};
 use idn_open_protocol::input::{Input, InputConfig, InputEvent};
@@ -38,6 +38,18 @@ impl Lender {
     /// A screen's pictures.
     pub fn screen(&self, id: model::ScreenId) -> Loan {
         self.follow(lent::screen_path(id))
+    }
+
+    /// Gives `on` each finished caption line from now on, until it says no more (`false`).
+    pub fn captions(&self, mut on: impl FnMut(&str) -> bool + Send + 'static) {
+        let display = self.display.clone();
+        self.rt.spawn(async move {
+            let hear = |h| match h {
+                Heard::Event(serde_json::Value::String(line)) => on(&line),
+                _ => true,
+            };
+            display.follow(lent::CAPTIONS, hear).await;
+        });
     }
 
     fn follow(&self, path: String) -> Loan {
@@ -96,7 +108,7 @@ impl Loan {
     }
 }
 
-impl crate::transept::ScreenPlace for Loan {
+impl crate::switcher::ScreenPlace for Loan {
     fn port(&self) -> Option<u16> {
         Loan::port(self)
     }

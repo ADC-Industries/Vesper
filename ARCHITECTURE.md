@@ -36,9 +36,10 @@ Rust workspace crates:
 | `vesper-show` | The show as control and the display both know it: the show state, its commands and what a screen plans from it (`show`, `timers`, `live`, `stage`, `playout`, `signage`), the documents a display needs for a state (`bundle`, checked against the full ones by `shadow`), and the words of their connection (`wire`). Plays and draws nothing. |
 | `vesper-display` | The display side of the server: players, the mixer, the screens' renderer (`engine`) and outputs, captions, recording and streaming, following the show states control sends (`follow`). It can't reach the server's state: `vesper-server` depends on it, never the other way (`docs/DISPLAY-PROGRAM-DESIGN.md`). |
 | `vesper-codex` | Vesper Codex, the content store (one per server; several per site, `site_codexes`): loading the data folder (`data`) and atomic document writes (`store`), collections and the one serialized writer, change logs and trash, the media library (IDN's), uploads and the media worker, search, settings backups, encrypted exports, migrations, the box-to-Codex link, show boxes' mirrors, adopt, write-through. Reaches the server only through two traits: `codex::Server` (the server's state) and `codex::Show` (the show actor). |
-| `vesper-desk` | Vesper Cantor's sound desk (re-exported by `vesper-server` as `cantor`): IDN's mixing engine with its settings, recordings, markers, phones and control surfaces, its `/cantor` routes and sockets, and the table of what each request needs of whoever asks. Reaches the server only through the trait `Host` (the site, Vesper's sound, the media library, telling people); the server's side is `src/desk.rs` and `src/api/cantor.rs`, which checks who asks. `serve` and `client` are the two ends of the desk as a program of its own (`docs/PROGRAMS-PLAN.md`). Depends on neither the Codex, the site nor `render`. |
+| `vesper-desk` | Vesper Cantor's sound desk (re-exported by `vesper-server` as `cantor`): IDN's mixing engine with its settings, recordings, markers, phones and control surfaces, its `/cantor` routes and sockets, and the table of what each request needs of whoever asks. Reaches the server only through the trait `Host` (the site, Vesper's sound, the media library, telling people); the server's side is `src/desk.rs` and `src/api/cantor.rs`; `src/api/passing.rs` checks who asks and passes each request on. `serve` and `client` are the two ends of the desk as a program of its own (`docs/PROGRAMS-PLAN.md`). Depends on neither the Codex, the site nor `render`. |
+| `vesper-switcher` | Vesper Transept, the livestream switcher (re-exported by `vesper-server` as `switcher`): IDN's `idn-switcher` engine with its cameras, scenes, titles, rundowns and captions (`transept`), the stream's sound, the streams and the recording, the preview video, its `/transept` routes and sockets, and the table of what each request needs of whoever asks. Reaches the server only through the trait `Host` (finding sources, the GPU device, Vesper's screens and sound, the library, the sound desk); the server's side is `RemoteHost` in the switcher program (`src/programs/switcher.rs`), `TranseptHost` with `--one-process` (`src/transept_host.rs`), and `src/api/transept.rs`. A program of its own (`docs/SWITCHER-PROGRAM-DESIGN.md`). Depends on neither the Codex, the site nor `render`. |
 | `vesper-site` | The server's site (re-exported by `vesper-server` as `site`, its `auth` as `auth`): its IDN Site Manager as a module, joins, devices, users, paired clients' keys, who a request comes from, the `/api/v1/site` routes. |
-| `vesper-programs` | The server as several programs (`docs/PROGRAMS-PLAN.md`): the starter (starts them, starts a crashed one again, stops them in order, one log, no orphans), a program's side of it (`Duty`), and the private connection between them (HTTP on a Unix socket, or loopback on Windows, with a key made at each start). `vesper` is the starter; `vesper --role node` hosts the machine's IDN Node, `vesper --role desk` is Cantor's sound desk, `vesper --role display` is everything seen and heard, `vesper --role control` is everything else so far. What the programs do is in `vesper-server` (`src/programs/`: the node program's service, and `RemoteNode`, which is that Node for the control program; the desk program's service with what it needs of control, `RemoteHost`, and what control answers it; `src/desk_link.rs` is the desk for control, in its process or not) The starter also gives every program the timeline's zero point (`audio::set_epoch`). |
+| `vesper-programs` | The server as several programs (`docs/PROGRAMS-PLAN.md`): the starter (starts them, starts a crashed one again, stops them in order, one log, no orphans), a program's side of it (`Duty`), and the private connection between them (HTTP on a Unix socket, or loopback on Windows, with a key made at each start). `vesper` is the starter; `vesper --role node` hosts the machine's IDN Node, `vesper --role desk` is Cantor's sound desk, `vesper --role display` is everything seen and heard, `vesper --role switcher` is Transept with its streams and recordings, `vesper --role control` is everything else. What the programs do is in `vesper-server` (`src/programs/`: the node program's service, and `RemoteNode`, which is that Node for the control program; the desk program's service with what it needs of control, `RemoteHost`, and what control answers it; the switcher program's the same way; `src/desk_link.rs` and `src/switcher_link.rs` are the desk and the switcher for control, in its process or not) The starter also gives every program the timeline's zero point (`audio::set_epoch`). |
 | `vesper-clock` | The clock Vesper's programs share: an `Instant` as nanoseconds of the machine's monotonic clock and back (with serde forms), and starting points for counters that never repeat after a restart. |
 | `vesper-idn-host` | The machine's IDN Node for a Vesper program (`docs/MOSAIC-DISPLAY-PLAN.md` §6a): hosted in the program's own process (the server: its node program) (`idn_node::host`, `Config::hosted`, state in `<data>/idn-node`), or a client of a Node already running; `--idn-node client-only` never hosts. Used by the server (Mosaic's own Node, `SiteStatus.idnNode`) and Vesper Mosaic Display; a crate of its own so the display program needn't take the site's crates. |
 | `vesper-core` | What the server's crates share: API errors as HTTP responses, request/response helpers, document revisions (`ConfigError`, `check_revision`), atomic file writes, free disk space, QR codes, IDN's refusals as API errors. |
@@ -57,7 +58,8 @@ Rust workspace crates:
 | `packages/ui`, `packages/client` | What the Vesper apps share (npm workspaces, root `package.json`; built from source with each app): `@vesper/ui` (the look: components, tokens, fonts) and `@vesper/client` (REST, event socket, show state, previews, keys, pairing; `@vesper/client/controllers`: the Stream Deck and MIDI mapping model). |
 
 The server's crates: `vesper-core` ← `vesper-site` ← `vesper-codex` ← `vesper-show` ←
-`vesper-display` ← `vesper-server`, and `vesper-core` ← `vesper-desk` ← `vesper-server`. Displays:
+`vesper-display` ← `vesper-server`, and beside them `vesper-core` ← `vesper-desk`, `vesper-switcher` ←
+`vesper-server`. Displays:
 `model`, `output`, `render` ← `displays` ← `vesper-display` (and the display box program to come).
 
 The control app contains no show logic. Anything it can do, a browser, a Stream Deck/Companion module or a script can do through the same API.
@@ -126,10 +128,12 @@ The server is authoritative. It holds what is live on each layer of each screen,
 - **Audio:** media audio (video soundtracks, the audio layer) and live audio inputs (the machine's capture devices, turned on and off by slide and macro actions; about 40 ms from microphone to speaker) are mixed at 48 kHz and sent to a local sound card (IDN's `idn-audio`, which corrects the card's clock drift and reports when each block is heard and the card's health; on Linux the server user must be in the `audio` group) and/or embedded in IDN outputs. Without a device a null output keeps the audio clock running. A video with sound follows the sound it plays (the audio output position is its clock), so picture and sound stay within a frame.
 
 ### Transept (switcher engine)
-Vesper Transept, the livestream switcher, runs **inside the Vesper server** when the box's
-Transept setting is on (`machine/transept.json`, `PUT /api/v1/transept`): the server owns IDN's
+Vesper Transept, the livestream switcher, runs in the Vesper server's **switcher program** when the
+box's Transept setting is on (`machine/transept.json`, `PUT /api/v1/transept`; with `--one-process` in
+the server itself), so a stream and a recording go on while another program restarts: it owns IDN's
 `idn-switcher` engine (`idn_switcher::Switcher`, a git dependency at the same tag as the other IDN
-crates) in `vesper-server/src/transept.rs`, with its routes in `src/api/transept.rs`. The first
+crates) through the crate `vesper-switcher`, which has its routes too; the server checks who asks
+(`src/api/passing.rs`) and passes each request on. The first
 stage is **PTZ cameras** only: cameras kept on the box (name, model `generic` or `ptzOptics`, an
 IDN or NDI®-compatible network source, network or VISCA control, preset names 1–16), each an input
 of the engine with its control set; moves, zoom, auto and manual focus, home, preset recall and
@@ -147,7 +151,7 @@ preview, scenes, streams and recording, captions, a vertical mix) are planned in
 Vesper Cantor, the mixing desk, runs in the Vesper server's **desk program** when the box's Cantor setting is
 on (`machine/cantor.json`, `PUT /api/v1/cantor`; with `--one-process` in the server itself): it owns IDN's mixing engine
 (`idn_mixer::Console`, a git dependency at the same tag) in the crate `vesper-desk`, with its
-routes; the server checks who asks (`src/api/cantor.rs`) and passes each request on. The desk's own files (its settings, snapshots, presets) are the
+routes; the server checks who asks (`src/api/passing.rs`) and passes each request on. The desk's own files (its settings, snapshots, presets) are the
 engine's, in `machine/cantor/`; Vesper keeps the setting and each snapshot's recall fade. The
 engine's commands pass through a typed allow-list with the role each needs (operators mix,
 admins set up); `cantorChanged` events follow the engine's changes; meters go out on a binary
@@ -175,6 +179,10 @@ data/
   machine/transept.json       Vesper Transept: the setting, the PTZ cameras and the rest of
                               the box's Transept setup (its scenes made in the library and
                               its titles are collection documents)
+  machine/transept-running.json  what is on air (destinations by ID, a recording, fade to
+                              black), while it is: a switcher that crashed goes live again
+  machine/transept-server.json  what the switcher program starts with while control is away
+                              (the library's scenes and titles, names; never a key)
   machine/cantor.json         Vesper Cantor: the setting and the snapshots' recall fades
   machine/cantor-recording-stopped.json  the warning of a Cantor recording that stopped by
                               itself, until somebody puts it aside (never in a backup)

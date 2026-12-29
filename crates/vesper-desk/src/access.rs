@@ -15,6 +15,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use vesper_core::http::query_param;
+pub use vesper_core::passed::Need;
 
 /// The desk's routes under `/api/v1`, each with its methods.
 pub const ROUTES: &[(&str, &[Method])] = &[
@@ -61,26 +62,9 @@ const HEADPHONES: &str = "/cantor/headphones";
 const TALKBACK: &str = "/cantor/talkback";
 
 /// Whether `route` (as [`ROUTES`] names it) is a WebSocket: who opened one is checked again
-/// while it is open ([`crate::api::Api::end_socket`]).
+/// while it is open ([`vesper_core::passed::Sockets::end`]).
 pub fn is_socket(route: &str) -> bool {
     matches!(route, METERS | HEADPHONES | TALKBACK)
-}
-
-/// What a request needs.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Need {
-    /// Nothing more than what let the caller this far: a paired client, or on the phones' two
-    /// routes anybody (the pairing code or the credential in the request is checked by the
-    /// desk).
-    Nothing,
-    /// At least `role`, a refusal audited as `action` with `detail`.
-    Role {
-        role: SiteRole,
-        action: &'static str,
-        detail: Value,
-        /// The outcome is audited too.
-        audited: bool,
-    },
 }
 
 fn role(role: SiteRole, action: &'static str, detail: Value, audited: bool) -> Need {

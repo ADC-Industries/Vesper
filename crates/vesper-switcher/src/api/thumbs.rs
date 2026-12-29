@@ -8,27 +8,23 @@
 //! | `GET  /transept/scenes/{id}/thumbnail` | the scene's picture, JPEG 320 wide; `ETag`, `304` on `If-None-Match`; `404` no such scene, `409` the engine isn't running |
 //! | `PUT  /transept/multiview` | `PutMultiviewLayout {layout}` (admins) → `TranseptStatus` |
 
-use super::transept::{Who, run};
 use super::*;
+use axum::body::Body;
+use axum::http::{HeaderMap, HeaderValue, header};
 use protocol::{PutMultiviewLayout, TranseptStatus};
-use serde_json::json;
 
-pub(super) fn routes() -> Router<AppState> {
+pub(super) fn routes() -> Router<Api> {
     Router::new()
         .route("/transept/scenes/{id}/thumbnail", get(thumbnail))
-        .route("/transept/multiview", axum::routing::put(put_layout))
+        .route("/transept/multiview", put(put_layout))
 }
 
 async fn thumbnail(
-    State(app): State<AppState>,
+    State(api): State<Api>,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, Error> {
-    let t = app.shared.transept.clone();
-    let thumb = tokio::task::spawn_blocking(move || t.scene_thumbnail(&id))
-        .await
-        .unwrap_or_else(|e| Err(ApiError::new(ErrorCode::Internal, e.to_string())))
-        .map_err(Error)?;
+    let thumb = api.call(move |s| s.transept.scene_thumbnail(&id)).await?;
     let cache = [
         (
             header::ETAG,
@@ -51,23 +47,8 @@ async fn thumbnail(
         .into_response())
 }
 
-async fn put_layout(
-    State(app): State<AppState>,
-    axum::Extension(access): axum::Extension<Access>,
-    axum::Extension(peer): axum::Extension<SocketAddr>,
-    body: Bytes,
-) -> ApiResult<TranseptStatus> {
+async fn put_layout(State(api): State<Api>, body: Bytes) -> ApiResult<TranseptStatus> {
     let b: PutMultiviewLayout = parse_body(&body)?;
-    let r = run(
-        &app,
-        &access,
-        peer,
-        Who::Admin,
-        "transept.multiview",
-        json!(b),
-        true,
-        move |t, _| t.set_multiview_layout(b.layout),
-    )
-    .await?;
-    ok(r)
+    api.run(move |s| s.transept.set_multiview_layout(b.layout))
+        .await
 }

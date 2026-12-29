@@ -14,6 +14,7 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+pub use vesper_core::sound::{ProgramSound, SoundBlock};
 
 /// What the engine is handed at a start.
 #[derive(Clone, Default)]
@@ -65,22 +66,6 @@ pub struct LibraryItem {
     pub id: String,
     /// Its title there (`None`: the library has no more than its id yet).
     pub title: Option<String>,
-}
-
-/// Vesper's program sound, a block at a time (left and right).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SoundBlock {
-    /// Samples a second.
-    pub rate: u32,
-    pub left: Vec<f32>,
-    pub right: Vec<f32>,
-}
-
-/// Vesper's program sound as it comes. Dropped when the desk stops.
-pub trait ProgramSound: Send {
-    /// Waits up to `timeout` for the next block and puts it in `block` (its buffers are used
-    /// again): whether one came.
-    fn next(&mut self, timeout: Duration, block: &mut SoundBlock) -> bool;
 }
 
 /// What the desk needs of its server (see the module docs).
