@@ -25,7 +25,7 @@ use crate::data::ShowData;
 use crate::display_link::{self, Event};
 use crate::show::{HeldSlide, LiveSlide, ShowError, ShowState, TimerOp};
 use crate::timers::Clock;
-use crate::wire::{Ask, Capture, PlayNow, TransportOp};
+use crate::wire::{Ask, PlayNow, TransportOp};
 use crate::{Shared, lock};
 use model::{DocumentKind, Layer, LookId, MediaKind};
 use protocol::{
@@ -1231,8 +1231,7 @@ impl Actor {
                             format!("Sending to {to} failed: {why}")
                         }),
                     model::ActionKind::Capture { operation } => {
-                        let ask = Ask::Capture(Capture::Run(operation.clone()));
-                        (sh.display.ask_blocking::<()>(ask).err())
+                        (sh.switcher.capture(operation).err())
                             .map(|e| format!("The capture action failed: {}", e.message))
                     }
                     _ => None,
@@ -1910,14 +1909,14 @@ impl Actor {
             .as_ref()
             .and_then(|c| data.content.playlists.get(&c.playlist))
             .map(|n| n.name.clone());
-        let display = self.shared.display.status();
+        let screens = self.shared.switcher.screens();
         self.shared.ccli.observe(
             Some(crate::ccli::Live {
                 presentation: p,
                 service,
                 projected: self.state.screens_enabled.audience,
-                streamed: display.streaming,
-                recorded: display.recording,
+                streamed: screens.streaming,
+                recorded: screens.recording,
             }),
             chrono::Local::now(),
         );

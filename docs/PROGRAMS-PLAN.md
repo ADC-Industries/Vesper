@@ -14,7 +14,7 @@ One binary, `vesper`, one package, one installer, one service. What a process is
 | **control** | the API every app talks to, what is live, the Codex, users and pairing, the IDN Site Manager | the apps lose control; sound, stream and screens go on |
 | **display** | rendering, videos, Vesper's own sound, outputs and displays | slides and their sound; every app stays connected |
 | **desk** | Cantor's engine (`idn_mixer`), its files, its phones | the room's and the stream's sound |
-| **switcher** | Transept's engine (`idn_switcher`), streams, recordings | the stream |
+| **switcher** | Transept's engine (`idn_switcher`), streams, recordings, also those of a screen; it runs with Transept off too | the streams and recordings, for a second or so |
 
 The starter is separate from control because a service manager ends a service's other processes
 when its main one ends: were control the main one, its crash would end the desk too. The starter

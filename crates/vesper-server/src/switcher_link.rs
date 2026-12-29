@@ -1,4 +1,4 @@
-//! Vesper Transept as the server uses it, wherever it runs ([`SwitcherLink`]): in this process
+//! Vesper Transept, and recording and streaming the screens, as the server uses them, wherever they run ([`SwitcherLink`]): in this process
 //! (`--one-process`, tests), or in the switcher program ([`crate::programs::switcher`]), which
 //! this one follows ([`RemoteSwitcher`]).
 //!
@@ -9,6 +9,7 @@
 use crate::display_link::Program;
 use crate::programs::told::{SWITCHER_EVENTS, SwitcherTold};
 use crate::programs::{self, remote::wait};
+use crate::switcher::gateways::Busy;
 use crate::switcher::{Service, streams, transept};
 use crate::transept_host::TranseptHost;
 use crate::{Shared, lock};
@@ -16,6 +17,7 @@ use protocol::{
     ApiError, NoticeLevel, ProgramRole, ServerMessage, TranseptInputSource, TranseptStatus,
     TranseptStreamsStatus, VerticalStatus,
 };
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
@@ -27,11 +29,11 @@ use vesper_programs::local::{self, Heard};
 /// How long the switcher may take to take restored settings (its engine stopped and started).
 const RESTORE: Duration = Duration::from_secs(60);
 
+/// ... to do a capture action (each stream or file may take a few seconds to be closed).
+const CAPTURE: Duration = Duration::from_secs(60);
+
 /// Why the engine doesn't run while its program is away.
 const STARTS_AGAIN: &str = "the server's livestream switcher isn't running now; it is started again by itself, with its settings as they were";
-
-/// The key of its notices.
-pub(crate) const NOTICE_KEY: &str = "transeptAgain";
 
 /// The switcher of this server.
 pub enum SwitcherLink {
@@ -83,13 +85,35 @@ impl SwitcherLink {
                     });
                 }
                 let s = s.clone();
-                tokio::task::spawn_blocking(move || s.start_saved(&s.transept.discovery()));
+                tokio::task::spawn_blocking(move || {
+                    let before = s.resume_screens();
+                    s.start_saved(before, &s.transept.discovery());
+                });
             }
             SwitcherLink::There(r) => r.bind(server, host),
         }
     }
 
-    /// Something streams or records (as last heard while its program is away: it goes on by
+    /// Runs a capture action of the show (Record / Stream). Blocking.
+    pub fn capture(&self, op: &model::CaptureOperation) -> Result<(), ApiError> {
+        match self {
+            SwitcherLink::Here(s) => s.gateways.run(op),
+            SwitcherLink::There(r) => {
+                wait(&r.rt, r.way.post::<()>("/switcher/capture", op, CAPTURE))
+            }
+        }
+    }
+
+    /// Whether a Vesper screen is recorded or streamed (as last heard while the program is
+    /// away: it goes on by itself).
+    pub fn screens(&self) -> Busy {
+        match self {
+            SwitcherLink::Here(s) => *s.gateways.busy().borrow(),
+            SwitcherLink::There(r) => lock(&r.known).screens,
+        }
+    }
+
+    /// Transept streams or records (as last heard while its program is away: it goes on by
     /// itself).
     pub fn busy(&self) -> bool {
         match self {
@@ -170,7 +194,8 @@ struct Known {
     here: bool,
     status: Option<TranseptStatus>,
     streams: TranseptStreamsStatus,
-    notice: Option<String>,
+    notices: BTreeMap<String, String>,
+    screens: Busy,
     /// The statuses the apps were told last.
     sent: Option<TranseptStatus>,
     sent_streams: Option<TranseptStreamsStatus>,
@@ -183,7 +208,7 @@ impl RemoteSwitcher {
     /// Followed from [`RemoteSwitcher::bind`] on.
     fn new(program: Program, data: &Path) -> Arc<RemoteSwitcher> {
         Arc::new(RemoteSwitcher {
-            way: programs::way(&program.client, "Transept's switcher"),
+            way: programs::way(&program.client, "The livestream switcher"),
             program,
             rt: Handle::current(),
             settings: data.join(transept::SETTINGS_FILE),
@@ -284,16 +309,18 @@ impl RemoteSwitcher {
             SwitcherTold::Now {
                 status,
                 streams,
-                notice,
+                notices,
+                screens,
             } => {
                 {
                     let mut k = lock(&self.known);
                     k.here = true;
                     k.status = Some(*status);
                     k.streams = *streams;
+                    k.screens = screens;
                 }
                 self.tell(sh);
-                self.notice(sh, notice);
+                self.notices(sh, notices);
             }
             SwitcherTold::Said(m) => match *m {
                 ServerMessage::TranseptChanged { transept } => {
@@ -308,7 +335,8 @@ impl RemoteSwitcher {
                     let _ = sh.events.send(Arc::new(m));
                 }
             },
-            SwitcherTold::Notice(n) => self.notice(sh, n),
+            SwitcherTold::Notices(n) => self.notices(sh, n),
+            SwitcherTold::Screens(b) => lock(&self.known).screens = b,
         }
     }
 
@@ -333,18 +361,16 @@ impl RemoteSwitcher {
         }
     }
 
-    /// Tells people `n`, or takes back what was told, when it is new.
-    fn notice(&self, sh: &Shared, n: Option<String>) {
-        {
-            let mut k = lock(&self.known);
-            if k.notice == n {
-                return;
-            }
-            k.notice.clone_from(&n);
+    /// Tells people what of `now` is new, and takes back what isn't told any more.
+    fn notices(&self, sh: &Shared, now: BTreeMap<String, String>) {
+        let was = std::mem::replace(&mut lock(&self.known).notices, now.clone());
+        for key in was.keys().filter(|k| !now.contains_key(*k)) {
+            sh.drop_notice(key);
         }
-        match n {
-            Some(m) => sh.notice_keyed(NoticeLevel::Warning, m, Some(NOTICE_KEY.into())),
-            None => sh.drop_notice(NOTICE_KEY),
+        for (key, m) in now {
+            if was.get(&key) != Some(&m) {
+                sh.notice_keyed(NoticeLevel::Warning, m, Some(key));
+            }
         }
     }
 

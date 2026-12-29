@@ -796,12 +796,14 @@ fn meaning(role: Role) -> &'static str {
         }
         Role::Display => {
             "The screens stopped and are starting again. Pictures and sound come back by \
-             themselves in a few seconds; a recording goes on in a new file."
+             themselves in a few seconds. A recording or stream of a screen goes on meanwhile, \
+             with the last picture and without sound."
         }
         Role::Switcher => {
-            "The livestream switcher stopped and is starting again. The livestream is cut off \
-             for a few seconds; what was live or recording goes on by itself, a recording in a \
-             second file. The room's sound and the screens go on."
+            "The livestream switcher, which also records and streams the screens, stopped and is \
+             starting again. Streams are cut off for a few seconds; what was live or recording \
+             goes on by itself, a recording in a second file. The room's sound and the screens \
+             go on."
         }
         Role::Control => "The server's control stopped and is starting again.",
     }

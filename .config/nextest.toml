@@ -22,7 +22,7 @@ filter = 'package(vesper-server) & test(/^programs_desk::the_(control|sound)/)'
 threads-required = "num-test-threads"
 
 [[profile.default.overrides]]
-filter = 'package(vesper-server) & test(/^programs_switcher::/)'
+filter = 'package(vesper-server) & test(/^(programs_switcher|programs_screens|lent_sync)::/)'
 test-group = 'on-air'
 threads-required = 4
 priority = 60

@@ -2169,7 +2169,16 @@ mod tests {
         fn write_documents(&self, _: Vec<DocChange>) -> Result<(), ApiError> {
             Ok(())
         }
-        fn notice(&self, _: String) {}
+        fn notice(&self, _: &'static str, _: String) {}
+        fn screen_pictures(&self, _: model::ScreenId) -> Option<Box<dyn crate::ScreenPictures>> {
+            None
+        }
+        fn screens(&self) -> Vec<crate::ScreenInfo> {
+            Vec::new()
+        }
+        fn zero(&self) -> std::time::Instant {
+            std::time::Instant::now()
+        }
         fn desk(&self) -> Option<Arc<dyn crate::Desk>> {
             None
         }

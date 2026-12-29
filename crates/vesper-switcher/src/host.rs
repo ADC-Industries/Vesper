@@ -8,9 +8,13 @@
 
 use super::transept::{DocChange, Documents};
 use idn_open_protocol::node::Node;
+use idn_open_protocol::shq::Plane;
+use model::ScreenId;
 use protocol::{ApiError, PatchTranseptSoundLevel, TranseptCantorMix};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use vesper_core::sound::ProgramSound;
 
 /// A GPU device to composite on.
@@ -52,6 +56,36 @@ pub trait ScreenPlace: Send {
     fn port(&self) -> Option<u16>;
 }
 
+/// One of the server's screens.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenInfo {
+    pub id: ScreenId,
+    pub name: String,
+    /// It is shown (not turned off in its settings).
+    pub on: bool,
+}
+
+/// A picture of a screen.
+pub struct ScreenPicture {
+    /// When it is shown.
+    pub shown: Instant,
+    pub width: usize,
+    pub height: usize,
+    /// The screen's pictures a second (numerator, denominator).
+    pub rate: (u32, u32),
+    /// Y', Cb, Cr (4:2:2, BT.709, limited range) and, from a transparent screen, its straight
+    /// alpha (full range).
+    pub planes: Vec<Plane>,
+}
+
+/// A screen's pictures as they come. Dropped by who took it when they stop.
+pub trait ScreenPictures: Send {
+    /// Waits up to `timeout` for the next one. (One that stands still comes again now and then;
+    /// none while nobody shows the screen.)
+    fn next(&mut self, timeout: Duration) -> Option<ScreenPicture>;
+}
+
 /// What the switcher needs of its server (see the module docs).
 pub trait Host: Send + Sync {
     /// Where the engine finds and announces sources, its GPU device, the machine's Node.
@@ -63,11 +97,20 @@ pub trait Host: Send + Sync {
     /// none to have).
     fn screen(&self, screen: &str) -> Option<Box<dyn ScreenPlace>>;
 
+    /// The pictures of `screen` from now on, every one of them (`None`: there are none to have).
+    fn screen_pictures(&self, screen: ScreenId) -> Option<Box<dyn ScreenPictures>>;
+
+    /// This server's screens, in order.
+    fn screens(&self) -> Vec<ScreenInfo>;
+
     /// `screen` is one of this server's screens.
     fn has_screen(&self, screen: &str) -> bool;
 
     /// Vesper's program sound from now on (`None`: there is none to have).
     fn program_sound(&self) -> Option<Box<dyn ProgramSound>>;
+
+    /// The instant the screens' frame grids are counted from.
+    fn zero(&self) -> Instant;
 
     // ---- the library ----
 
@@ -86,9 +129,9 @@ pub trait Host: Send + Sync {
 
     // ---- people ----
 
-    /// Tells the operators `message`: what became of the streams and the recording after the
-    /// switcher ended by itself.
-    fn notice(&self, message: String);
+    /// Tells the operators `message`, in place of the last one with the same `key`: what became
+    /// of the streams and recordings after the switcher ended by itself, or of a full disk.
+    fn notice(&self, key: &'static str, message: String);
 
     // ---- the sound desk ----
 

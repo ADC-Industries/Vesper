@@ -39,11 +39,11 @@
 //! - **Watcher** (a thread, once a second while anything runs): taps an engine started again,
 //!   reads the disk, works out health and alerts (a problem lasting [`ALERT_AFTER`]), and sends
 //!   `transeptStreamsChanged`.
-//! - **Not Vesper's screen gateways.** Screen recording and streaming (`gateways`,
-//!   `/api/v1/streaming`) stay separate: they record a Vesper screen with its own targets and
-//!   settings (`machine/streaming.json`); this records the switcher's program. Sharing the
-//!   targets would make one key list serve two products with different live states; only
-//!   the URL and key helpers are shared.
+//! - **Not Vesper's screen gateways.** Screen recording and streaming ([`crate::gateways`],
+//!   `/api/v1/streaming`) are separate, though in the same program: they record a Vesper
+//!   screen with its own targets and settings (`machine/streaming.json`); this records the
+//!   switcher's program. Sharing the targets would make one key list serve two products with
+//!   different live states; only the URL and key helpers are shared.
 
 use crate::again::{Again, Running};
 use crate::sound::TranseptSound;
@@ -235,7 +235,7 @@ pub struct TranseptStreams {
     durations: Mutex<HashMap<PathBuf, Known>>,
     stopped: AtomicBool,
     /// What the next start goes on from, should this program end by itself.
-    pub(crate) again: Again,
+    again: Arc<Again>,
 }
 
 /// What streams (to these destinations) or records, in words; `None` when nothing does.
@@ -560,11 +560,12 @@ fn worse(a: TranseptHealth, b: TranseptHealth) -> TranseptHealth {
 impl TranseptStreams {
     /// The streams of a data folder, with its saved settings (none when the file is missing
     /// or unreadable). Start its watcher with [`TranseptStreams::start`].
-    pub fn load(
+    pub(crate) fn load(
         data_dir: &Path,
         transept: Arc<Transept>,
         sound: Arc<TranseptSound>,
         events: broadcast::Sender<Arc<ServerMessage>>,
+        again: Arc<Again>,
     ) -> Self {
         let path = data_dir.join(SETTINGS_FILE);
         let stored = match std::fs::read(&path) {
@@ -589,7 +590,7 @@ impl TranseptStreams {
             }),
             durations: Mutex::new(HashMap::new()),
             stopped: AtomicBool::new(false),
-            again: Again::new(data_dir),
+            again,
         }
     }
 
@@ -817,6 +818,7 @@ impl TranseptStreams {
             *lock(&fed) = Instant::now();
             if let Some(p) = sound.picture_for_gateway(f) {
                 feed.send(&p);
+                sound.pictured(&feed, p.timecode);
             }
         })
     }
@@ -828,6 +830,7 @@ impl TranseptStreams {
         self.transept.tap(Feed::Vertical, move |f| {
             if let Some(p) = sound.picture_for_gateway(f) {
                 feed.send(&p);
+                sound.pictured(&feed, p.timecode);
             }
         })
     }

@@ -1,9 +1,12 @@
 //! What the display program lends ([`vesper_display::lent`]) as the others take it: Vesper's
-//! program sound for the desk and the stream's mix, and where a screen's pictures are. These
+//! program sound for the desk, the stream's mix and the screens' recordings and streams, a screen's
+//! pictures, and where they are. These
 //! go over IDN on this machine; the caption lines for the stream over the private connection. Nothing here holds sound back.
 
 use crate::cantor::{ProgramSound, SoundBlock};
+use crate::switcher::{ScreenPicture, ScreenPictures};
 use idn_open_protocol::input::{Input, InputConfig, InputEvent};
+use idn_open_protocol::shq::Fourcc;
 use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -38,6 +41,16 @@ impl Lender {
     /// A screen's pictures.
     pub fn screen(&self, id: model::ScreenId) -> Loan {
         self.follow(lent::screen_path(id))
+    }
+
+    /// A screen's pictures as they come.
+    pub fn pictures(&self, id: model::ScreenId) -> Pictures {
+        Pictures {
+            loan: self.screen(id),
+            input: None,
+            failed: None,
+            unknown: false,
+        }
     }
 
     /// Gives `on` each finished caption line from now on, until it says no more (`false`).
@@ -111,6 +124,74 @@ impl Loan {
 impl crate::switcher::ScreenPlace for Loan {
     fn port(&self) -> Option<u16> {
         Loan::port(self)
+    }
+}
+
+/// The instant of `timecode`: all of the server's programs count from one.
+fn instant(timecode: i64) -> Option<Instant> {
+    let since = Duration::from_nanos(timecode.max(0) as u64 * 100);
+    audio::epoch().checked_add(since)
+}
+
+/// A screen's pictures, every one of them. A new source is opened as soon as it is known.
+pub struct Pictures {
+    loan: Loan,
+    input: Option<(u64, Input)>,
+    failed: Option<Instant>,
+    /// Pictures came that aren't a screen's (said once).
+    unknown: bool,
+}
+
+impl ScreenPictures for Pictures {
+    fn next(&mut self, timeout: Duration) -> Option<ScreenPicture> {
+        let at = *self.loan.at.borrow();
+        if self.input.as_ref().map(|(s, _)| *s) != at.port.map(|_| at.source) {
+            self.input = None;
+            let port = (at.port).filter(|_| self.failed.is_none_or(|t| t.elapsed() >= AGAIN));
+            let Some(port) = port else {
+                std::thread::sleep(timeout.min(Duration::from_millis(10)));
+                return None;
+            };
+            let opened = Input::open(InputConfig {
+                receiver_name: "Vesper recording".into(),
+                audio_channels: Some(Vec::new()),
+                // (For a file: each picture, also on a machine that is behind.)
+                skip_late: false,
+                ..InputConfig::new(&format!("127.0.0.1:{port}"))
+            });
+            match opened {
+                Ok(i) => {
+                    self.input = Some((at.source, i));
+                    self.failed = None;
+                }
+                Err(e) => {
+                    tracing::warn!("a screen's pictures can't be received: {e}");
+                    self.failed = Some(Instant::now());
+                    return None;
+                }
+            }
+        }
+        let Some((_, input)) = &self.input else {
+            std::thread::sleep(timeout);
+            return None;
+        };
+        let Some(InputEvent::Video(v)) = input.recv(timeout) else {
+            return None;
+        };
+        let p = v.picture;
+        if !matches!(p.fourcc, Fourcc::Shq2 | Fourcc::Shq7) {
+            if !std::mem::replace(&mut self.unknown, true) {
+                tracing::warn!("a screen's pictures come as {:?}: not taken", p.fourcc);
+            }
+            return None;
+        }
+        Some(ScreenPicture {
+            shown: instant(v.header.timecode)?,
+            width: p.width,
+            height: p.height,
+            rate: (v.header.frame_rate_n, v.header.frame_rate_d),
+            planes: p.planes,
+        })
     }
 }
 
@@ -193,6 +274,7 @@ impl ProgramSound for Received {
             }
         }
         block.rate = a.header.sample_rate;
+        block.heard = instant(a.header.timecode);
         for (to, from) in [
             (&mut block.left, left),
             (&mut block.right, a.channels.get(1).unwrap_or(left)),
@@ -229,7 +311,7 @@ mod tests {
             frames: BLOCK,
             data: vec![n as f32; BLOCK * 2],
             heard_at: Instant::now(),
-            timecode: 0,
+            timecode: i64::from(n) * 100_000,
             sample: 0,
         };
         let mut got = SoundBlock::default();
@@ -260,6 +342,8 @@ mod tests {
                 // (Of the connecting.)
                 continue;
             }
+            let heard = got.heard.unwrap() - audio::epoch();
+            assert_eq!(heard, Duration::from_millis(10 * last as u64));
             late.push(lock(&sent)[last - 1].elapsed());
             whole.extend_from_slice(&got.left);
         }

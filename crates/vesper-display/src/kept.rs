@@ -7,8 +7,7 @@
 //! - [`SHOW`]: what control sent, as it was sent ([`ToDisplay`] lines): fonts, discovery
 //!   server, the documents, the state, the signage. Written at once when the first change
 //!   comes, then at most every [`EVERY`].
-//! - [`NOW`]: what goes on by itself: where each play is, the recording and the streams, and
-//!   the [`Guard`]. Written when it changes, and every [`ALIVE`] as a sign of life.
+//! - [`NOW`]: what goes on by itself: where each play is, and the [`Guard`]. Written when it changes, and every [`ALIVE`] as a sign of life.
 //!
 //! The next run ([`read`]) takes them as if control had sent them. A video goes on where it
 //! would be by now, as the clock is the machine's.
@@ -22,7 +21,7 @@ use crate::bundle::{Bundle, Doc, DocRef};
 use crate::show::ShowState;
 use crate::signage::Programme;
 use crate::wire::{PlayNow, Show, ToDisplay};
-use model::{AudioDeviceConfig, DocumentKind, ScreenId};
+use model::{AudioDeviceConfig, DocumentKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -40,22 +39,6 @@ const EVERY: Duration = Duration::from_millis(250);
 const ALIVE: Duration = Duration::from_secs(1);
 /// A run that ends within this of putting something new on may have died of it.
 const EARLY: Duration = Duration::from_secs(10);
-
-/// What it recorded and streamed.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Captures {
-    /// The recorded screen.
-    pub recording: Option<ScreenId>,
-    /// Stream targets, and the screen each gets.
-    pub streams: Vec<(String, ScreenId)>,
-}
-
-impl Captures {
-    /// There are any.
-    pub fn any(&self) -> bool {
-        self.recording.is_some() || !self.streams.is_empty()
-    }
-}
 
 /// Keeps a show that kills the display from doing so for ever (see the [module docs](self)).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -143,7 +126,6 @@ struct Now {
     alive: u64,
     shown: u64,
     plays: Vec<PlayNow>,
-    captures: Captures,
     guard: Guard,
 }
 
@@ -151,7 +133,6 @@ struct Now {
 pub struct Before {
     /// As control sent it.
     pub told: Vec<ToDisplay>,
-    pub captures: Captures,
     pub guard: Guard,
 }
 
@@ -209,7 +190,6 @@ pub fn read(folder: &Path) -> Option<Before> {
     }
     Some(Before {
         told,
-        captures: now.captures,
         guard: now.guard,
     })
 }
@@ -227,7 +207,7 @@ enum Keep {
     Signage(Box<Programme>),
     Fonts(Vec<PathBuf>),
     Discovery(Option<String>),
-    Now(Vec<PlayNow>, Captures, Guard),
+    Now(Vec<PlayNow>, Guard),
 }
 
 /// The thread that writes the files: nobody waits for the disk.
@@ -267,8 +247,8 @@ impl Keeper {
         self.send(Keep::Discovery(server));
     }
 
-    pub fn now(&self, plays: &[PlayNow], captures: Captures, guard: &Guard) {
-        self.send(Keep::Now(plays.to_vec(), captures, guard.clone()));
+    pub fn now(&self, plays: &[PlayNow], guard: &Guard) {
+        self.send(Keep::Now(plays.to_vec(), guard.clone()));
     }
 }
 
@@ -367,9 +347,9 @@ fn write(folder: &Path, rx: &Receiver<Keep>) {
                     all.discovery = Some(d);
                     show_due = true;
                 }
-                Keep::Now(plays, captures, guard) => {
-                    if (&plays, &captures, &guard) != (&now.plays, &now.captures, &now.guard) {
-                        (now.plays, now.captures, now.guard) = (plays, captures, guard);
+                Keep::Now(plays, guard) => {
+                    if (&plays, &guard) != (&now.plays, &now.guard) {
+                        (now.plays, now.guard) = (plays, guard);
                         now_due = true;
                     }
                 }
@@ -452,14 +432,10 @@ mod tests {
         };
         k.discovery(Some("site".into()));
         k.show(bundle.clone());
-        let captures = Captures {
-            recording: Some(uuid::Uuid::from_u128(1).into()),
-            streams: Vec::new(),
-        };
-        k.now(&[], captures.clone(), &Guard::default());
+        k.now(&[], &Guard::default());
         let end = Instant::now() + Duration::from_secs(5);
         let b = loop {
-            if let Some(b) = read(dir.path()).filter(|b| b.captures == captures) {
+            if let Some(b) = read(dir.path()) {
                 break b;
             }
             assert!(Instant::now() < end, "written");

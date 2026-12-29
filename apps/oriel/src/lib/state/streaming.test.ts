@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ServerInfo, StreamingSettings, StreamTarget } from "$protocol";
 import { RestClient, type Connection } from "@vesper/client";
 import { session } from "./session.svelte";
+import { sitePage } from "./site.svelte";
 import { streaming } from "./streaming.svelte";
 
 const SERVER: ServerInfo = { id: "srv", name: "Booth", version: "0.1.0", protocolVersion: 1, capabilities: ["streaming"], auth: "local" };
@@ -66,5 +67,40 @@ describe("streaming state (F10-2)", () => {
     release(settings(target("t1", "Platform A")));
     await loading;
     expect(streaming.settings).toBeNull();
+  });
+});
+
+describe("starting needs the operator role", () => {
+  /** A connection that refuses the first `refusals` starts; what was asked and told. */
+  function guarded(refusals: number) {
+    const sent: string[] = [];
+    const told: string[] = [];
+    const fetch = (async (url: string, init?: RequestInit) => {
+      const path = new URL(url).pathname.replace("/api/v1", "");
+      sent.push(`${init?.method ?? "GET"} ${path}`);
+      if (path === "/recording/start" && refusals-- > 0) return new Response(JSON.stringify({ error: { code: "forbidden", message: "sign in as a site user first" } }), { status: 403 });
+      return new Response(JSON.stringify({ streams: [], recording: null }), { status: 200 });
+    }) as unknown as typeof globalThis.fetch;
+    const rest = new RestClient({ baseUrl: "http://192.0.2.5:5555", token: () => null, fetch });
+    session.server = SERVER;
+    session.conn = { rest, pushNotice: (_: string, m: string) => told.push(m) } as unknown as Connection;
+    return { starts: () => sent.filter((s) => s === "POST /recording/start").length, told };
+  }
+  afterEach(() => vi.restoreAllMocks());
+
+  it("asks for the sign-in on a 403 and starts again", async () => {
+    const unlock = vi.spyOn(sitePage, "unlockFor").mockResolvedValue(true);
+    const c = guarded(1);
+    expect(await streaming.startRecording()).toBe(true);
+    expect([unlock.mock.calls.length, c.starts(), c.told.length]).toEqual([1, 2, 0]);
+    expect(streaming.busy).toBe(false);
+  });
+
+  it("starts nothing when the sign-in is closed", async () => {
+    vi.spyOn(sitePage, "unlockFor").mockResolvedValue(false);
+    const c = guarded(1);
+    expect(await streaming.startRecording()).toBe(false);
+    expect([c.starts(), c.told.length]).toEqual([1, 0]);
+    expect(streaming.busy).toBe(false);
   });
 });

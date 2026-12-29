@@ -1,17 +1,14 @@
-//! Recording and streaming a screen through IDN's gateway (`idn_ffmpeg::gateway`): see
-//! `docs/RECORD-STREAM-PLAN.md`.
+//! Recording and streaming a Vesper screen through IDN's gateway (`idn_ffmpeg::gateway`): see
+//! `docs/RECORD-STREAM-PLAN.md`. (Transept's program has its own: [`crate::streams`].)
 //!
 //! - **Jobs.** The recording and each running stream target is a job with a [`Gateway`] of
 //!   its own (one encode each; stopping one closes its gateway and waits for the file's
 //!   trailer or the stream's last packets, so nothing else is disturbed).
-//! - **Feeds.** Every screen that has jobs has one feed: a thread on the screen's frame grid
-//!   (the timecodes its outputs stamp) that converts each new frame of the screen once to
-//!   4:2:2 Y'CbCr planes (BT.709 limited range: the output crate's UYVY conversion) and
-//!   hands it to every job of the screen, and the program audio from a master-bus tap
-//!   ([`crate::sound::spawn_embedded_audio`], blocks sent when heard), on the same scale.
-//!   The feed stops when the screen's last job goes.
+//! - **Feeds.** Every screen that has jobs has one [`feed`], which gives them its pictures and
+//!   the program sound, whatever becomes of the program that shows and plays them. The feed
+//!   stops when the screen's last job goes.
 //! - **Disk.** A recording refuses to start under `minFreeGb` free in its folder; while it
-//!   runs, the feed checks every 5 s and stops it (a warning notice) under half of that. The
+//!   runs, it is checked every 5 s and stopped (a warning notice) under half of that. The
 //!   check runs on a thread of its own, one at a time, without the gateways' lock (a stalled
 //!   network folder blocks only that thread); the status shows its last reading. Starting
 //!   and splitting the recording make, name and open its files without the gateways' lock
@@ -19,35 +16,36 @@
 //!   busy, "the recordings folder is not answering"), so a stalled folder holds up only that
 //!   request and that folder, never the status, the streams, the settings or a start in
 //!   another folder.
-//! - **Server stop.** [`Gateways::shutdown`] is called by the server's shutdown before the
-//!   render thread stops: files are finished, streams closed. Feed threads hold the server's
-//!   state only for a moment each tick, so it is never dropped (and the feeds joined) there.
+//! - **The end.** [`Gateways::shutdown`] finishes the files and closes the streams. What a
+//!   crash ended goes on at the next start ([`crate::again`]).
 //! - **Secrets.** Stream keys and SRT URLs are kept in `machine/streaming.json` (owner-only
 //!   on Unix; not in settings backups) and never logged or sent back: status and logs use
 //!   the target's name and the gateway's redacted description.
 
-use crate::display::DisplaySide;
-use crate::lock;
+mod feed;
+
+use crate::again::{Again, Screens, WentOn};
+use crate::host::{Host, ScreenInfo};
+use feed::{Feed, HOLD};
 use idn_ffmpeg::gateway::{Container, Destination, Gateway, State, StreamSettings};
-use idn_open_protocol::api::TappedFrame;
 use idn_open_protocol::codec::Codec;
-use idn_open_protocol::shq::{Fourcc, Plane};
 use media::sending::{
     encoder_for, file_safe, name_of, redact_srt, server_of, srt_has_hidden_value, stamp,
     unredact_srt, written_to,
 };
 use model::ScreenId;
 use protocol::{
-    ErrorCode, GatewayState, NoticeLevel, RecordingContainer, RecordingSettings, RecordingStatus,
+    ApiError, ErrorCode, GatewayState, RecordingContainer, RecordingSettings, RecordingStatus,
     StreamCodec, StreamEncoder, StreamKind, StreamStatus, StreamTarget, StreamingSettings,
     StreamingStatus,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
-use std::thread::JoinHandle;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::watch;
+use vesper_core::lock;
 
 /// Longest name of a stream target.
 const MAX_NAME: usize = 64;
@@ -58,11 +56,29 @@ pub const RECORDINGS_DIR: &str = "recordings";
 /// Most stream targets.
 pub const MAX_TARGETS: usize = 16;
 
-/// A request the gateways refuse: an API error code and message.
-pub type GwError = (ErrorCode, String);
+/// The key of the notice that a full disk ended the recording.
+const DISK_NOTICE: &str = "recording-disk";
+/// How long the end of the program waits for the recording's file.
+const FINISH: Duration = Duration::from_secs(10);
 
-fn bad(msg: impl Into<String>) -> GwError {
-    (ErrorCode::BadRequest, msg.into())
+fn bad(msg: impl Into<String>) -> ApiError {
+    ApiError::new(ErrorCode::BadRequest, msg)
+}
+
+fn conflict(msg: impl Into<String>) -> ApiError {
+    ApiError::new(ErrorCode::Conflict, msg)
+}
+
+fn no_target() -> ApiError {
+    ApiError::new(ErrorCode::NotFound, "no such target")
+}
+
+/// Whether a screen is recorded and streamed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Busy {
+    pub recording: bool,
+    pub streaming: bool,
 }
 
 /// What `machine/streaming.json` holds (keys included).
@@ -102,38 +118,24 @@ struct Stream {
     started_at: u64,
 }
 
-/// A screen's feed: its jobs' gateways and the threads that feed them.
-struct Feed {
-    sinks: Arc<Mutex<Vec<Arc<Gateway>>>>,
-    stop: Arc<AtomicBool>,
-    video: Option<JoinHandle<()>>,
-    audio: Option<JoinHandle<()>>,
-}
-
-impl Feed {
-    fn shutdown(mut self) {
-        self.stop.store(true, Ordering::Release);
-        let me = std::thread::current().id();
-        for h in [self.video.take(), self.audio.take()].into_iter().flatten() {
-            // Never on a feed's own thread (it would join itself); it stops on its own.
-            if h.thread().id() != me {
-                let _ = h.join();
-            }
-        }
-    }
-}
-
 #[derive(Default)]
 struct Inner {
     stored: Stored,
     recording: Option<Recording>,
     streams: HashMap<String, Stream>,
     feeds: HashMap<ScreenId, Feed>,
+    /// The program ends: nothing starts any more.
+    stopped: bool,
 }
 
-/// The box's recording and streams.
+/// The box's recording and streams of its screens.
 pub struct Gateways {
+    me: Weak<Gateways>,
     data_dir: PathBuf,
+    /// The server ([`Gateways::start`]).
+    host: OnceLock<Arc<dyn Host>>,
+    again: Arc<Again>,
+    busy: watch::Sender<Busy>,
     inner: Mutex<Inner>,
     /// The folders a start or split is using right now (without `inner`): one at a time per
     /// folder, so a folder that stopped answering holds up only itself (R1-1).
@@ -157,11 +159,9 @@ impl Drop for FolderClaim<'_> {
 }
 
 /// The answer to a start or split while another one still waits on the same folder.
-fn folder_busy() -> GwError {
-    (
-        ErrorCode::Conflict,
-        "the recordings folder is not answering: a start or split there is still waiting on it"
-            .to_string(),
+fn folder_busy() -> ApiError {
+    conflict(
+        "the recordings folder is not answering: a start or split there is still waiting on it",
     )
 }
 
@@ -170,18 +170,6 @@ fn unix_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-/// 100 ns units since the Unix epoch of the process's audio epoch (timecode 0).
-fn epoch_unix_100ns() -> i64 {
-    static BASE: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
-    *BASE.get_or_init(|| {
-        let now_unix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos() as i64 / 100)
-            .unwrap_or(0);
-        now_unix - audio::timecode(Instant::now())
-    })
 }
 
 fn codec_of(c: StreamCodec) -> Codec {
@@ -234,7 +222,7 @@ fn send_url(t: &StreamTarget) -> String {
     }
 }
 
-fn check_rates(mbps: f64, kbps: u32, max_mbps: f64, max_kbps: u32) -> Result<(), GwError> {
+fn check_rates(mbps: f64, kbps: u32, max_mbps: f64, max_kbps: u32) -> Result<(), ApiError> {
     if !(0.5..=max_mbps).contains(&mbps) {
         return Err(bad(format!("videoMbps must be 0.5–{max_mbps}")));
     }
@@ -244,7 +232,7 @@ fn check_rates(mbps: f64, kbps: u32, max_mbps: f64, max_kbps: u32) -> Result<(),
     Ok(())
 }
 
-fn check_recording(r: &RecordingSettings) -> Result<(), GwError> {
+fn check_recording(r: &RecordingSettings) -> Result<(), ApiError> {
     check_rates(r.video_mbps, r.audio_kbps, 100.0, 512)?;
     if r.split_minutes > 24 * 60 {
         return Err(bad("splitMinutes must be at most 1440"));
@@ -261,7 +249,7 @@ fn check_recording(r: &RecordingSettings) -> Result<(), GwError> {
     Ok(())
 }
 
-fn check_target(t: &StreamTarget) -> Result<(), GwError> {
+fn check_target(t: &StreamTarget) -> Result<(), ApiError> {
     let name = t.name.trim();
     if name.is_empty() || name.chars().count() > MAX_NAME {
         return Err(bad("name must be 1–64 characters"));
@@ -305,7 +293,7 @@ fn map_state(s: &State) -> (GatewayState, Option<String>) {
 
 impl Gateways {
     /// Runs a capture action's operation (Record / Stream).
-    pub fn run(&self, d: &Arc<DisplaySide>, op: &model::CaptureOperation) -> Result<(), String> {
+    pub fn run(&self, op: &model::CaptureOperation) -> Result<(), ApiError> {
         use model::CaptureOperation as Op;
         let targets = |target: &Option<String>| -> Vec<String> {
             match target {
@@ -314,31 +302,21 @@ impl Gateways {
             }
         };
         let mut why = Vec::new();
+        let mut failed = |r: Result<(), ApiError>| why.extend(r.err().map(|e| e.message));
         match op {
-            Op::StartRecording => {
-                if let Err((_, e)) = self.start_recording(d, None) {
-                    why.push(e);
-                }
-            }
-            Op::StopRecording => {
-                if let Err((_, e)) = self.stop_recording() {
-                    why.push(e);
-                }
-            }
+            Op::StartRecording => failed(self.start_recording(None).map(drop)),
+            Op::StopRecording => failed(self.stop_recording()),
             Op::StartStream { target } => {
                 for t in targets(target) {
-                    if let Err((_, e)) = self.start_stream(d, &t, None) {
-                        why.push(e);
-                    }
+                    failed(self.start_stream(&t, None).map(drop));
                 }
             }
             Op::StopStream { target } => {
                 for t in targets(target) {
+                    let stopped = self.stop_stream(&t);
                     // Stopping every stream: a target that isn't streaming is fine.
-                    if let Err((_, e)) = self.stop_stream(&t)
-                        && target.is_some()
-                    {
-                        why.push(e);
+                    if target.is_some() {
+                        failed(stopped);
                     }
                 }
             }
@@ -353,12 +331,12 @@ impl Gateways {
         if why.is_empty() {
             Ok(())
         } else {
-            Err(why.join("; "))
+            Err(conflict(why.join("; ")))
         }
     }
 
-    /// The gateways of a data folder, with its saved settings.
-    pub fn load(data_dir: &Path) -> Gateways {
+    /// The gateways of a data folder, with its saved settings. What runs is kept in `again`.
+    pub(crate) fn load(data_dir: &Path, again: Arc<Again>) -> Arc<Gateways> {
         let path = data_dir.join(SETTINGS_FILE);
         let stored = match std::fs::read(&path) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
@@ -370,24 +348,93 @@ impl Gateways {
             }),
             Err(_) => Stored::default(),
         };
-        Gateways {
+        Arc::new_cyclic(|me| Gateways {
+            me: me.clone(),
             data_dir: data_dir.to_path_buf(),
+            host: OnceLock::new(),
+            again,
+            busy: watch::Sender::default(),
             inner: Mutex::new(Inner {
                 stored,
                 ..Inner::default()
             }),
             files: Mutex::new(Vec::new()),
-        }
+        })
     }
 
-    fn save(&self, stored: &Stored) -> Result<(), GwError> {
+    /// Gives them the server, whose screens they are.
+    pub(crate) fn start(&self, host: Arc<dyn Host>) {
+        let _ = self.host.set(host);
+    }
+
+    fn screens(&self) -> Vec<ScreenInfo> {
+        self.host.get().map(|h| h.screens()).unwrap_or_default()
+    }
+
+    /// Whether anything is recorded or streamed, and each change of it.
+    pub fn busy(&self) -> watch::Receiver<Busy> {
+        self.busy.subscribe()
+    }
+
+    /// What runs changed: kept for a start after a crash, and told.
+    fn changed(&self) {
+        // (Under the lock: of two changes the later one is kept.)
+        let g = lock(&self.inner);
+        let mut streams: Vec<_> = (g.streams.iter())
+            .map(|(id, s)| (id.clone(), s.screen))
+            .collect();
+        streams.sort();
+        let busy = Busy {
+            recording: g.recording.is_some(),
+            streaming: !streams.is_empty(),
+        };
+        self.again.keep_screens(Screens {
+            recording: g.recording.as_ref().map(|r| r.screen),
+            streams,
+        });
+        self.busy
+            .send_if_modified(|b| std::mem::replace(b, busy) != busy);
+    }
+
+    /// Goes on with what a crash ended: the streams, and the recording in a new file.
+    pub(crate) fn go_on(&self, was: &Screens) -> WentOn {
+        let failed = |what: &str, e: ApiError| {
+            tracing::warn!("a screen's {what} wasn't started again: {}", e.message);
+        };
+        let mut w = WentOn::default();
+        // (A recording has nobody waiting for it; a stream's viewers wait.)
+        for (id, screen) in &was.streams {
+            match self.start_stream(id, Some(*screen)) {
+                Ok(s) => {
+                    let name = s.streams.into_iter().find(|s| s.id == *id);
+                    w.live.push(name.map(|s| s.name).unwrap_or_default());
+                }
+                Err(e) => {
+                    failed("stream", e);
+                    w.not_live += 1;
+                }
+            }
+        }
+        if let Some(screen) = was.recording {
+            let started = self.start_recording(Some(screen));
+            w.records = Some(started.is_ok());
+            if let Err(e) = started {
+                failed("recording", e);
+            }
+        }
+        w
+    }
+
+    fn save(&self, stored: &Stored) -> Result<(), ApiError> {
         let path = self.data_dir.join(SETTINGS_FILE);
-        let io = |e: std::io::Error| (ErrorCode::Internal, format!("saving the settings: {e}"));
+        let io = |e: std::io::Error| {
+            ApiError::new(ErrorCode::Internal, format!("saving the settings: {e}"))
+        };
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(io)?;
         }
-        let bytes =
-            serde_json::to_vec_pretty(stored).map_err(|e| (ErrorCode::Internal, e.to_string()))?;
+        let bytes = serde_json::to_vec_pretty(stored)
+            .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?;
         // The stream keys: readable by the server's account only, from the first byte.
         vesper_core::fs::write_atomic_private(&path, &bytes).map_err(io)?;
         Ok(())
@@ -413,7 +460,7 @@ impl Gateways {
 
     /// `PUT /streaming/recording`: applies to the next recording (a running one keeps its
     /// settings).
-    pub fn set_recording(&self, mut r: RecordingSettings) -> Result<StreamingSettings, GwError> {
+    pub fn set_recording(&self, mut r: RecordingSettings) -> Result<StreamingSettings, ApiError> {
         check_recording(&r)?;
         r.folder = r
             .folder
@@ -430,7 +477,7 @@ impl Gateways {
     }
 
     /// `POST /streaming/targets`.
-    pub fn add_target(&self, mut t: StreamTarget) -> Result<StreamTarget, GwError> {
+    pub fn add_target(&self, mut t: StreamTarget) -> Result<StreamTarget, ApiError> {
         t.id = format!("t{}", uuid::Uuid::new_v4().simple());
         t.name = t.name.trim().to_string();
         t.url = t.url.trim().to_string();
@@ -459,10 +506,10 @@ impl Gateways {
     /// `""` to save it without one), hidden SRT values are refused (they never leave the box
     /// for a server nobody entered them for). A running stream keeps going with its old
     /// settings until restarted.
-    pub fn update_target(&self, id: &str, mut t: StreamTarget) -> Result<StreamTarget, GwError> {
+    pub fn update_target(&self, id: &str, mut t: StreamTarget) -> Result<StreamTarget, ApiError> {
         let mut g = lock(&self.inner);
         let Some(i) = g.stored.targets.iter().position(|x| x.id == id) else {
-            return Err((ErrorCode::NotFound, "no such target".into()));
+            return Err(no_target());
         };
         let old = &g.stored.targets[i];
         t.id = old.id.clone();
@@ -504,13 +551,13 @@ impl Gateways {
     }
 
     /// `DELETE /streaming/targets/{id}` (a running stream is stopped first).
-    pub fn delete_target(&self, id: &str) -> Result<(), GwError> {
+    pub fn delete_target(&self, id: &str) -> Result<(), ApiError> {
         if lock(&self.inner).streams.contains_key(id) {
             self.stop_stream(id)?;
         }
         let mut g = lock(&self.inner);
         let Some(i) = g.stored.targets.iter().position(|x| x.id == id) else {
-            return Err((ErrorCode::NotFound, "no such target".into()));
+            return Err(no_target());
         };
         let mut next = g.stored.clone();
         next.targets.remove(i);
@@ -519,91 +566,66 @@ impl Gateways {
         Ok(())
     }
 
-    /// The screen to use: `asked`, else the setting's, else the first enabled screen; it must
-    /// be running.
+    /// The screen to use: `asked`, else the setting's, else the first one that is on; it must
+    /// be on.
     fn pick_screen(
-        shared: &DisplaySide,
+        screens: &[ScreenInfo],
         asked: Option<ScreenId>,
         setting: Option<ScreenId>,
-    ) -> Result<(ScreenId, String), GwError> {
-        let screens = shared.screens();
+    ) -> Result<ScreenInfo, ApiError> {
         let want = asked.or(setting);
-        let rt = match want {
-            Some(id) => screens.iter().find(|r| r.id == id),
-            None => screens.first(),
+        let mut on = screens.iter().filter(|s| s.on);
+        let picked = match want {
+            Some(id) => on.find(|s| s.id == id),
+            None => on.next(),
         };
-        match rt {
-            Some(rt) => Ok((rt.id, rt.screen().name)),
+        match picked {
+            Some(s) => Ok(s.clone()),
             None if want.is_some() => Err(bad("that screen isn't running (missing or disabled)")),
-            None => Err((
-                ErrorCode::Conflict,
-                "there is no screen to record or stream".into(),
-            )),
+            None => Err(conflict("there is no screen to record or stream")),
         }
     }
 
     /// Adds `gw` to `screen`'s feed, starting it when it's the first job there.
-    fn attach(inner: &mut Inner, shared: &Arc<DisplaySide>, screen: ScreenId, gw: &Arc<Gateway>) {
-        if let Some(f) = inner.feeds.get(&screen) {
-            lock(&f.sinks).push(gw.clone());
-            return;
+    fn attach(
+        &self,
+        inner: &mut Inner,
+        screen: ScreenId,
+        gw: &Arc<Gateway>,
+    ) -> Result<(), ApiError> {
+        if inner.stopped {
+            return Err(ApiError::new(
+                ErrorCode::Unavailable,
+                "the server is stopping",
+            ));
         }
-        let sinks = Arc::new(Mutex::new(vec![gw.clone()]));
-        let stop = Arc::new(AtomicBool::new(false));
-        let video = {
-            let (w, s, k) = (Arc::downgrade(shared), stop.clone(), sinks.clone());
-            std::thread::Builder::new()
-                .name("gateway feed".into())
-                .spawn(move || feed_video(w, screen, k, s))
-                .map_err(|e| tracing::error!("cannot start the gateway feed: {e}"))
-                .ok()
-        };
-        let audio = crate::sound::spawn_embedded_audio(
-            "gateway",
-            &shared.sound,
-            Box::new(GatewayAudio {
-                sinks: sinks.clone(),
-                sent: 0,
-            }),
-            Arc::new(crate::sound::OutputAudio::default()),
-            Arc::new(AtomicU32::new(0)),
-            Arc::new(AtomicU64::new(33_333_333)),
-            stop.clone(),
-        )
-        .map_err(|e| tracing::error!("cannot start the gateway's sound: {e}"))
-        .ok();
-        inner.feeds.insert(
-            screen,
-            Feed {
-                sinks,
-                stop,
-                video,
-                audio,
-            },
-        );
+        if let Some(f) = inner.feeds.get(&screen) {
+            f.add(gw);
+            return Ok(());
+        }
+        let host = self
+            .host
+            .get()
+            .ok_or_else(|| ApiError::new(ErrorCode::Unavailable, "the server is still starting"))?;
+        let f = Feed::start(host, screen, self.me.clone())?;
+        f.add(gw);
+        inner.feeds.insert(screen, f);
+        Ok(())
     }
 
     /// Takes `gw` out of `screen`'s feed; returns the feed to shut down when it was the last.
     fn detach(inner: &mut Inner, screen: ScreenId, gw: &Arc<Gateway>) -> Option<Feed> {
-        let f = inner.feeds.get(&screen)?;
-        let mut s = lock(&f.sinks);
-        s.retain(|g| !Arc::ptr_eq(g, gw));
-        let empty = s.is_empty();
-        drop(s);
-        if empty {
+        if inner.feeds.get(&screen)?.remove(gw) {
             inner.feeds.remove(&screen)
         } else {
             None
         }
     }
 
-    fn new_gateway(codec: StreamCodec) -> Result<(Arc<Gateway>, Codec), GwError> {
+    fn new_gateway(codec: StreamCodec) -> Result<(Arc<Gateway>, Codec), ApiError> {
         let c = codec_of(codec);
         let Some((ff, _)) = encoder_for(c) else {
-            return Err((
-                ErrorCode::Conflict,
-                format!("this box has no {} encoder", c.name()),
-            ));
+            return Err(conflict(format!("this box has no {} encoder", c.name())));
         };
         let gw = Arc::new(Gateway::new(ff));
         gw.set_rate(media::AUDIO_RATE);
@@ -629,12 +651,8 @@ impl Gateways {
     }
 
     /// `POST /recording/start`.
-    pub fn start_recording(
-        &self,
-        shared: &Arc<DisplaySide>,
-        screen: Option<ScreenId>,
-    ) -> Result<StreamingStatus, GwError> {
-        let busy = || (ErrorCode::Conflict, "already recording".to_string());
+    pub fn start_recording(&self, screen: Option<ScreenId>) -> Result<StreamingStatus, ApiError> {
+        let busy = || conflict("already recording");
         let (r, folder) = {
             let g = lock(&self.inner);
             if g.recording.is_some() {
@@ -650,16 +668,16 @@ impl Gateways {
         let _files = self.claim_folder(&folder).ok_or_else(folder_busy)?;
         // The folder is made and measured without the lock (a slow network folder).
         std::fs::create_dir_all(&folder).map_err(|e| {
-            (
+            ApiError::new(
                 ErrorCode::Internal,
                 format!("cannot create the recordings folder: {e}"),
             )
         })?;
         let min_free = (r.min_free_gb * 1e9) as u64;
-        let measured = vesper_codex::disk::space(&folder).map(|s| s.available).ok();
+        let measured = vesper_core::disk::space(&folder).map(|s| s.available).ok();
         let free = measured.unwrap_or(u64::MAX);
         if free < min_free {
-            return Err((
+            return Err(ApiError::new(
                 ErrorCode::InsufficientStorage,
                 format!(
                     "only {:.1} GB free in the recordings folder (at least {:.1} GB needed)",
@@ -669,13 +687,13 @@ impl Gateways {
             ));
         }
         // The file is named and opened without the lock too (H05-2).
-        let (screen, screen_name) = Self::pick_screen(shared, screen, r.screen)?;
+        let screen = Self::pick_screen(&self.screens(), screen, r.screen)?;
         let (gw, codec) = Self::new_gateway(r.codec)?;
         let container = match r.container {
             RecordingContainer::Mp4 => Container::Mp4,
             RecordingContainer::Mkv => Container::Mkv,
         };
-        let file = Self::file_name(&folder, &screen_name, r.container);
+        let file = Self::file_name(&folder, &screen.name, r.container);
         let settings = StreamSettings {
             codec,
             video_mbps: r.video_mbps,
@@ -688,21 +706,24 @@ impl Gateways {
                 settings.clone(),
                 false,
             )
-            .map_err(|e| (ErrorCode::Conflict, format!("cannot record: {e}")))?;
+            .map_err(|e| conflict(format!("cannot record: {e}")))?;
         if r.split_minutes > 0 {
             gw.set_split(dest, u64::from(r.split_minutes) * 60, 0);
         }
         {
             let mut g = lock(&self.inner);
-            if g.recording.is_some() {
+            let attached = match &g.recording {
+                Some(_) => Err(busy()),
+                None => self.attach(&mut g, screen.id, &gw),
+            };
+            if let Err(e) = attached {
                 drop(g);
                 gw.close(Duration::from_secs(1));
-                return Err(busy());
+                return Err(e);
             }
-            Self::attach(&mut g, shared, screen, &gw);
-            tracing::info!(screen = %screen_name, file = %file.display(), "recording started");
+            tracing::info!(screen = %screen.name, file = %file.display(), "recording started");
             g.recording = Some(Recording {
-                screen,
+                screen: screen.id,
                 gw,
                 settings,
                 dest,
@@ -716,25 +737,29 @@ impl Gateways {
                 free: Arc::new(AtomicU64::new(measured.unwrap_or(0))),
             });
         }
-        Ok(self.status(shared))
+        self.changed();
+        Ok(self.status())
     }
 
     /// `POST /recording/stop`: the file is finished (trailer written) before this returns.
-    pub fn stop_recording(&self) -> Result<(), GwError> {
+    pub fn stop_recording(&self) -> Result<(), ApiError> {
         self.stop_recording_of(None)
     }
 
     /// Stops the recording (only the one encoded by `only`, when given).
-    fn stop_recording_of(&self, only: Option<&Weak<Gateway>>) -> Result<(), GwError> {
-        let (rec, feed) = {
+    fn stop_recording_of(&self, only: Option<&Weak<Gateway>>) -> Result<(), ApiError> {
+        let rec = {
             let mut g = lock(&self.inner);
             let wanted = |r: &Recording| only.is_none_or(|w| std::ptr::eq(w.as_ptr(), &*r.gw));
             let Some(rec) = g.recording.take_if(|r| wanted(r)) else {
-                return Err((ErrorCode::Conflict, "not recording".into()));
+                return Err(conflict("not recording"));
             };
-            let feed = Self::detach(&mut g, rec.screen, &rec.gw);
-            (rec, feed)
+            rec
         };
+        self.changed();
+        // (What is shown now is on its way: it belongs in the file.)
+        std::thread::sleep(HOLD);
+        let feed = Self::detach(&mut lock(&self.inner), rec.screen, &rec.gw);
         if let Some(f) = feed {
             f.shutdown();
         }
@@ -746,23 +771,16 @@ impl Gateways {
     }
 
     /// `POST /recording/split`: closes the file and goes on in a new one.
-    pub fn split_recording(&self, shared: &Arc<DisplaySide>) -> Result<StreamingStatus, GwError> {
-        self.split_with(|screen| {
-            shared
-                .screens()
-                .iter()
-                .find(|r| r.id == screen)
-                .map(|r| r.screen().name)
-                .unwrap_or_default()
-        })?;
-        Ok(self.status(shared))
+    pub fn split_recording(&self) -> Result<StreamingStatus, ApiError> {
+        self.split_with(|screen| name_in(&self.screens(), screen))?;
+        Ok(self.status())
     }
 
     /// Splits the recording (`screen_name`: the name of its screen). The new file is named
     /// and opened, and the old one closed, without the gateways' lock (H05-2: a stalled
     /// network folder holds up only this request).
-    fn split_with(&self, screen_name: impl FnOnce(ScreenId) -> String) -> Result<(), GwError> {
-        let not_recording = || (ErrorCode::Conflict, "not recording".to_string());
+    fn split_with(&self, screen_name: impl FnOnce(ScreenId) -> String) -> Result<(), ApiError> {
+        let not_recording = || conflict("not recording");
         let (gw, screen, folder, settings, container, split_s) = {
             let g = lock(&self.inner);
             let split_s = u64::from(g.stored.recording.split_minutes) * 60;
@@ -789,7 +807,7 @@ impl Gateways {
                 settings,
                 false,
             )
-            .map_err(|e| (ErrorCode::Internal, format!("cannot split: {e}")))?;
+            .map_err(|e| ApiError::new(ErrorCode::Internal, format!("cannot split: {e}")))?;
         if split_s > 0 {
             gw.set_split(dest, split_s, 0);
         }
@@ -841,25 +859,22 @@ impl Gateways {
     /// `POST /streaming/targets/{id}/start`.
     pub fn start_stream(
         &self,
-        shared: &Arc<DisplaySide>,
         id: &str,
         screen: Option<ScreenId>,
-    ) -> Result<StreamingStatus, GwError> {
+    ) -> Result<StreamingStatus, ApiError> {
+        let screens = self.screens();
         {
             let mut g = lock(&self.inner);
             if g.streams.contains_key(id) {
-                return Err((
-                    ErrorCode::Conflict,
-                    "that target is already streaming".into(),
-                ));
+                return Err(conflict("that target is already streaming"));
             }
             let Some(t) = g.stored.targets.iter().find(|t| t.id == id).cloned() else {
-                return Err((ErrorCode::NotFound, "no such target".into()));
+                return Err(no_target());
             };
             if t.kind == StreamKind::Rtmp && !t.key.as_deref().is_some_and(|k| !k.is_empty()) {
                 return Err(bad("the target has no stream key"));
             }
-            let (screen, screen_name) = Self::pick_screen(shared, screen, t.screen)?;
+            let screen = Self::pick_screen(&screens, screen, t.screen)?;
             let (gw, codec) = Self::new_gateway(t.codec)?;
             let dest = match t.kind {
                 StreamKind::Rtmp => Destination::Rtmp(send_url(&t)),
@@ -874,13 +889,13 @@ impl Gateways {
             };
             let dest = gw
                 .add_with(dest, settings, false)
-                .map_err(|e| (ErrorCode::Conflict, format!("cannot stream: {e}")))?;
-            Self::attach(&mut g, shared, screen, &gw);
-            tracing::info!(target = %t.name, to = %shown, screen = %screen_name, "stream started");
+                .map_err(|e| conflict(format!("cannot stream: {e}")))?;
+            self.attach(&mut g, screen.id, &gw)?;
+            tracing::info!(target = %t.name, to = %shown, screen = %screen.name, "stream started");
             g.streams.insert(
                 id.to_string(),
                 Stream {
-                    screen,
+                    screen: screen.id,
                     gw,
                     dest,
                     name: t.name.clone(),
@@ -889,19 +904,21 @@ impl Gateways {
                 },
             );
         }
-        Ok(self.status(shared))
+        self.changed();
+        Ok(self.status())
     }
 
     /// `POST /streaming/targets/{id}/stop`.
-    pub fn stop_stream(&self, id: &str) -> Result<(), GwError> {
+    pub fn stop_stream(&self, id: &str) -> Result<(), ApiError> {
         let (s, feed) = {
             let mut g = lock(&self.inner);
             let Some(s) = g.streams.remove(id) else {
-                return Err((ErrorCode::Conflict, "that target isn't streaming".into()));
+                return Err(conflict("that target isn't streaming"));
             };
             let feed = Self::detach(&mut g, s.screen, &s.gw);
             (s, feed)
         };
+        self.changed();
         if let Some(f) = feed {
             f.shutdown();
         }
@@ -910,46 +927,16 @@ impl Gateways {
         Ok(())
     }
 
-    /// Something is recorded or streamed.
-    pub fn active(&self) -> bool {
-        let g = lock(&self.inner);
-        g.recording.is_some() || !g.streams.is_empty()
-    }
-
-    /// What is recorded and streamed, from which screens.
-    pub fn captures(&self) -> crate::kept::Captures {
-        let g = lock(&self.inner);
-        let mut streams: Vec<_> = (g.streams.iter())
-            .map(|(id, s)| (id.clone(), s.screen))
-            .collect();
-        streams.sort();
-        crate::kept::Captures {
-            recording: g.recording.as_ref().map(|r| r.screen),
-            streams,
-        }
-    }
-
-    /// The recording is running.
-    pub fn recording(&self) -> bool {
-        lock(&self.inner).recording.is_some()
-    }
-
-    /// A stream is running.
-    pub fn streaming(&self) -> bool {
-        !lock(&self.inner).streams.is_empty()
-    }
-
     /// `GET /streaming/status`.
-    pub fn status(&self, shared: &DisplaySide) -> StreamingStatus {
-        let g = lock(&self.inner);
-        let screen_name = |id: ScreenId| {
-            shared
-                .screens()
-                .iter()
-                .find(|r| r.id == id)
-                .map(|r| r.screen().name)
-                .unwrap_or_default()
+    pub fn status(&self) -> StreamingStatus {
+        // (Asked for without the lock: a program that has just started waits for the server.)
+        let screens = match *self.busy.borrow() {
+            Busy {
+                recording: false, ..
+            } => Vec::new(),
+            _ => self.screens(),
         };
+        let g = lock(&self.inner);
         let recording = g.recording.as_ref().map(|r| {
             let st = r.gw.status();
             let d = st.iter().find(|s| s.id == r.dest);
@@ -958,7 +945,7 @@ impl Gateways {
             let bytes: u64 = r.bytes_before + st.iter().map(|s| s.bytes).sum::<u64>();
             RecordingStatus {
                 screen: r.screen,
-                screen_name: screen_name(r.screen),
+                screen_name: name_in(&screens, r.screen),
                 file: name_of(&written_to(&r.file, d)),
                 state,
                 detail,
@@ -1017,26 +1004,69 @@ impl Gateways {
         ))
     }
 
-    /// Stops everything (server shutdown): files finished, streams closed.
+    /// Stops everything (blocking): files finished, streams closed.
     pub fn shutdown(&self) {
-        let (rec, streams, feeds) = {
+        let (rec, streams) = {
             let mut g = lock(&self.inner);
-            (
-                g.recording.take(),
-                std::mem::take(&mut g.streams),
-                std::mem::take(&mut g.feeds),
-            )
+            g.stopped = true;
+            (g.recording.take(), std::mem::take(&mut g.streams))
         };
-        for (_, f) in feeds {
+        if rec.is_some() {
+            std::thread::sleep(HOLD);
+        }
+        let feeds = std::mem::take(&mut lock(&self.inner).feeds);
+        for f in feeds.into_values() {
             f.shutdown();
         }
-        if let Some(r) = rec {
-            r.gw.close(Duration::from_secs(3));
+        // (Side by side: a dead server takes none of the file's time.)
+        std::thread::scope(|s| {
+            for t in streams.values() {
+                s.spawn(|| t.gw.close(Duration::from_secs(2)));
+            }
+            if let Some(r) = &rec {
+                r.gw.close(FINISH);
+            }
+        });
+        self.changed();
+    }
+
+    /// Stops a recording on `screen` whose disk is running out (under half its minimum). The
+    /// disk is measured without the gateways' lock (a stalled network folder blocks only this
+    /// thread).
+    fn check_disk(me: &Weak<Gateways>, screen: ScreenId) {
+        let watched = me.upgrade().and_then(|g| g.disk_watch(screen));
+        let Some((folder, min_free, free_now, gw)) = watched else {
+            return;
+        };
+        let Ok(space) = vesper_core::disk::space(&folder) else {
+            return;
+        };
+        let free = space.available;
+        free_now.store(free, Ordering::Relaxed);
+        if free >= min_free / 2 {
+            return;
         }
-        for (_, s) in streams {
-            s.gw.close(Duration::from_secs(1));
+        let Some(g) = me.upgrade() else { return };
+        if g.stop_recording_of(Some(&gw)).is_err() {
+            return;
+        }
+        tracing::warn!(
+            free,
+            "the recordings disk is nearly full: recording stopped"
+        );
+        if let Some(host) = g.host.get() {
+            let left = free as f64 / 1e9;
+            host.notice(
+                DISK_NOTICE,
+                format!("Recording stopped: only {left:.1} GB left on the recordings disk"),
+            );
         }
     }
+}
+
+fn name_in(screens: &[ScreenInfo], id: ScreenId) -> String {
+    let s = screens.iter().find(|s| s.id == id);
+    s.map(|s| s.name.clone()).unwrap_or_default()
 }
 
 impl Drop for Gateways {
@@ -1045,224 +1075,11 @@ impl Drop for Gateways {
     }
 }
 
-/// Stops a recording on `screen` whose disk is running out (under half its minimum). The
-/// disk is measured without the gateways' lock and without holding the server's state (a
-/// stalled network folder blocks only this thread).
-fn check_disk(shared: &Weak<DisplaySide>, screen: ScreenId) {
-    let Some((folder, min_free, free_now, gw)) = shared
-        .upgrade()
-        .and_then(|sh| sh.gateways.disk_watch(screen))
-    else {
-        return;
-    };
-    let Ok(space) = vesper_codex::disk::space(&folder) else {
-        return;
-    };
-    let free = space.available;
-    free_now.store(free, Ordering::Relaxed);
-    if free >= min_free / 2 {
-        return;
-    }
-    let Some(sh) = shared.upgrade() else { return };
-    if sh.gateways.stop_recording_of(Some(&gw)).is_err() {
-        return;
-    }
-    tracing::warn!(
-        free,
-        "the recordings disk is nearly full: recording stopped"
-    );
-    sh.notice_keyed(
-        NoticeLevel::Warning,
-        format!(
-            "Recording stopped: only {:.1} GB left on the recordings disk",
-            free as f64 / 1e9
-        ),
-        Some("recording-disk".into()),
-    );
-}
-
-/// The program audio for a feed's gateways.
-struct GatewayAudio {
-    sinks: Arc<Mutex<Vec<Arc<Gateway>>>>,
-    sent: u64,
-}
-
-impl output::AudioSink for GatewayAudio {
-    fn send(
-        &mut self,
-        interleaved: &[f32],
-        channels: usize,
-        sample_rate: u32,
-        timecode: i64,
-    ) -> anyhow::Result<()> {
-        let ch = channels.max(1);
-        let n = interleaved.len() / ch;
-        let planar: Vec<Vec<f32>> = (0..ch)
-            .map(|c| {
-                interleaved
-                    .iter()
-                    .skip(c)
-                    .step_by(ch)
-                    .copied()
-                    .take(n)
-                    .collect()
-            })
-            .collect();
-        let f = TappedFrame::sound(
-            planar,
-            sample_rate,
-            (30, 1),
-            timecode,
-            epoch_unix_100ns() + timecode,
-        );
-        for g in lock(&self.sinks).iter() {
-            g.send(&f);
-        }
-        self.sent += n as u64;
-        Ok(())
-    }
-
-    fn samples_sent(&self) -> u64 {
-        self.sent
-    }
-}
-
-/// Converts premultiplied RGBA8 to 4:2:2 Y'CbCr planes (BT.709 limited, over black);
-/// `width` even.
-fn to_planes(rgba: &[u8], width: usize, height: usize, uyvy: &mut Vec<u8>) -> Vec<Plane> {
-    uyvy.resize(width * height * 2, 0);
-    output::convert::premul_rgba_to_uyvy(rgba, uyvy);
-    let cw = width / 2;
-    let mut y = Vec::with_capacity(width * height);
-    let mut cb = Vec::with_capacity(cw * height);
-    let mut cr = Vec::with_capacity(cw * height);
-    for q in uyvy.as_chunks::<4>().0 {
-        cb.push(q[0]);
-        y.push(q[1]);
-        cr.push(q[2]);
-        y.push(q[3]);
-    }
-    vec![
-        Plane {
-            width,
-            height,
-            data: y,
-        },
-        Plane {
-            width: cw,
-            height,
-            data: cb,
-        },
-        Plane {
-            width: cw,
-            height,
-            data: cr,
-        },
-    ]
-}
-
-/// A frame converted for the gateways: the frame's pointer and sequence, its planes, its size.
-type Converted = (usize, u64, Arc<Vec<Plane>>, usize, usize);
-
-/// A feed's picture thread: the screen's latest frame on its frame grid, converted once per
-/// new frame, to every gateway of the feed. Checks the recordings disk every 5 s (one check
-/// at a time). Holds the server's state only to look up the screen, never across its work:
-/// the last `Arc<DisplaySide>` must not be dropped here (X3-1).
-fn feed_video(
-    shared: Weak<DisplaySide>,
-    screen: ScreenId,
-    sinks: Arc<Mutex<Vec<Arc<Gateway>>>>,
-    stop: Arc<AtomicBool>,
-) {
-    let mut fr = model::FrameRate::FPS30;
-    let mut period = crate::engine::period_of(fr);
-    let mut next_due = crate::engine::on_grid(Instant::now(), period);
-    // The last frame converted (its pointer and sequence), its planes and size.
-    let mut last: Option<Converted> = None;
-    let mut uyvy = Vec::new();
-    let mut last_check = Instant::now();
-    let checking = Arc::new(AtomicBool::new(false));
-    while !stop.load(Ordering::Acquire) {
-        let now = Instant::now();
-        if now < next_due {
-            std::thread::sleep((next_due - now).min(Duration::from_millis(50)));
-            continue;
-        }
-        let rt = {
-            let Some(sh) = shared.upgrade() else { break };
-            sh.screen(screen)
-        };
-        if let Some(rt) = &rt {
-            let cur = rt.frame_rate();
-            if cur != fr {
-                fr = cur;
-                period = crate::engine::period_of(fr);
-            }
-            let frame = rt.outgoing();
-            if let Some(f) = frame {
-                let key = (Arc::as_ptr(&f) as usize, f.sequence);
-                if last.as_ref().is_none_or(|l| (l.0, l.1) != key) {
-                    // An odd width loses its last column (4:2:2 needs pairs).
-                    let (w, h) = ((f.width & !1) as usize, f.height as usize);
-                    let planes = if w as u32 == f.width {
-                        to_planes(&f.data, w, h, &mut uyvy)
-                    } else {
-                        let (_, _, px) = output::tile::crop_rgba(
-                            &f.data,
-                            f.width,
-                            f.height,
-                            (0, 0, w as u32, h as u32),
-                        );
-                        to_planes(&px, w, h, &mut uyvy)
-                    };
-                    last = Some((key.0, key.1, Arc::new(planes), w, h));
-                }
-                if let Some((_, _, planes, w, h)) = &last
-                    && *w > 0
-                    && *h > 0
-                {
-                    let tc = audio::timecode(next_due);
-                    let tf = TappedFrame::picture(
-                        Fourcc::Shq2,
-                        *w,
-                        *h,
-                        planes.clone(),
-                        (fr.num, fr.den),
-                        tc,
-                        epoch_unix_100ns() + tc,
-                    );
-                    for g in lock(&sinks).iter() {
-                        g.send(&tf);
-                    }
-                }
-            }
-        }
-        drop(rt);
-        if last_check.elapsed() >= Duration::from_secs(5) && !checking.swap(true, Ordering::AcqRel)
-        {
-            last_check = Instant::now();
-            let (w, busy) = (shared.clone(), checking.clone());
-            // Off this thread: stopping the recording joins it, and the disk may stall.
-            let spawned = std::thread::Builder::new()
-                .name("rec disk check".into())
-                .spawn(move || {
-                    check_disk(&w, screen);
-                    busy.store(false, Ordering::Release);
-                });
-            if spawned.is_err() {
-                checking.store(false, Ordering::Release);
-            }
-        }
-        next_due += period;
-        if next_due < Instant::now() {
-            next_due = crate::engine::on_grid(Instant::now(), period);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use idn_open_protocol::api::TappedFrame;
+    use idn_open_protocol::shq::{Fourcc, Plane};
 
     /// Set by a test: the next [`Gateways::file_name`] waits for it (a stalled folder).
     static STALLED: Mutex<Option<std::sync::mpsc::Receiver<()>>> = Mutex::new(None);
@@ -1286,7 +1103,7 @@ mod tests {
         };
         let dir = std::env::temp_dir().join(format!("vesper-split-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let gws = Arc::new(Gateways::load(&dir));
+        let gws = Gateways::load(&dir, Arc::new(Again::new(&dir)));
         let settings = StreamSettings {
             codec,
             ..StreamSettings::default()
@@ -1343,8 +1160,8 @@ mod tests {
         );
         // A second split meanwhile is refused as busy, truthfully.
         let e = gws.split_with(|_| "Screen".into()).unwrap_err();
-        assert_eq!(e.0, ErrorCode::Conflict);
-        assert!(e.1.contains("not answering"), "{}", e.1);
+        assert_eq!(e.code, ErrorCode::Conflict);
+        assert!(e.message.contains("not answering"), "{}", e.message);
         // R1-1: only that folder is held: a start in another folder may go ahead.
         assert!(gws.claim_folder(&dir).is_none());
         let other = dir.join("elsewhere");
@@ -1380,7 +1197,12 @@ mod tests {
         let to = Destination::File(asked.clone(), Container::Mp4);
         let id = gw.add_with(to, settings, false).unwrap();
         let (w, h) = (320, 180);
-        let planes = Arc::new(to_planes(&vec![90; w * h * 4], w, h, &mut Vec::new()));
+        let plane = |width: usize| Plane {
+            width,
+            height: h,
+            data: vec![90; width * h],
+        };
+        let planes = Arc::new(vec![plane(w), plane(w / 2), plane(w / 2)]);
         let written = |gw: &Gateway| {
             let st = gw.status();
             written_to(&asked, st.iter().find(|s| s.id == id))
@@ -1394,7 +1216,7 @@ mod tests {
                 planes.clone(),
                 (30, 1),
                 tc,
-                epoch_unix_100ns() + tc,
+                16_000_000_000_000_000 + tc,
             );
             gw.send(&f);
             if n > 30 && written(&gw) != asked {
@@ -1429,7 +1251,7 @@ mod tests {
     fn srt_targets_keep_no_key() {
         let dir = std::env::temp_dir().join(format!("vesper-srt-key-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let gws = Gateways::load(&dir);
+        let gws = Gateways::load(&dir, Arc::new(Again::new(&dir)));
         let t = StreamTarget {
             name: "Link".into(),
             kind: StreamKind::Srt,
@@ -1460,14 +1282,5 @@ mod tests {
         assert!(check_target(&t).is_ok());
         t.video_mbps = 0.0;
         assert!(check_target(&t).is_err());
-    }
-
-    #[test]
-    fn planes_are_bt709_limited() {
-        // White and black pixels, opaque.
-        let px = [255u8, 255, 255, 255, 0, 0, 0, 255];
-        let p = to_planes(&px, 2, 1, &mut Vec::new());
-        assert_eq!(p[0].data, vec![235, 16]);
-        assert_eq!((p[1].data[0], p[2].data[0]), (128, 128));
     }
 }

@@ -11,7 +11,12 @@
 //! A source is there while somebody holds such a stream (and [`LINGER`] after), so a machine
 //! without a desk and a switcher pays nothing for it. `?port=` is where the asker had it last:
 //! the source is put there again if it can be, so what still listens there goes on by itself.
-//! Nothing here holds sound or pictures back.
+//!
+//! Each carries as its timecode ([`audio::timecode`], one scale for all of the server's
+//! programs) when it is heard or shown: equal timecodes belong together. Sound isn't held back:
+//! it leaves when it is mixed, the output's latency ahead of being heard. A picture leaves when
+//! it is shown: it is drawn for the screen's next tick, and until then it would be early by a
+//! part of a frame that nobody taking it could know.
 
 use crate::display::DisplaySide;
 use crate::lock;
@@ -26,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, watch};
 use vesper_programs::local::{self, Events};
 
@@ -187,7 +192,7 @@ pub fn open_sound(port: u16) -> anyhow::Result<Output> {
     output::idn::open_output(&output::idn::private_publisher()?, cfg, port)
 }
 
-/// Sends a block of it as the sound engine mixed it.
+/// Sends a block of it as the sound engine mixed it, its timecode the time it is heard.
 pub fn send_sound(
     out: &Output,
     b: &audio::TapBlock,
@@ -199,7 +204,17 @@ pub fn send_sound(
         .map(|f| (f[0], *f.get(1).unwrap_or(&f[0])))
         .unzip();
     let block = AudioBlock::new(media::AUDIO_RATE, vec![left, right]);
-    out.send_audio(block, AudioOptions::default())
+    // (The timestamp stays the time of sending: by it the other side knows how long the way took.)
+    let opts = AudioOptions {
+        timecode: Some(b.timecode),
+        ..AudioOptions::default()
+    };
+    out.send_audio(block, opts)
+}
+
+/// When a picture that was just drawn is shown: at the screen's next tick.
+fn shown_at(drawn: Instant, rate: model::FrameRate) -> Instant {
+    crate::engine::on_grid(drawn, crate::engine::period_of(rate))
 }
 
 fn screen(
@@ -244,29 +259,33 @@ fn screen(
             continue;
         }
         // The next picture, or the last one again.
-        let newest = {
+        let (newest, drawn) = {
             let l = lock(&rt.latest);
             let same = |f: &mut Option<Arc<RenderedFrame>>| match (&*f, &last) {
                 (Some(f), Some(l)) => Arc::ptr_eq(f, l),
                 (None, _) => true,
                 _ => false,
             };
-            rt.drawn
-                .wait_timeout_while(l, STILL, same)
+            let l = (rt.drawn.wait_timeout_while(l, STILL, same))
                 .unwrap_or_else(|e| e.into_inner())
-                .0
-                .clone()
+                .0;
+            (l.clone(), *lock(&rt.drawn_at))
         };
         let (Some(f), Some(out)) = (newest, &mut sink) else {
             continue;
         };
+        // (Again: shown since long, and now.)
+        let again = last.as_ref().is_some_and(|l| Arc::ptr_eq(l, &f));
+        let drawn = drawn.filter(|_| !again).unwrap_or_else(Instant::now);
+        let at = shown_at(drawn, fr);
+        std::thread::sleep(at.saturating_duration_since(Instant::now()));
         let sent = out.send(&Frame {
             width: f.width,
             height: f.height,
             pixels: &f.data,
             alpha: f.alpha,
             frame_rate: fr,
-            timecode: audio::timecode(std::time::Instant::now()),
+            timecode: audio::timecode(at),
         });
         if let Err(e) = sent
             && !std::mem::replace(&mut said, true)

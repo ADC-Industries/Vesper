@@ -1,6 +1,6 @@
 [package]
 name = "vesper-server"
-version = "0.5.22"
+version = "0.5.23"
 edition.workspace = true
 license.workspace = true
 description = "Vesper, the headless render/playout server: show state, render loops, outputs, control API (REST + WebSocket), pairing, mDNS"
@@ -63,7 +63,7 @@ idn-web = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "
 # (below), elsewhere with this crate's `gpu-captions` feature (building it needs the Vulkan
 # headers and glslc). whisper's Vulkan instance lives in the worker, never in the server.
 idn-captions = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92", default-features = false }
-# Recording and streaming (`gateways`): IDN's FFmpeg gateway (the system FFmpeg the media
+# IDN's FFmpeg side (`idn_doctor`, `media_worker`; the system FFmpeg the media
 # crate links anyway; also the live-source tests' H.264 test source).
 idn-ffmpeg = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92", default-features = false }
 # Mosaic's checked HTTPS to display boxes (`mosaic::client`): IDN's `lan_client_config` is a

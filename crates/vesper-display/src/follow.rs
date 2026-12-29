@@ -24,7 +24,7 @@ use crate::show::{Continue, LiveMedia, ShowState};
 use crate::sound::{LiveAudio, PlaySource, params_of};
 use crate::timers::Clock;
 use crate::wire::{
-    Ask, Capture, FromDisplay, Jpeg, Meters, Numbers, PlayNow, Show, Status, ToDisplay, TransportOp,
+    Ask, FromDisplay, Jpeg, Meters, Numbers, PlayNow, Show, Status, ToDisplay, TransportOp,
 };
 use crate::{element_video, engine, live_sound, lock};
 use model::Layer;
@@ -129,8 +129,6 @@ struct Follower {
     keeper: Option<crate::kept::Keeper>,
     /// What a run before this one couldn't survive.
     guard: crate::kept::Guard,
-    /// What it recorded and streamed: started again once the screens run.
-    resume: Option<crate::kept::Captures>,
 }
 
 /// The thread.
@@ -177,7 +175,6 @@ pub fn run(
         signage_due: false,
         keeper,
         guard: Default::default(),
-        resume: None,
         d,
     };
     let (mut tick, mut plays, mut meters) = (now, now, now);
@@ -287,9 +284,6 @@ impl Follower {
                     w.configuring = false;
                 }
                 self.finish();
-                if let Some(c) = self.resume.take() {
-                    self.capture_again(c);
-                }
             }
             In::Status => {
                 self.d.status_changed.heard();
@@ -388,7 +382,6 @@ impl Follower {
             let key = Some("screens-left-out".to_owned());
             self.d.notice_keyed(NoticeLevel::Error, text, key);
         }
-        self.resume = Some(b.captures).filter(|c| c.any());
         self.d.returned.store(false, Ordering::Release);
         *lock(&self.d.returning) = Some(Instant::now() + RETURN);
         b.told.into_iter().for_each(|m| self.told(m));
@@ -401,33 +394,6 @@ impl Follower {
         if !opens && !self.d.returned.swap(true, Ordering::AcqRel) {
             self.d.rerender();
         }
-    }
-
-    /// The recording and the streams a crash ended go on, each as a new one.
-    fn capture_again(&self, c: crate::kept::Captures) {
-        let d = self.d.clone();
-        self.rt.spawn_blocking(move || {
-            let mut left = c.streams.iter().filter_map(|(id, screen)| {
-                (d.gateways.start_stream(&d, id, Some(*screen)).err()).map(|e| e.1)
-            });
-            let stream = left.next();
-            drop(left);
-            let recording = c.recording.and_then(|screen| {
-                let begun = d.gateways.start_recording(&d, Some(screen));
-                begun.err().map(|e| e.1)
-            });
-            for (what, why) in [("recording", recording), ("stream", stream)] {
-                if let Some(why) = why {
-                    let text = format!(
-                        "The {what} ended when the screens stopped and couldn't go on: {why}"
-                    );
-                    d.notice(NoticeLevel::Error, text);
-                }
-            }
-            if c.recording.is_some() {
-                tracing::info!("the recording goes on in a new file");
-            }
-        });
     }
 
     /// A new state.
@@ -896,9 +862,7 @@ impl Follower {
 
     fn tick(&mut self) {
         if let Some(k) = &self.keeper {
-            // (Those that are about to go on, too.)
-            let captures = (self.resume.clone()).unwrap_or_else(|| self.d.gateways.captures());
-            k.now(&self.plays, captures, &self.guard);
+            k.now(&self.plays, &self.guard);
         }
         self.captions();
         let (data, state) = self.d.now();
@@ -1138,8 +1102,6 @@ fn status(d: &DisplaySide) -> Status {
         sound: d.sound.now(),
         inputs: d.sound.inputs.devices_now(),
         captions: d.captions.state(),
-        recording: d.gateways.recording(),
-        streaming: d.gateways.streaming(),
     }
 }
 
@@ -1196,7 +1158,6 @@ fn reply(d: &Arc<DisplaySide>, ask: Ask) -> Result<Value, ApiError> {
         }
         Ask::Numbers => json(numbers(d)),
         Ask::IdentifyDisplay(id) => json(identify(d, &id)?),
-        Ask::Capture(c) => capture(d, c),
     }
 }
 
@@ -1277,41 +1238,6 @@ fn identify(d: &Arc<DisplaySide>, id: &str) -> Result<(), ApiError> {
     .map_err(|e| ApiError::new(ErrorCode::Internal, format!("{e:#}")))?;
     crate::displays::identify_show(d.clone(), on, mode, frame)
         .map_err(|e| conflict(format!("{e:#}")))
-}
-
-fn capture(d: &Arc<DisplaySide>, c: Capture) -> Result<Value, ApiError> {
-    let g = &d.gateways;
-    let err = |(code, m): crate::gateways::GwError| ApiError::new(code, m);
-    let status = || g.status(d);
-    let r = match c {
-        Capture::Settings => serde_json::to_value(g.settings()),
-        Capture::Status => serde_json::to_value(status()),
-        Capture::SetRecording(r) => serde_json::to_value(g.set_recording(r).map_err(err)?),
-        Capture::AddTarget(t) => serde_json::to_value(g.add_target(t).map_err(err)?),
-        Capture::UpdateTarget(id, t) => serde_json::to_value(g.update_target(&id, t).map_err(err)?),
-        Capture::DeleteTarget(id) => serde_json::to_value(g.delete_target(&id).map_err(err)?),
-        Capture::StartStream(id, screen) => {
-            serde_json::to_value(g.start_stream(d, &id, screen).map_err(err)?)
-        }
-        Capture::StopStream(id) => {
-            g.stop_stream(&id).map_err(err)?;
-            serde_json::to_value(status())
-        }
-        Capture::StartRecording(screen) => {
-            serde_json::to_value(g.start_recording(d, screen).map_err(err)?)
-        }
-        Capture::StopRecording => {
-            g.stop_recording().map_err(err)?;
-            serde_json::to_value(status())
-        }
-        Capture::SplitRecording => serde_json::to_value(g.split_recording(d).map_err(err)?),
-        Capture::Run(op) => {
-            (g.run(d, &op)).map_err(|why| ApiError::new(ErrorCode::Conflict, why))?;
-            serde_json::to_value(())
-        }
-    };
-    d.status_changed.notify_one();
-    r.map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))
 }
 
 /// The thread that plays the signage channels.

@@ -12,7 +12,7 @@
 //!     ▼             states with the      │ │ done, what plays, status, answers
 //!   drawer          documents they name  ▼ │
 //!  ══════════════ one connection (wire, display_link) ═══════════════════════════════════
-//!  display: follower ──► players, mixer, captions, recording, screens and outputs
+//!  display: follower ──► players, mixer, captions, screens and outputs
 //!              │
 //!              └─state─► render thread (Renderer, wgpu)
 //!                              │
@@ -158,8 +158,8 @@ pub use vesper_switcher as switcher;
 // What control and the display both know has its own crate (`crates/vesper-show`), and so has
 // everything seen and heard (`crates/vesper-display`), which can't reach this one.
 pub use vesper_display::{
-    captions, display, element_video, engine, follow, gateways, live_sound, live_sources, outputs,
-    pictures, playback, sound,
+    captions, display, element_video, engine, follow, live_sound, live_sources, outputs, pictures,
+    playback, sound,
 };
 pub use vesper_show::{bundle, live, playout, shadow, show, stage, timers, wire};
 // The Codex's crate (`crates/vesper-codex`) holds the documents' loading and atomic writes too.
@@ -935,15 +935,15 @@ impl RunningServer {
         }
         let (sh, side) = (self.shared.clone(), self.display.clone());
         tokio::task::spawn_blocking(move || {
-            // First, while the render thread still runs: recordings are finished (trailer
-            // written) and streams closed (X3-1).
+            // First, while everything still runs: recordings are finished (trailer written) and
+            // streams closed (X3-1).
+            sh.switcher.stop();
             side.finish();
             sh.mirror.stop();
             sh.codex_link.stop();
             sh.site.shutdown();
             sh.codex_member.stop();
             sh.library.stop();
-            sh.switcher.stop();
             sh.cantor.stop();
         })
         .await?;
@@ -988,6 +988,7 @@ impl Drop for RunningServer {
         let (sh, mdns) = (self.shared.clone(), self.mdns.take());
         let side = self.display.clone();
         let stop = move || {
+            sh.switcher.stop();
             side.finish();
             sh.mirror.stop();
             sh.codex_link.stop();
@@ -997,7 +998,6 @@ impl Drop for RunningServer {
             }
             sh.site.shutdown();
             sh.codex_member.stop();
-            sh.switcher.stop();
             sh.cantor.stop();
         };
         if let Err(e) = std::thread::Builder::new()

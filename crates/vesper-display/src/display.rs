@@ -16,9 +16,7 @@ use crate::outputs::{self, DevOutputs};
 use crate::show::ShowState;
 use crate::signage::{Playing, Programme};
 use crate::wire::{FromDisplay, Report, ToDisplay};
-use crate::{
-    captions, displays, element_video, gateways, live_sound, live_sources, lock, playback,
-};
+use crate::{captions, displays, element_video, live_sound, live_sources, lock, playback};
 use crate::{pictures, sound};
 use model::Screen;
 use protocol::NoticeLevel;
@@ -42,6 +40,8 @@ pub struct ScreenRuntime {
     config: RwLock<Screen>,
     /// Latest rendered frame.
     pub latest: Mutex<Option<Arc<RenderedFrame>>>,
+    /// When that was drawn (set while `latest` is held).
+    pub drawn_at: Mutex<Option<std::time::Instant>>,
     /// Until then, or its first whole picture of what was on before a crash, nobody gets one
     /// ([`outgoing`](Self::outgoing)).
     pub waits: Mutex<Option<std::time::Instant>>,
@@ -66,6 +66,7 @@ impl ScreenRuntime {
             id: screen.id,
             config: RwLock::new(screen),
             latest: Mutex::new(None),
+            drawn_at: Mutex::new(None),
             waits: Mutex::new(None),
             drawn: Condvar::new(),
             stats: Mutex::new(ScreenStats::default()),
@@ -229,8 +230,6 @@ pub struct DisplaySide {
     pub step_groups: Arc<outputs::StepGroups>,
     /// Live captions (see [`captions`]).
     pub captions: captions::Hub,
-    /// Recording and streaming screens (see [`gateways`]).
-    pub gateways: gateways::Gateways,
     /// The signage channels as they play.
     pub signage: Playing,
     /// What they play.
@@ -429,7 +428,6 @@ impl Display {
             displays: displays::Displays::new(o.displays.unwrap_or_else(displays::platform_source)),
             step_groups: Arc::default(),
             captions: captions::Hub::with_options(&o.data_dir, o.captions),
-            gateways: gateways::Gateways::load(&o.data_dir),
             signage: Playing::default(),
             programme: Mutex::default(),
             programme_changed: Mutex::new(None),
@@ -516,10 +514,8 @@ impl Display {
         lock(&self.side.pass_began).is_some_and(|t| t.elapsed() > longer_than)
     }
 
-    /// Finishes the recording and the streams while the render thread still runs, and closes
-    /// what listens (X3-1; blocking). The screens stay until [`Display::stop`].
+    /// Closes what listens and what it lends, while the render thread still runs (blocking). The screens stay until [`Display::stop`].
     pub fn finish(side: &DisplaySide) {
-        side.gateways.shutdown();
         side.live_sources.shutdown();
         side.captions.stop();
         side.lent.stop();

@@ -68,7 +68,7 @@ owns it and control keeps a copy for the API.
 | `displays` | D, back | list: back; identify: a command |
 | `step_groups` | D | |
 | `captions` | D, back | its sound is there (`captions.rs:1072-1101`) |
-| `gateways` | D for now | later the switcher program |
+| `gateways` | switcher | (in D until 2026-12-29) |
 | `signage` | split | store, API, feeds, weather: C. schedule, compose, plan: D |
 | `transept`, `transept_video`, `transept_streams`, `transept_sound` | C | until the switcher program; new inputs (§4) |
 | `cantor` | C / desk program | gets sound over IDN (§5) |
@@ -728,7 +728,8 @@ most (while everything started). In 300 s of a tone the desk had no silence and 
 - Decided: the last picture is held over a restart where possible; delayed actions less than 5 s overdue run, others
   are dropped with a notice; the drawer stays apart from the display.
 - Decided: a recording of a *screen* ends at a display crash (at most the last fragment is lost) and goes on in a new file
-  after the restart, until the switcher program exists.
+  after the restart, until the switcher program exists. (Since 2026-12-29 the switcher program has these recordings: one
+  file goes on, `docs/SWITCHER-PROGRAM-DESIGN.md` §5.)
 
 ## 10. What was not checked
 - IDN's behaviour when a same-machine source is killed and returns was read from public documentation comments only;

@@ -132,37 +132,6 @@ pub enum Ask {
     Numbers,
     /// A display shows its name for a moment. `()`
     IdentifyDisplay(String),
-    /// Recording and streaming. (Each its own.)
-    Capture(Capture),
-}
-
-/// What control asks of the recording and the streams (`vesper-display`'s `gateways`).
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum Capture {
-    /// [`protocol::StreamingSettings`]
-    Settings,
-    /// [`protocol::StreamingStatus`]
-    Status,
-    /// [`protocol::StreamingSettings`]
-    SetRecording(protocol::RecordingSettings),
-    /// [`protocol::StreamTarget`]
-    AddTarget(protocol::StreamTarget),
-    /// [`protocol::StreamTarget`]
-    UpdateTarget(String, protocol::StreamTarget),
-    /// `()`
-    DeleteTarget(String),
-    /// [`protocol::StreamingStatus`]
-    StartStream(String, Option<model::ScreenId>),
-    /// [`protocol::StreamingStatus`]
-    StopStream(String),
-    /// [`protocol::StreamingStatus`]
-    StartRecording(Option<model::ScreenId>),
-    /// [`protocol::StreamingStatus`]
-    StopRecording,
-    /// [`protocol::StreamingStatus`]
-    SplitRecording,
-    /// A capture action of the show. `()`
-    Run(model::CaptureOperation),
 }
 
 /// A picture as JPEG (base64 in JSON).
@@ -320,10 +289,6 @@ pub struct Status {
     pub inputs: BTreeMap<AudioInputId, (AudioInputDeviceState, Option<String>)>,
     /// The captions.
     pub captions: CaptionsState,
-    /// It records.
-    pub recording: bool,
-    /// It streams.
-    pub streaming: bool,
 }
 
 /// The sound card.

@@ -56,7 +56,7 @@
 //! | `/api/v1/signage/...` | the site's signage channels, playlists, feeds and override (see [`crate::signage`]) |
 //! | `GET /api/v1/reports/ccli`, `GET /api/v1/reports/ccli.csv` | CCLI song usage in a date range, as JSON or CSV ([`crate::ccli`]) |
 //! | `/api/v1/codex/...` | Vesper Codex: status, collections, this box's assignment (see [`crate::codex::api`]) |
-//! | `GET /api/v1/streaming`, `PUT …/recording`, `POST …/targets`, `PUT/DELETE …/targets/{id}`, `POST …/targets/{id}/start`, `…/stop`; `GET /api/v1/streaming/status`; `POST /api/v1/recording/start`, `/stop`, `/split` | recording and streaming a screen ([`crate::gateways`]) |
+//! | `GET /api/v1/streaming`, `PUT …/recording`, `POST …/targets`, `PUT/DELETE …/targets/{id}`, `POST …/targets/{id}/start`, `…/stop`; `GET /api/v1/streaming/status`; `POST /api/v1/recording/start`, `/stop`, `/split` | recording and streaming a screen ([`crate::switcher::gateways`]) |
 //! | `POST /api/v1/chordpro/parse`, `GET /api/v1/presentations/{id}/chordpro` | ChordPro → a new presentation; a presentation as ChordPro ([`chordpro`]) |
 //! | `POST /api/v1/songselect/parse` | a SongSelect file (lyrics `.txt`, `.usr`, ChordPro) or pasted SongSelect lyrics → a new presentation with its song metadata ([`songselect`]) |
 //! | `/api/v1/cantor…` | Vesper Cantor: the mixing desk in this server, its commands, plugins and meters socket ([`cantor`]) |
@@ -108,7 +108,6 @@ mod signage;
 mod songselect;
 mod sources;
 mod stage;
-mod streaming;
 mod themes;
 mod thumbnails;
 mod transept;
@@ -299,7 +298,6 @@ pub fn router(app: AppState) -> Router {
         .merge(media::routes())
         .merge(usage::routes())
         .merge(sources::routes())
-        .merge(streaming::routes())
         .merge(inputs::routes())
         .merge(themes::routes())
         .merge(presence::routes())

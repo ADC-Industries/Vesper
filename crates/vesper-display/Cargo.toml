@@ -3,7 +3,7 @@ name = "vesper-display"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "The display side of the Vesper server: players, the mixer, the screens' renderer and outputs, captions, recording and streaming, following the show states control sends"
+description = "The display side of the Vesper server: players, the mixer, the screens' renderer and outputs and captions, following the show states control sends"
 
 # Never `vesper-server`: what is seen and heard can't reach the server's state (the compiler
 # keeps it so), only answer over the connection (`vesper_show::wire`).
@@ -24,8 +24,6 @@ audio = { path = "../audio" }
 idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
 # Live captions (docs/CAPTIONS-PLAN.md); its `gpu` feature as in vesper-server's Cargo.toml.
 idn-captions = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92", default-features = false }
-# Recording and streaming (`gateways`): IDN's FFmpeg gateway.
-idn-ffmpeg = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92", default-features = false }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 anyhow = "1.0.104"
 serde = { version = "1.0.229", features = ["derive"] }

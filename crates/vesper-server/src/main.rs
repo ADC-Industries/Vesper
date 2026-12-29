@@ -12,8 +12,8 @@
 //! The server is several programs (`docs/PROGRAMS-PLAN.md`, crate `vesper_programs`), all of
 //! this binary: `vesper` starts them, starts one that crashed again, and stops them in order.
 //! `--role node` hosts the machine's IDN Node; `--role desk` is Vesper Cantor's sound desk;
-//! `--role switcher` is Vesper Transept, the livestream switcher;
-//! `--role display` is everything seen and heard: screens, outputs, sound, captions, recording
+//! `--role switcher` is Vesper Transept, the livestream switcher, and records and streams the
+//! screens; `--role display` is everything seen and heard: screens, outputs, sound, captions
 //! (`docs/DISPLAY-PROGRAM-DESIGN.md`); `--role control` is everything else. Only `vesper` starts
 //! those. `--one-process` does it all in one, for a debugger.
 //!
@@ -56,9 +56,8 @@ const CONTROL_STOPS: Duration = Duration::from_secs(20);
 const NODE_STOPS: Duration = Duration::from_secs(8);
 /// (A recording is finished in it, on a slow disk too.)
 const DESK_STOPS: Duration = Duration::from_secs(15);
-/// (So is the display's recording.)
 const DISPLAY_STOPS: Duration = Duration::from_secs(15);
-/// (So are the switcher's; its streams are closed.)
+/// (So are the switcher's and the screens'; the streams are closed.)
 const SWITCHER_STOPS: Duration = Duration::from_secs(15);
 /// An engine that hasn't come back for this long never does.
 const SWITCHER_HANGS: Duration = Duration::from_secs(30);

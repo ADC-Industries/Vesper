@@ -14,9 +14,10 @@ pub enum ProgramRole {
     /// Vesper Cantor's sound desk.
     Desk,
     /// Everything seen and heard: the screens and their outputs, the players, the show's sound,
-    /// captions, the recording and the streams of a screen.
+    /// captions.
     Display,
-    /// The livestream switcher: its cameras, scenes, streams and recording.
+    /// The livestream switcher: its cameras, scenes, streams and recording; and the recording and
+    /// the streams of a screen.
     Switcher,
     /// Everything else: the API every app talks to, what is live, the Codex, the site.
     Control,

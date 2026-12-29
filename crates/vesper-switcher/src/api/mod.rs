@@ -1,4 +1,5 @@
-//! `/transept…`: Vesper Transept's routes and sockets, as the apps reach them. Nobody is
+//! `/transept…`: Vesper Transept's routes and sockets, and `/streaming…` and `/recording/…`
+//! (recording and streaming a Vesper screen), as the apps reach them. Nobody is
 //! checked here: the server checks who asks and what they may do
 //! ([`crate::access`]), then passes the request on, naming who asks in the header
 //! [`vesper_core::passed::CALLER_HEADER`] ([`Caller`]); a request without it is refused. An
@@ -9,6 +10,7 @@ mod cameras;
 mod captions;
 mod library;
 mod rundowns;
+mod screens;
 mod sound;
 mod streams;
 mod thumbs;
@@ -72,6 +74,7 @@ impl Api {
             .merge(vertical::routes())
             .merge(sound::routes())
             .merge(streams::routes())
+            .merge(screens::routes())
             .merge(video::routes())
             .layer(middleware::from_fn(named_only))
             .with_state(self.clone())

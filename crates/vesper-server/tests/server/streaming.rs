@@ -1,4 +1,4 @@
-//! Recording and streaming a screen (`crate::gateways`, docs/RECORD-STREAM-PLAN.md): a few
+//! Recording and streaming a screen (`vesper_switcher::gateways`, docs/RECORD-STREAM-PLAN.md): a few
 //! seconds of a test pattern and a test tone recorded and checked with FFmpeg's probe and a
 //! decoded picture; streams to local RTMP and SRT listeners (the `ffmpeg` tool, when the
 //! machine has it); stream keys never come back. Made-up keys only.
@@ -149,6 +149,76 @@ async fn records_a_screen_with_its_sound_and_splits() {
         assert!(name.starts_with(&fx.audience.name), "{name}");
         check_file(f, 1.5);
     }
+}
+
+/// A transparent screen of an odd size is recorded over black, and the recording goes on as its
+/// size, rate and transparency change: in a next part, which a new size needs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_screen_that_changes_is_recorded_on() {
+    let fx = fixture("rec-changes");
+    let odd = model::Screen {
+        name: "Odd".into(),
+        sort_key: "c".into(),
+        size: model::Size::new(321.0, 181.0),
+        frame_rate: model::FrameRate::FPS25,
+        alpha: model::AlphaMode::Premultiplied,
+        ..model::Screen::default()
+    };
+    write_doc(&fx.dir, "portable", "screen", &odd.id.0.to_string(), &odd);
+    let server = start_server(&fx, true, false).await;
+    let addr = server.addr;
+    if !can_encode(addr).await {
+        return;
+    }
+    let screen = odd.id.0.to_string();
+    let start = json!({"screen": screen});
+    let r = http(addr, "POST", "/api/v1/recording/start", &[], Some(start)).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let live = |s: &Value| s["recording"]["state"] == "live";
+    wait_status(addr, 20, live).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let path = format!("/api/v1/screens/{screen}");
+    let mut doc = get_json(addr, &path).await;
+    if doc["name"].is_null() {
+        doc = serde_json::to_value(&odd).unwrap();
+    }
+    doc["size"] = json!({"width": 480, "height": 270});
+    doc["frameRate"] = json!({"num": 50, "den": 1});
+    doc["alpha"] = json!("opaque");
+    doc["background"] = json!({"r": 0.0, "g": 1.0, "b": 0.0, "a": 1.0});
+    let r = http(addr, "PUT", &path, &[], Some(doc)).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    wait_status(addr, 5, live).await;
+    let stop = http(addr, "POST", "/api/v1/recording/stop", &[], None).await;
+    assert_eq!(stop.status, 200);
+    let mut files = files_in(&fx.dir.join("recordings"), "mp4");
+    // ("NAME.mp4", then "NAME-2.mp4".)
+    files.sort_by_key(|f| f.as_os_str().len());
+    assert_eq!(files.len(), 2, "{files:?}");
+    let ff = media::machine_ffmpeg();
+    let parts: Vec<_> = files
+        .iter()
+        .map(|f| {
+            let m = idn_ffmpeg::media::probe(f, ff).unwrap();
+            let t = media::thumbnail(f, 0.5, 320).expect("a picture decodes");
+            let mid = t.height / 2 * t.width + t.width / 2;
+            (
+                m.duration.unwrap(),
+                t.rgb[mid as usize * 3 + 1],
+                t.width,
+                t.height,
+            )
+        })
+        .collect();
+    eprintln!("a screen that changed (length, green, size): {parts:?}");
+    assert!(
+        parts[0].0 + parts[1].0 > Duration::from_secs(6),
+        "{parts:?}"
+    );
+    assert!(parts[0].1 < 20, "nothing, over black: {parts:?}");
+    assert!(parts[1].1 > 200, "its new background: {parts:?}");
+    server.shutdown().await.unwrap();
 }
 
 /// A split's new part is encoded like the first (F05-2): the recording's codec, not the
@@ -712,6 +782,105 @@ async fn a_saved_stream_secret_goes_only_to_its_server() {
     assert!(
         !saved().contains("madeuppass99"),
         "the old passphrase is gone"
+    );
+    server.shutdown().await.unwrap();
+}
+
+/// Starting and stopping a recording or a stream is an operator's and lands in the audit, a
+/// refusal too; a paired client without the role still sees what runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn operators_start_and_stop_and_the_audit_says_who() {
+    use crate::site::{call, ok};
+    let fx = fixture("rec-roles");
+    let server = start_with_site(&fx, false, vesper_server::site::SiteConfig::loopback()).await;
+    let addr = server.addr;
+    let pair = async |name: &str| {
+        let b = json!({"code": server.pairing_code(), "clientName": name});
+        let r = call(addr, "POST", "/api/v1/pair", None, Some(b)).await;
+        ok(&r, 200, "pair")["token"].as_str().unwrap().to_string()
+    };
+    let a = pair("Booth").await;
+    for (name, role) in [("root", "admin"), ("alice", "operator")] {
+        let path = format!("/api/v1/site/users/{name}");
+        let b = json!({"role": role, "password": format!("{name}-password")});
+        ok(
+            &call(addr, "PUT", &path, Some(&a), Some(b)).await,
+            200,
+            "add user",
+        );
+    }
+    let users = Some(json!({"access": "users"}));
+    ok(
+        &call(addr, "POST", "/api/v1/site/setup", Some(&a), users).await,
+        200,
+        "users",
+    );
+    let signed_in = async |user: &str| {
+        let t = pair(user).await;
+        let b = json!({"user": user, "password": format!("{user}-password")});
+        let r = call(addr, "POST", "/api/v1/site/session", Some(&t), Some(b)).await;
+        format!(
+            "{t}#{}",
+            ok(&r, 200, "sign in")["session"].as_str().unwrap()
+        )
+    };
+    let (root, alice) = (signed_in("root").await, signed_in("alice").await);
+    let lobby = pair("Lobby").await;
+
+    let target = json!({"name": "Nobody", "kind": "srt", "url": "srt://127.0.0.1:9"});
+    let r = call(
+        addr,
+        "POST",
+        "/api/v1/streaming/targets",
+        Some(&lobby),
+        Some(target),
+    )
+    .await;
+    assert!(r.status < 300, "{}", String::from_utf8_lossy(&r.body));
+    let id = r.json()["id"].as_str().unwrap().to_string();
+    let one = format!("/api/v1/streaming/targets/{id}");
+    let (start, stop) = (format!("{one}/start"), format!("{one}/stop"));
+    // Nothing runs, so an operator is let through to a "not running".
+    let ends = [
+        ("POST", "/api/v1/recording/stop", 409),
+        ("POST", "/api/v1/recording/split", 409),
+        ("POST", stop.as_str(), 409),
+    ];
+    for (m, path) in ends.iter().map(|(m, p, _)| (*m, *p)).chain([
+        ("POST", "/api/v1/recording/start"),
+        ("POST", start.as_str()),
+        ("DELETE", one.as_str()),
+    ]) {
+        let r = call(addr, m, path, Some(&lobby), None).await;
+        assert_eq!(r.status, 403, "{m} {path}");
+    }
+    let r = call(addr, "GET", "/api/v1/streaming/status", Some(&lobby), None).await;
+    assert!(ok(&r, 200, "status")["recording"].is_null());
+    for (m, path, status) in ends {
+        let r = call(addr, m, path, Some(&alice), None).await;
+        assert_eq!(r.status, status, "{m} {path}");
+    }
+    let r = call(addr, "DELETE", &one, Some(&alice), None).await;
+    assert_eq!(r.status, 204);
+
+    let r = call(addr, "GET", "/api/v1/site/audit?n=100", Some(&root), None).await;
+    let audit = ok(&r, 200, "audit");
+    let has =
+        |action: &str, ok: bool, user: Option<&str>| {
+            audit.as_array().unwrap().iter().any(|e| {
+                e["action"] == action && e["ok"] == ok && user.is_none_or(|u| e["user"] == u)
+            })
+        };
+    for action in ["screen.recording.start", "screen.stream.start"] {
+        assert!(has(action, false, None), "{action}: {audit:#}");
+    }
+    assert!(
+        has("screen.recording.stop", false, Some("alice")),
+        "{audit:#}"
+    );
+    assert!(
+        has("screen.stream.target.remove", true, Some("alice")),
+        "{audit:#}"
     );
     server.shutdown().await.unwrap();
 }

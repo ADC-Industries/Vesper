@@ -1,9 +1,10 @@
-//! `/api/v1/transept…`: Vesper Transept, the livestream switcher. Its routes and sockets are the
+//! `/api/v1/transept…`: Vesper Transept, the livestream switcher, and `/api/v1/streaming…`,
+//! `/api/v1/recording/…`: recording and streaming a Vesper screen. The routes and sockets are the
 //! switcher's ([`crate::switcher::api`] lists them); who may use them says its table
 //! ([`crate::switcher::access`]). Each request is checked with it, refusals and changes audited
-//! (`transept.*`), then passed on ([`super::passing`]).
+//! (`transept.*`, `screen.*`), then passed on ([`super::passing`]).
 //! The switcher is in this process or a program of its own ([`crate::switcher_link`]); while
-//! that one is away, its status and its streams' say so and everything else is `503`.
+//! that one is away, its status and the streams' say so and everything else is `503`.
 
 use super::passing::{self, Asked, Behind, Needs};
 use super::*;
@@ -11,11 +12,14 @@ use crate::switcher::access;
 use crate::switcher::api::Api;
 use crate::switcher_link::{RemoteSwitcher, SwitcherLink};
 use axum::Json;
-use protocol::TranseptInputSource;
+use protocol::{StreamingStatus, TranseptInputSource};
 
 /// How long the switcher program may take for its status, and for anything while it isn't
 /// heard.
 const SLOW: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The statuses, which are answered while the switcher program is away too.
+const STATUS: [&str; 3] = ["/transept", "/transept/streams/status", "/streaming/status"];
 
 /// Where the switcher answers.
 #[derive(Clone)]
@@ -40,7 +44,7 @@ impl Behind for Switcher {
             Err(e) => return err(ErrorCode::BadRequest, format!("the path: {e}")).into_response(),
         }
         // (One that hangs is found out in a few seconds; the apps see how it was until then.)
-        let status = get && ["/transept", "/transept/streams/status"].contains(&path.as_str());
+        let status = get && STATUS.contains(&path.as_str());
         let answer = if status || !r.is_there() {
             let limited = tokio::time::timeout(SLOW, r.way().forward(req));
             (limited.await).unwrap_or_else(|_| {
@@ -55,6 +59,8 @@ impl Behind for Switcher {
             match path.as_str() {
                 "/transept" => return Json(r.status()).into_response(),
                 "/transept/streams/status" => return Json(r.streams_status()).into_response(),
+                // (No screen is recorded or streamed meanwhile.)
+                "/streaming/status" => return Json(StreamingStatus::default()).into_response(),
                 _ => {}
             }
         }

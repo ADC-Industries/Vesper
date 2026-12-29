@@ -1,10 +1,9 @@
-//! This server as Transept's switcher needs it ([`switcher::Host`]): the switcher's own host
+//! This server as the switcher needs it ([`switcher::Host`]): the switcher's own host
 //! when it runs in this process, and what answers the switcher program when it doesn't
 //! ([`crate::programs::control`]).
 
 use crate::actor::WeakShowHandle;
 use crate::desk_mix::DeskMix;
-use crate::switcher_link::NOTICE_KEY;
 use crate::{Shared, auth, codex, display_link, showdocs, switcher};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -109,10 +108,9 @@ fn docs_path(kind: showdocs::DocKind) -> &'static str {
 }
 
 impl switcher::Host for TranseptHost {
-    fn notice(&self, message: String) {
+    fn notice(&self, key: &'static str, message: String) {
         if let Some(sh) = self.server.upgrade() {
-            let key = Some(NOTICE_KEY.into());
-            sh.notice_keyed(protocol::NoticeLevel::Warning, message, key);
+            sh.notice_keyed(protocol::NoticeLevel::Warning, message, Some(key.into()));
         }
     }
 
@@ -139,14 +137,30 @@ impl switcher::Host for TranseptHost {
         Some(Box::new(sh.lender.get()?.screen(id)))
     }
 
-    fn has_screen(&self, screen: &str) -> bool {
+    fn screen_pictures(&self, id: model::ScreenId) -> Option<Box<dyn switcher::ScreenPictures>> {
+        Some(Box::new(self.server.upgrade()?.lender.get()?.pictures(id)))
+    }
+
+    fn screens(&self) -> Vec<switcher::ScreenInfo> {
         let Some(sh) = self.server.upgrade() else {
-            return false;
+            return Vec::new();
         };
-        let Ok(id) = screen.parse::<model::ScreenId>() else {
-            return false;
-        };
-        sh.data().screens.iter().any(|s| s.id == id)
+        (sh.data().screens.iter())
+            .map(|s| switcher::ScreenInfo {
+                id: s.id,
+                name: s.name.clone(),
+                on: s.enabled,
+            })
+            .collect()
+    }
+
+    fn has_screen(&self, screen: &str) -> bool {
+        let id = screen.parse::<model::ScreenId>();
+        id.is_ok_and(|id| self.screens().iter().any(|s| s.id == id))
+    }
+
+    fn zero(&self) -> std::time::Instant {
+        audio::epoch()
     }
 
     fn program_sound(&self) -> Option<Box<dyn vesper_core::sound::ProgramSound>> {

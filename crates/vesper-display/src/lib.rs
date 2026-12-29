@@ -4,7 +4,7 @@
 //!  control (`vesper-server`)
 //!     │ states with the documents they name      ▲ done, what plays, status, answers
 //!  ═══▼═══════════ one connection (`vesper_show::wire`) ══════════════════════════════
-//!  follow ──► players (playback, element_video), sound, captions, gateways, live_sources
+//!  follow ──► players (playback, element_video), sound, captions, live_sources
 //!     └─state─► engine: the render thread ──► one clock thread per screen ──► outputs
 //! ```
 //!
@@ -20,7 +20,6 @@ pub mod drawing;
 pub mod element_video;
 pub mod engine;
 pub mod follow;
-pub mod gateways;
 pub mod kept;
 pub mod lent;
 pub mod live_sound;

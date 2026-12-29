@@ -39,17 +39,21 @@ the box they were typed into.
 - `POST /api/v1/recording/start` (`{ screen? }`), `/recording/stop`, `/recording/split`;
   `POST /api/v1/streaming/targets/{id}/start`, `/stop`. Answers `409 conflict` when already
   running / not running, `507 insufficientStorage` when the folder has less than
-  `minFreeGb` free, `409` when no encoder takes the codec.
+  `minFreeGb` free, `409` when no encoder takes the codec. These, and removing a target, need
+  the operator role and are audited (`screen.*`).
 
 ## Server
 
-`gateways.rs`: one `Gateway` per screen that is recorded or streamed, fed by our own tap:
-a thread on the screen's frame grid (the same timecodes as its outputs) reads the screen's
-latest frame, converts it once per new frame to 4:2:2 Y'CbCr planes (BT.709 limited, the
-output crate's UYVY conversion) and calls `Gateway::send`; the program audio comes from
-the existing embedded-audio worker (a master-bus tap, blocks sent when heard) with a sink
-that hands planar blocks to the gateway. When the last destination of a screen goes, its
-threads stop and the gateway closes (trailers written). Every 5 s a recording checks free
+`crates/vesper-switcher/src/gateways.rs`, in the switcher program (since 2026-12-29; it was the
+display's): one `Gateway` per recording and stream, and one feed (`gateways/feed.rs`) per screen
+that has any. The feed takes the screen's pictures and the program sound as the display lends
+them, each with the time it is shown or heard, and gives them on 100 ms behind the clock: one
+picture for every tick of the screen's frame rate (the last one again where nothing is new),
+sound when it is heard, silence to the sample where there is none, no sound from before the first
+picture; transparency over black. So a display that crashes leaves its last picture and silence
+in the same file and stream; a switcher that crashes begins a second file and a new connection by
+itself (`again.rs`). When the last destination of a screen goes, its threads stop and the
+gateway closes (trailers written). Every 5 s a recording checks free
 space and stops itself (a warning notice) under half of `minFreeGb`. Splits: `set_split`
 (minutes) and a manual split (the file closed and a new numbered part started). A stream that
 can't connect keeps retrying (the gateway's own retries); its status says so. URLs with keys

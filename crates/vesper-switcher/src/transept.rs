@@ -554,7 +554,7 @@ impl Transept {
     /// scenes, transition and format read again (a missing file: off, none), and the engine
     /// started again when the restored setting is on. Settings the same as the running ones
     /// (the buses aside) leave the engine running as it is. Nothing once the server stopped.
-    pub fn reload_restored(self: &Arc<Self>, discovery: &Discovery) {
+    pub fn reload_restored(self: &Arc<Self>, discovery: impl FnOnce() -> Discovery) {
         let c = lock(&self.config);
         if c.stopped {
             return;
@@ -598,7 +598,7 @@ impl Transept {
             tracing::warn!("Transept: {}", e.message);
         }
         if doc.enabled {
-            self.start_engine(&c, discovery);
+            self.start_engine(&c, &discovery());
         }
         tracing::info!(
             enabled = doc.enabled,

@@ -176,14 +176,6 @@ async fn recording(v: &Vesper) -> Value {
     s.map_or(Value::Null, |s| s["recording"].clone())
 }
 
-async fn records_again(v: &Vesper) {
-    let end = Instant::now() + Duration::from_secs(20);
-    while recording(v).await["state"] != "live" {
-        assert!(Instant::now() < end, "it records again");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
 /// The recordings' files, with how many seconds each plays.
 fn files(v: &Vesper) -> Vec<(PathBuf, f64)> {
     let mut l: Vec<_> = std::fs::read_dir(v.fx.dir.join("recordings"))
@@ -239,9 +231,8 @@ async fn the_display_killed_comes_back_with_its_show() {
     .await;
     let back = killed.elapsed();
     if s.records {
-        records_again(&s.v).await;
+        assert_eq!(recording(&s.v).await["state"], "live", "it never stopped");
     }
-    let records = killed.elapsed();
     tokio::time::sleep(Duration::from_secs(7)).await;
     let now = s.v.programs().await;
     for role in ["node", "desk", "control"] {
@@ -269,8 +260,7 @@ async fn the_display_killed_comes_back_with_its_show() {
     let got = s.rx.stop().await;
     let ((pictures, at), (sound, _)) = (got.pictures_gap(killed), got.sound_gap(killed));
     eprintln!(
-        "DISPLAY killed: the program is back after {back:.0?}, records again after \
-         {records:.0?}; a receiver misses pictures for {pictures:.1?}, sound for {sound:.1?}; \
+        "DISPLAY killed: the program is back after {back:.0?}; a receiver misses pictures for {pictures:.1?}, sound for {sound:.1?}; \
          recordings {:?}",
         kept.iter().map(|f| f.1).collect::<Vec<_>>()
     );
@@ -286,8 +276,7 @@ async fn the_display_killed_comes_back_with_its_show() {
         .collect();
     assert!(wrong.is_empty(), "darker than {before}: {wrong:?}");
     if s.records {
-        assert_eq!(kept.len(), 2, "a new file: {kept:?}");
-        assert!(kept.iter().all(|f| f.1 > 1.0), "both play: {kept:?}");
+        assert_eq!(kept.len(), 1, "the same file: {kept:?}");
     }
     assert!(pictures < Duration::from_secs(10), "{pictures:?}");
 }
@@ -370,7 +359,12 @@ async fn display_and_control_killed_the_show_comes_back() {
         app.state
     );
     if s.records {
-        records_again(&s.v).await;
+        let end = Instant::now() + Duration::from_secs(20);
+        while recording(&s.v).await["state"] != "live" {
+            assert!(Instant::now() < end, "it still records");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(files(&s.v).len(), 1, "the same file");
     }
     tokio::time::sleep(Duration::from_secs(7)).await;
     let got = s.rx.stop().await;

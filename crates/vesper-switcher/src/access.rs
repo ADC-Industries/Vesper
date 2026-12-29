@@ -4,6 +4,10 @@
 //! faders), scenes and titles: operators. Setting up: admins. Changes are audited
 //! (`transept.*`), but for what a show does many times: moves, switching, layers shown and
 //! hidden, faders, stepping through a rundown. Never a stream key or a URL.
+//!
+//! Recording and streaming a Vesper screen (`/streaming…`, `/recording/…`): starting and stopping
+//! (a split and removing a target, which ends its stream, too): operators, audited (`screen.*`).
+//! Their settings and targets: any paired client, not audited, as the rest of a show's.
 
 use axum::http::Method;
 use protocol::{
@@ -91,7 +95,27 @@ pub const ROUTES: &[(&str, &[Method])] = &[
     ("/transept/recording/pause", &[POST]),
     ("/transept/recordings", &[GET]),
     (VIDEO, &[GET]),
+    ("/streaming", &[GET]),
+    ("/streaming/status", &[GET]),
+    ("/streaming/recording", &[PUT]),
+    ("/streaming/targets", &[POST]),
+    ("/streaming/targets/{id}", &[PUT, DELETE]),
+    ("/streaming/targets/{id}/start", &[POST]),
+    ("/streaming/targets/{id}/stop", &[POST]),
+    ("/recording/start", &[POST]),
+    ("/recording/stop", &[POST]),
+    ("/recording/split", &[POST]),
 ];
+
+/// Whether the request sets up recording and streaming a Vesper screen, and neither starts nor
+/// ends anything.
+fn sets_up_screens(method: &Method, route: &str) -> bool {
+    matches!(
+        (method.as_str(), route),
+        ("PUT", "/streaming/recording" | "/streaming/targets/{id}")
+            | ("POST", "/streaming/targets")
+    )
+}
 
 /// Whether `route` (as [`ROUTES`] names it) is a WebSocket: who opened one is checked again
 /// while it is open ([`vesper_core::passed::Sockets::end`]).
@@ -205,7 +229,10 @@ pub fn need(asked: Asked<'_>, is_title: impl FnOnce(&str) -> bool) -> Result<Nee
     let (role, action, detail, audited) = match (method.as_str(), route) {
         ("GET", VIDEO) => (Operator, "transept.video", json!({}), OFTEN),
         ("GET", MONITOR) => (Operator, "transept.monitor", json!({}), OFTEN),
-        ("GET", r) if ROUTES.iter().any(|(k, m)| *k == r && m.contains(&GET)) => {
+        (_, r)
+            if ROUTES.iter().any(|(k, m)| *k == r && m.contains(method))
+                && (*method == GET || sets_up_screens(method, r)) =>
+        {
             return Ok(Needs {
                 need: Need::Nothing,
                 titles_only: false,
@@ -520,6 +547,28 @@ pub fn need(asked: Asked<'_>, is_title: impl FnOnce(&str) -> bool) -> Result<Nee
             let b: protocol::TranseptPause = body_of(body)?;
             (Operator, "transept.recording.pause", json!(b), TOLD)
         }
+
+        // Recording and streaming a Vesper screen.
+        ("POST", "/recording/start") => {
+            let b: protocol::StartGateway = optional(body)?;
+            (Operator, "screen.recording.start", json!(b), TOLD)
+        }
+        ("POST", "/recording/stop") => (Operator, "screen.recording.stop", json!({}), TOLD),
+        ("POST", "/recording/split") => (Operator, "screen.recording.split", json!({}), TOLD),
+        ("POST", "/streaming/targets/{id}/start") => {
+            let b: protocol::StartGateway = optional(body)?;
+            let d = json!({"target": id, "screen": b.screen});
+            (Operator, "screen.stream.start", d, TOLD)
+        }
+        ("POST", "/streaming/targets/{id}/stop") => {
+            (Operator, "screen.stream.stop", json!({"target": id}), TOLD)
+        }
+        ("DELETE", "/streaming/targets/{id}") => (
+            Operator,
+            "screen.stream.target.remove",
+            json!({"target": id}),
+            TOLD,
+        ),
         _ => {
             return Err(ApiError::new(
                 ErrorCode::NotFound,
@@ -619,7 +668,8 @@ mod tests {
         }
     }
 
-    /// Reads need nothing, the sockets an operator, and no change is let through unchecked.
+    /// Reads need nothing, the sockets an operator, and no change of Transept's is let through
+    /// unchecked.
     #[test]
     fn every_route_is_in_the_table() {
         for (route, methods) in ROUTES {
@@ -627,6 +677,9 @@ mod tests {
                 let r = asked(m, route, &["1", "1"], json!({}));
                 match (m.as_str(), is_socket(route)) {
                     ("GET", false) => assert_eq!(r.unwrap().need, Need::Nothing, "{route}"),
+                    (_, false) if sets_up_screens(m, route) => {
+                        assert_eq!(r.unwrap().need, Need::Nothing, "{m} {route}");
+                    }
                     ("GET", true) => {
                         let (role, _, _, audited, _) = parts(r.unwrap());
                         assert_eq!((role, audited), (SiteRole::Operator, false), "{route}");
@@ -643,11 +696,34 @@ mod tests {
             (Method::POST, "/transept"),
             (Method::GET, "/transept/else"),
             (Method::GET, "/transept/cut"),
+            (Method::GET, "/recording/start"),
+            (Method::POST, "/streaming/else"),
         ] {
             assert_eq!(
                 asked(&m, r, &[], json!({})).unwrap_err().code,
                 ErrorCode::NotFound
             );
+        }
+    }
+
+    /// What starts or ends a screen's recording or stream is an operator's, and audited.
+    #[test]
+    fn a_screens_recording_and_streams_are_the_operators() {
+        for (m, route, action) in [
+            (POST, "/recording/start", "screen.recording.start"),
+            (POST, "/recording/stop", "screen.recording.stop"),
+            (POST, "/recording/split", "screen.recording.split"),
+            (POST, "/streaming/targets/{id}/start", "screen.stream.start"),
+            (POST, "/streaming/targets/{id}/stop", "screen.stream.stop"),
+            (
+                DELETE,
+                "/streaming/targets/{id}",
+                "screen.stream.target.remove",
+            ),
+        ] {
+            let n = parts(asked(&m, route, &["t"], json!({})).unwrap());
+            assert_eq!((n.0, n.1, n.3), (SiteRole::Operator, action, true));
+            assert_eq!(n.2["target"] == "t", route.contains("{id}"), "{route}");
         }
     }
 

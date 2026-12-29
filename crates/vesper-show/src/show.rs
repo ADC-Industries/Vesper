@@ -106,7 +106,7 @@
 //! (Record / Stream) and communication (a message to another device) reach outside the show:
 //! they are queued in [`ShowState::effects`] and the show actor performs them one after the
 //! other in list order, off the actor; one that fails is announced and the next one still runs
-//! ([`crate::communication`], `vesper-display`'s `gateways`). Disabled actions are skipped silently; kinds
+//! ([`crate::communication`], `vesper-switcher`'s `gateways`). Disabled actions are skipped silently; kinds
 //! this server cannot run (trigger, unsupported or unknown imported kinds) and actions whose
 //! target is missing are skipped and counted ([`ShowState::skipped_actions`], shown in the
 //! diagnostics).

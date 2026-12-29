@@ -1,10 +1,13 @@
-//! What a switcher that ended by itself (a crash, a power cut) had on air, for the next start.
+//! What a switcher that ended by itself (a crash, a power cut) had on air, for the next start:
+//! Transept's streams and recording ([`Running`]) and those of Vesper's screens ([`Screens`]).
 //!
 //! IDN's engine brings no stream and no recording back, so Vesper keeps a mark
 //! ([`RUNNING_FILE`]) while something streams, records or is faded to black: the destinations'
-//! IDs (never a key or an address), the recording, the fade. An orderly end takes it away
-//! ([`Service::shutdown`]). A start that finds one not older than [`FRESH`] fades to black
-//! again, goes live again and records on, in a new file, and says so ([`Host::notice`]).
+//! and targets' IDs (never a key or an address), the recordings, the fade. An orderly end takes
+//! it away ([`Service::shutdown`]). A start that finds one not older than [`FRESH`] goes on with
+//! the screens at once ([`Service::resume_screens`]); then it fades to black again, goes live
+//! again and records on, in a new file ([`Service::start_saved`]); and it says so
+//! ([`Host::notice`]).
 //! [`TOO_OFTEN`] early ends in a row, and it starts without: streaming may be what ends it.
 //!
 //! All of it is here, but for the calls: should IDN's engine do this one day, this goes.
@@ -13,6 +16,7 @@
 
 use crate::Service;
 use crate::host::Discovery;
+use model::ScreenId;
 use protocol::ApiError;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -34,11 +38,27 @@ const TOO_OFTEN: u32 = 3;
 /// How long the fade to black may take before anything is sent.
 const BLACK: Duration = Duration::from_secs(3);
 
+/// The keys of the notices.
+pub const NOTICE_KEY: &str = "transeptAgain";
+pub const SCREENS_NOTICE_KEY: &str = "screensAgain";
+
+const SCREENS_GIVEN_UP: &str = "Recording and streaming the screens stopped by itself several \
+     times in a row, and wasn't started again: start it in Vesper Oriel.";
 const GIVEN_UP: &str = "The livestream switcher stopped by itself several times in a row. It \
      runs again, but the livestream and the recording were not started again: start them in \
      Vesper Transept.";
 
-/// What ends with the switcher.
+/// What of Vesper's screens ends with the switcher.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct Screens {
+    /// The recorded screen.
+    pub recording: Option<ScreenId>,
+    /// The IDs of the stream targets, and the screen each gets.
+    pub streams: Vec<(String, ScreenId)>,
+}
+
+/// What of Transept ends with the switcher.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct Running {
@@ -59,16 +79,25 @@ struct Mark {
     /// How many runs in a row have ended early, should this one do too.
     ends: u32,
     #[serde(flatten)]
-    running: Running,
+    on: OnAir,
+}
+
+/// All that ends with the switcher.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct OnAir {
+    #[serde(flatten)]
+    transept: Running,
+    screens: Screens,
 }
 
 /// What the run before this one left.
 #[derive(Debug, PartialEq)]
 enum Before {
     Nothing,
-    Running(Running),
-    /// It ended early too often.
-    TooOften,
+    OnAir(OnAir),
+    /// It ended early too often, this on air.
+    TooOften(OnAir),
 }
 
 /// The mark of this run.
@@ -81,7 +110,9 @@ pub(crate) struct Again {
 struct Kept {
     /// It is kept up: the last run's was seen to, and this one hasn't ended.
     on: bool,
-    written: Option<(Running, u32, Instant)>,
+    /// As things are.
+    now: OnAir,
+    written: Option<(OnAir, u32, Instant)>,
     /// [`Mark::ends`], until this run is [`STEADY`].
     ends: u32,
     since: Option<Instant>,
@@ -124,12 +155,12 @@ impl Again {
         };
         if mark.ends >= TOO_OFTEN {
             self.remove();
-            return Before::TooOften;
+            return Before::TooOften(mark.on);
         }
         mark.ends += 1;
         self.write(&mark);
         lock(&self.kept).ends = mark.ends;
-        Before::Running(mark.running)
+        Before::OnAir(mark.on)
     }
 
     /// Keeps the mark up from now on.
@@ -139,16 +170,28 @@ impl Again {
         k.since = Some(Instant::now());
     }
 
-    /// Keeps the mark as things are now (at each change, and about once a second).
+    /// Keeps the mark as things are now with Transept (at each change, and about once a
+    /// second, which renews it for the screens too).
     pub fn keep(&self, now: Running) {
+        self.keep_with(|on| on.transept = now);
+    }
+
+    /// ... and with the screens (at each change).
+    pub fn keep_screens(&self, now: Screens) {
+        self.keep_with(|on| on.screens = now);
+    }
+
+    fn keep_with(&self, change: impl FnOnce(&mut OnAir)) {
         let mut k = lock(&self.kept);
+        change(&mut k.now);
+        let now = k.now.clone();
         if !k.on {
             return;
         }
         if k.since.is_some_and(|t| t.elapsed() >= STEADY) {
             k.ends = 0;
         }
-        let idle = now == Running::default();
+        let idle = now == OnAir::default();
         match &k.written {
             // (Also what the last run left, which nothing went on from.)
             None if idle => {
@@ -167,7 +210,7 @@ impl Again {
             self.write(&Mark {
                 at_ms: now_ms(),
                 ends: k.ends,
-                running: now.clone(),
+                on: now.clone(),
             });
         }
         k.written = Some((now, k.ends, Instant::now()));
@@ -189,7 +232,7 @@ impl Again {
             .and_then(|b| vesper_core::fs::write_atomic(&self.path, &b).map_err(|e| e.to_string()));
         if let Err(e) = written {
             // (Tried again with the next renewal.)
-            tracing::warn!("Transept: what is on air couldn't be kept: {e}");
+            tracing::warn!("what is on air couldn't be kept: {e}");
         }
     }
 
@@ -204,13 +247,39 @@ impl Again {
 
 /// What became of what was on air.
 #[derive(Default)]
-struct WentOn {
+pub(crate) struct WentOn {
     /// The names of the destinations that are live again.
-    live: Vec<String>,
+    pub live: Vec<String>,
     /// How many aren't.
-    not_live: usize,
+    pub not_live: usize,
     /// It records again (`None`: it didn't record).
-    records: Option<bool>,
+    pub records: Option<bool>,
+}
+
+/// What people are told of the screens (`None`: nothing was on air).
+fn said_of_screens(w: &WentOn) -> Option<String> {
+    if w.live.is_empty() && w.not_live == 0 && w.records.is_none() {
+        return None;
+    }
+    let mut s = "Recording and streaming the screens was interrupted for a moment.".to_owned();
+    if !w.live.is_empty() {
+        s.push_str(&format!(" The stream goes on: {}.", w.live.join(", ")));
+    }
+    if w.not_live > 0 {
+        s.push_str(if w.live.is_empty() {
+            " The stream couldn't be started again: start it in Vesper Oriel."
+        } else {
+            " Not every stream could be started again: check them in Vesper Oriel."
+        });
+    }
+    match w.records {
+        Some(true) => s.push_str(" The recording goes on in a second file."),
+        Some(false) => {
+            s.push_str(" The recording couldn't be started again: start it in Vesper Oriel.")
+        }
+        None => {}
+    }
+    Some(s)
 }
 
 /// What people are told (`None`: nothing was on air).
@@ -242,26 +311,45 @@ fn said(w: &WentOn) -> Option<String> {
     Some(s)
 }
 
+/// What is still to go on after [`Service::resume_screens`].
+pub struct Resume(Before);
+
 impl Service {
-    /// Starts the engine if the setting is on, and goes on with what was on air when the last
-    /// run ended by itself (blocking).
-    pub fn start_saved(&self, discovery: &Discovery) {
-        let again = &self.streams.again;
-        let before = again.take();
+    /// Goes on with the recording and the streams of Vesper's screens that the last run's end
+    /// cut off (blocking). They need no engine, so they don't wait for it.
+    pub fn resume_screens(&self) -> Resume {
+        let before = self.again.take();
+        let message = match &before {
+            Before::Nothing => None,
+            Before::OnAir(on) => said_of_screens(&self.gateways.go_on(&on.screens)),
+            Before::TooOften(on) if on.screens == Screens::default() => None,
+            Before::TooOften(_) => Some(SCREENS_GIVEN_UP.to_owned()),
+        };
+        self.tell(SCREENS_NOTICE_KEY, message);
+        Resume(before)
+    }
+
+    /// Starts the engine if the setting is on, and goes on with what of Transept was on air
+    /// when the last run ended by itself (blocking). `discovery`: what the engine is handed.
+    pub fn start_saved(&self, before: Resume, discovery: &Discovery) {
         self.transept.start_saved(discovery);
-        let message = match before {
+        let message = match before.0 {
             // (Turned off meanwhile, by restored settings.)
             _ if !self.transept.status().enabled => None,
             Before::Nothing => None,
-            Before::Running(r) => said(&self.go_on(&r)),
-            Before::TooOften => Some(GIVEN_UP.to_owned()),
+            Before::OnAir(on) => said(&self.go_on(&on.transept)),
+            Before::TooOften(on) if on.transept == Running::default() => None,
+            Before::TooOften(_) => Some(GIVEN_UP.to_owned()),
         };
-        again.on();
-        if let Some(m) = message {
-            tracing::warn!("{m}");
-            if let Some(host) = self.transept.host() {
-                host.notice(m);
-            }
+        self.again.on();
+        self.tell(NOTICE_KEY, message);
+    }
+
+    fn tell(&self, key: &'static str, message: Option<String>) {
+        let Some(m) = message else { return };
+        tracing::warn!("{m}");
+        if let Some(host) = self.transept.host() {
+            host.notice(key, m);
         }
     }
 
@@ -337,6 +425,35 @@ mod tests {
         }
     }
 
+    fn all() -> OnAir {
+        OnAir {
+            transept: on_air(),
+            screens: Screens::default(),
+        }
+    }
+
+    /// The screens' part is kept beside Transept's, and goes on without it.
+    #[test]
+    fn the_screens_go_on_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let screens = Screens {
+            recording: Some(uuid::Uuid::from_u128(1).into()),
+            streams: vec![("t1".into(), uuid::Uuid::from_u128(2).into())],
+        };
+        let a = again(dir.path());
+        a.on();
+        a.keep_screens(screens.clone());
+        a.keep(on_air());
+        a.keep(Running::default());
+        let left = OnAir {
+            transept: Running::default(),
+            screens,
+        };
+        assert_eq!(again(dir.path()).take(), Before::OnAir(left));
+        a.keep_screens(Screens::default());
+        assert!(!waits(dir.path()));
+    }
+
     fn again(dir: &Path) -> Again {
         std::fs::create_dir_all(dir.join("machine")).unwrap();
         Again::new(dir)
@@ -355,7 +472,7 @@ mod tests {
         assert!(waits(dir.path()));
         // The program is gone without a word.
         let b = again(dir.path());
-        assert_eq!(b.take(), Before::Running(on_air()));
+        assert_eq!(b.take(), Before::OnAir(all()));
         b.on();
         b.keep(on_air());
         // The starter is gone: kept. Told to end: not.
@@ -386,9 +503,9 @@ mod tests {
         a.keep(on_air());
         for _ in 0..TOO_OFTEN {
             let b = again(dir.path());
-            assert_eq!(b.take(), Before::Running(on_air()));
+            assert_eq!(b.take(), Before::OnAir(all()));
         }
-        assert_eq!(again(dir.path()).take(), Before::TooOften);
+        assert_eq!(again(dir.path()).take(), Before::TooOften(all()));
         assert_eq!(again(dir.path()).take(), Before::Nothing);
     }
 
@@ -415,7 +532,7 @@ mod tests {
         a.write(&Mark {
             at_ms: now_ms() - FRESH.as_millis() as u64 - 1000,
             ends: 0,
-            running: on_air(),
+            on: all(),
         });
         assert!(!waits(dir.path()));
         assert_eq!(a.take(), Before::Nothing);

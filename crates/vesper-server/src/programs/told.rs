@@ -4,12 +4,15 @@
 
 use crate::cantor::serve::DeskStatus;
 use crate::cantor::{PhoneSite, VoiceAdmin};
+use crate::switcher::ScreenInfo;
+use crate::switcher::gateways::Busy;
 use axum::extract::Request;
 use axum::response::{IntoResponse, Response};
 use protocol::{
     ServerMessage, TranseptSceneDoc, TranseptStatus, TranseptStreamsStatus, TranseptTitleDoc,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -92,13 +95,17 @@ pub enum SwitcherTold {
     Now {
         status: Box<TranseptStatus>,
         streams: Box<TranseptStreamsStatus>,
-        /// What people are to be told now.
-        notice: Option<String>,
+        /// What people are to be told now, by the notices' keys.
+        notices: BTreeMap<String, String>,
+        /// Whether a Vesper screen is recorded or streamed.
+        screens: Busy,
     },
     /// What every app is to be told.
     Said(Box<ServerMessage>),
     /// What people are to be told from now on.
-    Notice(Option<String>),
+    Notices(BTreeMap<String, String>),
+    /// Whether a Vesper screen is recorded or streamed from now on.
+    Screens(Busy),
 }
 
 /// What the switcher has to know of the server.
@@ -109,8 +116,8 @@ pub struct SwitcherFacts {
     pub mdns: bool,
     /// The site's discovery server, in another server's site.
     pub server: Option<String>,
-    /// This server's screens, by ID.
-    pub screens: Vec<String>,
+    /// This server's screens, in order.
+    pub screens: Vec<ScreenInfo>,
     pub documents: NumberedDocuments,
 }
 

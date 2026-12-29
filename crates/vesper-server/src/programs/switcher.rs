@@ -1,10 +1,10 @@
 //! The switcher program (`vesper --role switcher`): Vesper Transept, the livestream switcher,
-//! with its streams and its recording, and nothing else. It goes on while the control program,
+//! with its streams and its recording, and recording and streaming Vesper's screens, and nothing else. It goes on while the control program,
 //! the display, the desk or the node program is away.
 //!
 //! | Route | |
 //! |---|---|
-//! | `… /api/v1/transept…`, `/switcher/…` | [`crate::switcher::serve`] |
+//! | `… /api/v1/transept…`, `…/streaming…`, `…/recording/…`, `/switcher/…` | [`crate::switcher::serve`] |
 //! | `GET /program/events` | [`SwitcherTold`] lines |
 //!
 //! What the switcher needs of the server ([`Host`]) comes from where it is: the control
@@ -12,6 +12,8 @@
 //! start without it), and two calls; pictures, sound and caption lines from the display
 //! ([`super::sound`]); the desk's buses from the desk ([`DeskThere`]). The machine's IDN Node
 //! and the GPU device are this program's own.
+//!
+//! It runs with Transept off too: without the engine then, and without a GPU device.
 
 use super::desk_client;
 use super::machine::MachineNode;
@@ -25,7 +27,9 @@ use crate::cantor::client::{Client as DeskClient, RemoteTap};
 use crate::lock;
 use crate::switcher::api::Api;
 use crate::switcher::transept::{DocChange, Documents};
-use crate::switcher::{self, BusBlocks, Discovery, Gpu, Host, ScreenPlace, Service, serve};
+use crate::switcher::{
+    self, BusBlocks, Discovery, Gpu, Host, ScreenInfo, ScreenPictures, ScreenPlace, Service, serve,
+};
 use axum::Router;
 use axum::extract::Request;
 use axum::routing::get;
@@ -74,6 +78,9 @@ struct Kept {
     stills: BTreeMap<String, PathBuf>,
 }
 
+/// What people are told, since when, by the notices' keys.
+type Notices = BTreeMap<&'static str, (String, Instant)>;
+
 /// The server, as the switcher program sees it.
 pub struct RemoteHost {
     control: Client,
@@ -90,8 +97,7 @@ pub struct RemoteHost {
     /// The process's GPU device, made at the first start of the engine (`None` in it: there is
     /// none to use).
     gpu: Mutex<Option<Option<Gpu>>>,
-    /// What people are told, since when.
-    notice: watch::Sender<Option<(String, Instant)>>,
+    notices: watch::Sender<Notices>,
 }
 
 impl RemoteHost {
@@ -122,7 +128,7 @@ impl RemoteHost {
             heard: watch::Sender::new(false),
             since: Instant::now(),
             gpu: Mutex::new(software.then_some(None)),
-            notice: watch::Sender::new(None),
+            notices: watch::Sender::default(),
         });
         let weak = Arc::downgrade(&me);
         tokio::spawn(control.follow(SWITCHER_FACTS, move |h| {
@@ -212,13 +218,17 @@ impl RemoteHost {
     }
 
     fn gpu(&self) -> Option<Gpu> {
-        let made = || match render::make_process_device() {
-            // (A software adapter composites slower than the engine's CPU path.)
-            Ok((_, _, a)) if a.is_software => None,
-            Ok((device, queue, _)) => Some((device, queue)),
-            Err(e) => {
-                tracing::warn!("Transept: no GPU to composite on: {e:#}");
-                None
+        let made = || {
+            // (Before the device, never beside it: `media::warm_up`.)
+            media::warm_up();
+            match render::make_process_device() {
+                // (A software adapter composites slower than the engine's CPU path.)
+                Ok((_, _, a)) if a.is_software => None,
+                Ok((device, queue, _)) => Some((device, queue)),
+                Err(e) => {
+                    tracing::warn!("Transept: no GPU to composite on: {e:#}");
+                    None
+                }
             }
         };
         lock(&self.gpu).get_or_insert_with(made).clone()
@@ -248,11 +258,21 @@ impl Host for RemoteHost {
         Some(Box::new(self.lender.screen(screen.parse().ok()?)))
     }
 
+    fn screen_pictures(&self, screen: model::ScreenId) -> Option<Box<dyn ScreenPictures>> {
+        Some(Box::new(self.lender.pictures(screen)))
+    }
+
+    fn screens(&self) -> Vec<ScreenInfo> {
+        self.facts().map(|f| f.screens).unwrap_or_default()
+    }
+
     fn has_screen(&self, screen: &str) -> bool {
-        let Ok(id) = screen.parse::<model::ScreenId>() else {
-            return false;
-        };
-        (self.facts()).is_some_and(|f| f.screens.contains(&id.to_string()))
+        let id = screen.parse::<model::ScreenId>();
+        id.is_ok_and(|id| self.screens().iter().any(|s| s.id == id))
+    }
+
+    fn zero(&self) -> Instant {
+        audio::epoch()
     }
 
     fn program_sound(&self) -> Option<Box<dyn ProgramSound>> {
@@ -311,8 +331,10 @@ impl Host for RemoteHost {
         Ok(())
     }
 
-    fn notice(&self, message: String) {
-        self.notice.send_replace(Some((message, Instant::now())));
+    fn notice(&self, key: &'static str, message: String) {
+        self.notices.send_modify(|n| {
+            n.insert(key, (message, Instant::now()));
+        });
     }
 
     fn desk(&self) -> Option<Arc<dyn switcher::Desk>> {
@@ -457,26 +479,40 @@ impl SwitcherService {
     /// The routes, for the private connection.
     pub fn routes(&self) -> Router {
         let (service, events) = (self.service.clone(), self.events.clone());
-        let notice = self.host.notice.clone();
+        let notices = self.host.notices.clone();
         let told = move |req: Request| {
-            let (said, notice) = (events.subscribe(), notice.subscribe());
-            std::future::ready(tell(req, service.clone(), said, notice))
+            let (said, notices) = (events.subscribe(), notices.subscribe());
+            std::future::ready(tell(req, service.clone(), said, notices))
         };
         serve::routes(&self.api).route(SWITCHER_EVENTS, get(told))
     }
 
-    /// Starts the engine as its setting says, and looks after it for good.
+    /// Goes on with the screens' recording and streams, starts the engine as its setting says,
+    /// and looks after it for good.
     pub async fn run(&self) {
-        // (FFmpeg is looked at before the GPU's device is made: `media::warm_up`.)
-        let warm = tokio::task::spawn_blocking(media::warm_up);
+        let s = self.service.clone();
+        let screens = tokio::task::spawn_blocking(move || {
+            // (Looking at FFmpeg opens the GPU: only for an engine that runs, or a recording.)
+            if s.transept.status().enabled {
+                media::warm_up();
+            }
+            s.resume_screens()
+        });
         let limit = if self.hurry { HURRY } else { START };
-        let _ = tokio::join!(self.host.ready(limit), warm);
+        let ((), screens) = tokio::join!(self.host.ready(limit), screens);
+        let before = match screens {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::error!("the switcher can't start: {e}");
+                return;
+            }
+        };
         let mut kept = self.host.kept.subscribe();
         kept.mark_unchanged();
         self.on_switcher(|s, h| {
             // (No GPU device for an engine that doesn't run.)
             let gpu = (s.transept.status().enabled).then(|| h.gpu()).flatten();
-            s.start_saved(&h.discovery_with(gpu));
+            s.start_saved(before, &h.discovery_with(gpu));
         })
         .await;
         let mut look = tokio::time::interval(LOOK);
@@ -532,11 +568,12 @@ impl SwitcherService {
     }
 }
 
-/// What people are told, unless that was long ago.
-fn notice_of(notices: &mut watch::Receiver<Option<(String, Instant)>>) -> Option<String> {
-    let n = notices.borrow_and_update();
-    let (message, at) = n.as_ref()?;
-    (at.elapsed() < NOTICE_FOR).then(|| message.clone())
+/// What people are told, but for what is long ago.
+fn notices_of(notices: &mut watch::Receiver<Notices>) -> BTreeMap<String, String> {
+    (notices.borrow_and_update().iter())
+        .filter(|(_, (_, at))| at.elapsed() < NOTICE_FOR)
+        .map(|(key, (message, _))| ((*key).to_owned(), message.clone()))
+        .collect()
 }
 
 /// Says on `req`'s stream how `service` is, then everything it tells (`said`).
@@ -544,18 +581,21 @@ fn tell(
     req: Request,
     service: Arc<Service>,
     mut said: broadcast::Receiver<Arc<ServerMessage>>,
-    mut notices: watch::Receiver<Option<(String, Instant)>>,
+    mut notices: watch::Receiver<Notices>,
 ) -> axum::response::Response {
     local::stream(req, move |to| async move {
         let (tx, rx) = mpsc::channel(64);
+        let mut screens = service.gateways.busy();
         let telling = async {
             loop {
                 let s = service.clone();
-                let notice = notice_of(&mut notices);
+                let notices_now = notices_of(&mut notices);
+                let screens_now = *screens.borrow_and_update();
                 let now = tokio::task::spawn_blocking(move || SwitcherTold::Now {
                     status: Box::new(s.transept.status()),
                     streams: Box::new(s.streams.status()),
-                    notice,
+                    notices: notices_now,
+                    screens: screens_now,
                 });
                 let Ok(now) = now.await else { return };
                 if tx.send(json!(now)).await.is_err() {
@@ -570,7 +610,10 @@ fn tell(
                             Err(broadcast::error::RecvError::Closed) => return,
                         },
                         Ok(()) = notices.changed() => {
-                            SwitcherTold::Notice(notice_of(&mut notices))
+                            SwitcherTold::Notices(notices_of(&mut notices))
+                        }
+                        Ok(()) = screens.changed() => {
+                            SwitcherTold::Screens(*screens.borrow_and_update())
                         }
                     };
                     if tx.send(json!(m)).await.is_err() {

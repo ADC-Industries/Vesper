@@ -168,11 +168,10 @@ fn for_switcher(server: &Arc<Shared>) -> Router {
 impl ForSwitcher {
     fn facts(&self) -> Option<SwitcherFacts> {
         let sh = self.server.upgrade()?;
-        let screens = sh.data().screens.iter().map(|s| s.id.to_string()).collect();
         Some(SwitcherFacts {
             mdns: sh.mdns_on.load(Ordering::Relaxed),
             server: crate::display_link::discovery_server(&sh),
-            screens,
+            screens: self.host.screens(),
             documents: self.documents()?,
         })
     }

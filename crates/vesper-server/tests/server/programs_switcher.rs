@@ -83,16 +83,16 @@ impl Camera {
 
 /// A streaming server on this machine: `ffmpeg` taking what is sent to `url`, started again
 /// after each end of the connection.
-struct Server {
+pub(crate) struct Server {
     stop: Arc<AtomicBool>,
     child: Arc<AtomicI32>,
     /// When each picture came, and on which connection.
-    got: Arc<Mutex<Vec<(Instant, usize)>>>,
+    pub(crate) got: Arc<Mutex<Vec<(Instant, usize)>>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Server {
-    fn start(before: &'static [&'static str], url: String) -> Server {
+    pub(crate) fn start(before: &'static [&'static str], url: String) -> Server {
         let stop = Arc::new(AtomicBool::new(false));
         let child = Arc::new(AtomicI32::new(0));
         let got = Arc::new(Mutex::new(Vec::new()));
@@ -137,13 +137,13 @@ impl Server {
         }
     }
 
-    fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         self.got.lock().unwrap().len()
     }
 
     /// The longest time without a picture from shortly before `from` on, and on how many
     /// connections pictures came since.
-    fn gap(&self, from: Instant) -> (Duration, usize) {
+    pub(crate) fn gap(&self, from: Instant) -> (Duration, usize) {
         let got = self.got.lock().unwrap();
         let since: Vec<_> = got.iter().filter(|g| g.0 + TICK > from).collect();
         let gap = (since.windows(2).map(|w| w[1].0 - w[0].0).max()).expect("pictures after it");
@@ -166,7 +166,7 @@ impl Drop for Server {
 }
 
 /// What a recording shows and sounds like.
-struct File {
+pub(crate) struct File {
     secs: f64,
     /// The longest time between two of its pictures, and when that was.
     gap: f64,
@@ -176,10 +176,10 @@ struct File {
     /// The darkest the Vesper screen's half was.
     darkest: u8,
     /// The silences in its sound (10 ms and more), from its second second on: when, how long.
-    silences: Vec<(f64, f64)>,
+    pub(crate) silences: Vec<(f64, f64)>,
 }
 
-fn read(path: &Path) -> File {
+pub(crate) fn read(path: &Path) -> File {
     let out = |program: &str, args: &[&str]| {
         let out = Command::new(program)
             .args(["-v", "error"])
@@ -282,7 +282,7 @@ struct OnAir {
     folder: PathBuf,
 }
 
-fn free_port() -> u16 {
+pub(crate) fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -449,7 +449,7 @@ impl OnAir {
     }
 }
 
-fn worst(l: &[(f64, f64)]) -> f64 {
+pub(crate) fn worst(l: &[(f64, f64)]) -> f64 {
     l.iter().map(|s| s.1).fold(0.0, f64::max)
 }
 

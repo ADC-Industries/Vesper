@@ -21,7 +21,7 @@ Vesper Transept: cameras, scenes, program and preview, captions layer, sound, st
 6. **After its own crash** scenes, cameras and layers already come back from Vesper's own file. Streams and recordings
    do not; a small, separate part (step 5) starts them again if they ran in the last 5 minutes, the recording in a new
    file, with a notice.
-7. **The display's recordings and streams move last** (step 6), once the lent sound carries the time it is heard.
+7. **The recordings and streams of Vesper's screens moved last** (step 6, built): one file through a display crash.
 8. **Build now.** Most of the work is the split, needed whatever IDN's next release does. Only the resume part of step 5
    could become superfluous.
 
@@ -117,10 +117,9 @@ version still finds them.
 takes its site membership from the node itself.
 
 ### 2.2 Macros
-A macro can start and stop recordings and streams of a *screen* (`CaptureOperation`, run by the display's gateways).
-**No macro reaches Transept's own streams or recording today.** The split changes nothing there until step 6; then
-control sends these operations to the switcher, and a macro run while the switcher is away gives a notice and is not
-carried out later.
+A macro can start and stop recordings and streams of a *screen* (`CaptureOperation`, run by the switcher's gateways).
+**No macro reaches Transept's own streams or recording today.** Since step 6 control sends these operations to the
+switcher (`POST /switcher/capture`); a macro run while the switcher is away gives a notice and is not carried out later.
 
 ### 2.3 When another program is away
 | Away | Stream, recording | Pictures | Sound | Not possible meanwhile |
@@ -209,7 +208,9 @@ within its own time limit. **Those limits are not known to this design** and dif
 **As built** (`crates/vesper-switcher/src/again.rs`, the only place): the mark is `machine/transept-running.json`, renewed
 every 30 s. A run shorter than a minute is an early end. Fade to black alone comes back too. The new file has the time it
 began in its name. For 15 s after going live again a destination's trouble is no alert: an SRT server that still holds
-the dead connection refuses the first try. The rundown's place, solo and monitoring do not come back.
+the dead connection refuses the first try. The rundown's place, solo and monitoring do not come back. Since step 6 the
+same mark also says which screen is recorded and which targets stream which screen (IDs only), with the same rules and
+a notice of its own; both are given up together.
 
 ### 4.3 What IDN's next release would make superfluous
 IDN plans to resume what was on air, streams and recordings by itself; there is no date.
@@ -235,34 +236,41 @@ An honest reason to wait would be different: the split protects the stream from 
 often control crashes during a service exists. The case rests on design (control does the most varied work, the stream
 the least forgiving), not on crash numbers.
 
-## 5. The display's gateways
-### 5.1 Today (read)
-`crates/vesper-display/src/gateways.rs` (1,624 lines) records and streams a *screen*. It reads the screen's newest picture
-at a steady rate, repeats the last one when nothing changed, and takes the sound at the moment it is *heard*. After a
-display crash the recording is back after 0.55–0.70 s, in a new file (measured). The plan wants one file.
+## 5. The recordings and streams of Vesper's screens
+### 5.1 Before step 6
+The display program recorded and streamed a *screen* itself: its newest picture at a steady rate, the sound at the
+moment it is *heard*. After a display crash the recording was back after 0.55–0.70 s, in a new file (measured).
 
-### 5.2 What has to change
-| Difference in the lent screen and sound | Consequence | Work |
+### 5.2 What had to change
+| Difference in the lent screen and sound | Consequence | Now |
 |---|---|---|
-| Lent sound is sent when it is *mixed*, without the time it is heard | sound early in the recording by the sound card's delay | the display sends the block's heard time as its timecode |
-| A still screen is sent again only every 200 ms | gaps in the file | the switcher feeds at the frame rate and repeats the last picture |
-| The display is away: no picture, no sound | by default the gateway cuts a stop of over 0.5 s out of the timeline | decided: last picture and silence go on |
-| The screen has transparency | wrong edges | put it over black first |
-| Odd sizes; a screen's size changes | encoder refuses or restarts | the rules of today's gateway move along |
+| Lent sound was sent when it is *mixed*, without the time it is heard; a lent picture up to a frame before it is shown | nobody taking them could line them up | both carry their time as the timecode; a picture leaves when it is shown |
+| A still screen is sent again only every 200 ms | gaps in the file | fed at the screen's own rate, the last picture repeated |
+| The display is away: no picture, no sound | by default the gateway cuts a stop of over 0.5 s out of the timeline | the last picture and silence go on |
+| The screen has transparency | wrong edges | put over black first |
+| Odd sizes; a screen's size changes | encoder refuses or restarts | an odd width loses its last column; with a new size IDN's gateway begins the file's next part by itself, as before |
 
-### 5.3 Order
-1. Heard time on the lent sound. Useful at once: Transept's own recordings use that sound too.
-2. The gateway reads from a trait "screen and sound"; the old way and the lent way both implement it. Record the same
-   show both ways and compare picture times and A/V offset.
-3. Settings (`machine/streaming.json`, with keys), API (`/api/v1/streaming…`, `/recording/…`), status and macros go to the
-   switcher. Paths stay.
-4. The display loses `Captures` in `kept.rs` and its status flags. The resume of step 5 serves these gateways too.
+### 5.3 As built
+- **Where.** `crates/vesper-switcher/src/gateways.rs` (jobs, settings, status, disk checks) and `gateways/feed.rs` (what
+  they are fed). The display has no gateways, no `Captures` and no recording flags any more. The trait is
+  `Host::screen_pictures` with `Host::program_sound`; there is one way behind it, the lent one, with several programs
+  and with `--one-process`. Today's way was not kept beside it: E3 had compared them already (§8).
+- **The feed** works 100 ms behind the machine's clock, on a grid of the screen's frames counted from the instant all
+  programs count from. Each tick gives the newest picture shown by then and the sound heard by then. Where sound is
+  missing for 50 ms it gives silence, to the sample; a gateway gets no sound from before its own first picture.
+  Transept's engine and its clock have no part in it.
+- **Settings, API, status.** `machine/streaming.json` is the same file in the same form, read and written by the
+  switcher; paths and answers are the same. While the switcher is away the status is empty and everything else answers
+  503. Starting and stopping (a split and removing a target too) need the operator role and are audited as `screen.*`;
+  the settings and targets are any paired client's (`access.rs`).
+- **Its own crash.** The mark of §4.2. The recording goes on in a new file, the streams on new connections.
+- **Transept switched off.** No engine and no GPU device: FFmpeg is looked at, which opens the GPU, only for an engine
+  that runs, a recording or a stream, or when the settings are read (they name the encoders).
+- **The end.** The switcher finishes its files before the display is told to stop; all files at once, 10 s at most.
 
-### 5.4 Risk and price
-Medium to high, almost all of it in A/V sync. One more copy of each recorded screen. The switcher program must then run
-on every machine that can record a screen, **also where Transept is switched off**, without an engine and without a GPU
-device until something needs one. A switcher crash then ends screen recordings too, which a display crash does today.
-Until step 6 the display keeps its gateways as they are; nothing in steps 1–5 depends on them.
+### 5.4 Price
+One more copy of each recorded screen. The switcher program runs on every machine. A switcher crash now ends screen
+recordings for a moment; before, a display crash did.
 
 ## 6. Steps
 Each can be released by itself. Lines are new or changed; moved lines are apart.
@@ -275,7 +283,7 @@ Each can be released by itself. Lines are new or changed; moved lines are apart.
 | 3, built | Crate `vesper-switcher` | 200–400, + 16,900 moved | low to medium (merges with other work) | the compiler: no way to `Shared` |
 | 4, built | `--role switcher`: remote host, kept facts, events, passing on with sockets, direct captions, stop order, status | 900–1,300 | **high** | **a stream and recording go on when control dies** |
 | 5, built | Coming back after its own crash | 250–400 | medium | back on air without a hand |
-| 6 | The display's gateways | 600–900, + 1,600 moved | medium to high | one recording file through a display crash |
+| 6, built | The display's gateways | 600–900, + 1,600 moved | medium to high | one recording file through a display crash |
 
 Notes:
 - **Step 4 touches the starter.** The switcher stops before the desk and the display, because it takes from both. That
@@ -323,7 +331,23 @@ With control, display, desk or node gone both servers keep the same connection. 
 through a kill, within 2 s while the switcher hangs. After the fourth end in a row it starts without streams. Stopped in
 order while on air (2.2 s), nothing goes live at the next start. The switcher has no helper processes on this machine.
 
-**Not measured:** other pairs of programs at once, Windows, real cameras and platforms, A/V offset.
+**The recording and stream of a screen, measured** (`tests/server/programs_screens.rs`; same machine, software
+rendering, Transept off; one screen recorded and live to a local RTMP server, the program sound playing):
+
+| Ended | Back after | Without a picture: RTMP | Recording | Picture stands still | Sound silent |
+|---|---|---|---|---|---|
+| display | 0.47–0.48 s | 0.11 s, same connection | one file, no gap | 0.87–0.90 s | 0.84–0.85 s |
+| control | 0.49 s | 0.11 s, same connection | one file, no gap | no | no |
+| node, desk | 0.09 s | 0.11 s, same connection | one file, no gap | no | no |
+| switcher | 1.0 s until both are on again | 1.3–1.4 s, a second connection | a second file; 1.2 s of the show in neither | – | – |
+
+"No gap" is at most 34 ms between two pictures at 30 a second. After the fourth end in a row neither is started again,
+and a notice says so. Stopped in order while on air: 1.5 s, with `--one-process` 1.0–1.1 s, files whole.
+
+**Idle, Transept off** (debug build): 23 threads, 49 MB (17 MB its own), no GPU file open, 0.2 % of a core. Before step 6
+the program ran there too, with 31 threads, 78 MB (36 MB its own) and the GPU open, as it looked at FFmpeg at each start.
+
+**Not measured:** other pairs of programs at once, Windows, real cameras and platforms.
 
 ## 8. Experiments first
 | | What | Decides | Stop if |
@@ -354,6 +378,54 @@ in bursts; 30 s, twice each): passed.** No late frame on the screen either way (
 
 So the split costs about 150 MiB in all: about 70 of memory the GPU shares and about 85 of main memory. The estimate in
 §3 was right in size, but it is not video memory.
+
+**E3, measured (2026-12-29, Radeon 680M, one 1080p30 screen drawn on the GPU, a flash and a beep at the same moment
+every 2 s; 5 minutes, `kill -9` of the display, 40 s more; with no sound card and with ALSA's loopback card, twice
+each): passed.** One show recorded three ways at once. Sound after picture in ms (below zero: before it), once settled,
+before and after the kill; the second runs, with the code as it is now:
+
+| | No card | Loopback card |
+|---|---|---|
+| As lent, before any encoder | +2, −16 | −10, −11 |
+| Today's gateway (a new file after the kill) | +2.4, −16.0 | −10.3, −11.9 |
+| Lent, recorded in another process | −1.6, −19.6 | −10.2, −13.4 |
+| Transept's recording of the screen | +4.3, −13.9 | −1.3, −3.0 |
+
+- A frame is 33.3 ms. Lent and today's stayed within it in all four runs, and nothing drifts: less than 0.1 ms over the
+  5 minutes once settled. (Four runs of five minutes say nothing about hours.)
+- Each play of the clip has its own offset of up to half a frame either way (the screen shows the nearest picture); all
+  three ways share it. Transept adds up to half a frame of its own, as its frames fall between the screen's.
+- The lent file is up to 4 ms off what was put into it; in the first run with no card it was a constant 16 ms (−24.0
+  where today's had −8.0), with the gateway saying its sound was in place. Not explained.
+- **Transept's recording can be over a frame off if it runs while the server starts.** Once, 2–7 s after the programs
+  start, the engine's frame clock goes over from its own to the site's clock (its `clock_source` says so in the same
+  moment, seen four times of four). That program frame is 37–56 ms long, the wait as long as its stamp says, but has the
+  sound of 33 ms; the gateway makes up for the rest by 1 ms a second. The first run with no card began at −38 ms, was
+  under a frame after about 8 s and settled after 20; the worst of the short runs on the software renderer had −47 ms.
+  A recording begun after that is in place from its first flash.
+- **A clock that is set** doesn't move Vesper's sound in Transept: a program frame's time comes from its timecode and
+  the arrival of the least late frames, 32 ms after they began (30–32 ms measured at 25, 30, 50 and 60 pictures a
+  second, up to 36 on the software renderer), never from the machine's clock. Unit tests step it by 20 ms to an hour,
+  either way. With that, 3 minutes with no card: Transept +8.9 ms, +11.4 after the kill, no drift.
+- **Pictures.** No gap over 33 ms in today's and the lent files (Transept's: 47 ms at most), none skipped by an encoder.
+  At the kill the picture stands still for 0.8–1.8 s in the lent file and 0.6–1.6 s in Transept's, both going on in one
+  file, silent; today's gateway dies with the display and begins a second file.
+- Not measured: Windows, a real sound card or HDMI, real cameras, streams, 25, 50 and 60 pictures a second, screens with
+  transparency or odd sizes, hours of it, and Vesper's sound by way of Cantor's desk, which still has no time on it.
+
+The measurement is `crates/vesper-server/tests/server/lent_sync.rs`. Its recorder was test code then; since step 6 it
+measures the product's own recording of the screen.
+
+**E3 again, on the product's recording** (2026-12-29, the same set-up, 1080p30 drawn on the GPU). Sound after picture in
+ms, before and after the kill:
+
+| | No card, 5 min | Loopback card, 1 min |
+|---|---|---|
+| Recording of the screen | −3.5, −13.3 | +6.4, −19.1 |
+| Transept's recording | +6.0, −4.1 | +28.3, +1.4 |
+
+Within a frame in both, with no drift over the 5 minutes. After the kill the first flashes are up to 5 ms off where the
+sound settles, within about 8 s. One file each; at most 33 ms between two pictures; the picture stands still for 0.8 s.
 
 **The riskiest assumption:** after its own crash the switcher has its cameras and the stream back within a few seconds,
 with no hand. The smallest test is E1; it needs no product code. If it fails, steps 1–4 are still worth it, since they

@@ -2,7 +2,8 @@
 //!
 //! IDN's `idn-switcher` engine with its cameras, scenes and titles ([`transept`]), the stream's
 //! sound ([`sound`]), the streams and the recording ([`streams`]) and the apps' preview video
-//! ([`video`]). What was on air when it ended by itself goes on at the next start ([`again`]).
+//! ([`video`]). Beside it, and without it: recording and streaming a Vesper screen
+//! ([`gateways`]). What was on air when it ended by itself goes on at the next start ([`again`]).
 //! `docs/TRANSEPT-PLAN.md` has the plan. It runs in a program of its own
 //! (`docs/SWITCHER-PROGRAM-DESIGN.md`), or in the server's process (`--one-process`, tests):
 //!
@@ -20,6 +21,7 @@
 pub mod access;
 pub mod again;
 pub mod api;
+pub mod gateways;
 pub mod host;
 pub mod serve;
 pub mod sound;
@@ -27,8 +29,13 @@ pub mod streams;
 pub mod transept;
 pub mod video;
 
-pub use host::{BusBlocks, Desk, DeskTap, Discovery, Gpu, Host, ScreenPlace};
+pub use host::{
+    BusBlocks, Desk, DeskTap, Discovery, Gpu, Host, ScreenInfo, ScreenPicture, ScreenPictures,
+    ScreenPlace,
+};
 
+use again::Again;
+use gateways::Gateways;
 use protocol::ServerMessage;
 use sound::TranseptSound;
 use std::path::Path;
@@ -49,6 +56,9 @@ pub struct Service {
     pub streams: Arc<TranseptStreams>,
     /// The preview video: the streams and their subscribers.
     pub video: Arc<VideoHub>,
+    /// The recording and the streams of Vesper's screens.
+    pub gateways: Arc<Gateways>,
+    again: Arc<Again>,
 }
 
 impl Service {
@@ -56,12 +66,14 @@ impl Service {
     /// told. Nothing runs until [`Service::start`].
     pub fn load(data: &Path, events: broadcast::Sender<Arc<ServerMessage>>) -> Service {
         let transept = Arc::new(Transept::load(data, events.clone()));
+        let again = Arc::new(Again::new(data));
         let sound = Arc::new(TranseptSound::new(transept.clone(), events.clone()));
         let streams = Arc::new(TranseptStreams::load(
             data,
             transept.clone(),
             sound.clone(),
             events,
+            again.clone(),
         ));
         let video = Arc::new(VideoHub::new());
         video.set_source(Arc::new(TranseptSource::new(&transept)));
@@ -70,25 +82,28 @@ impl Service {
             sound,
             streams,
             video,
+            gateways: Gateways::load(data, again.clone()),
+            again,
         }
     }
 
     /// Gives it its server and starts what always runs; the engine is started by
     /// [`Service::start_saved`].
     pub fn start(&self, host: Arc<dyn Host>) {
+        self.gateways.start(host.clone());
         self.transept.set_host(host);
         self.streams.start();
         self.sound.start();
     }
 
-    /// Something streams or records.
+    /// Transept streams or records.
     pub fn busy(&self) -> bool {
         self.streams.busy()
     }
 
     /// Takes the settings a restore wrote (blocking).
     pub fn reload_restored(&self) {
-        self.transept.reload_restored(&self.transept.discovery());
+        self.transept.reload_restored(|| self.transept.discovery());
     }
 
     /// The engine runs and hasn't come back for `limit` (its state, or the pictures of what
@@ -97,11 +112,14 @@ impl Service {
         self.transept.hangs(limit) || self.streams.hangs(limit)
     }
 
-    /// Stops it all (blocking): the recording's files finished and the streams closed first.
+    /// Stops it all (blocking): the recordings' files finished and the streams closed first.
     /// `told`: somebody stopped it, so none of it goes on at the next start ([`again`]).
     pub fn shutdown(&self, told: bool) {
-        self.streams.again.end(told);
-        self.streams.shutdown();
+        self.again.end(told);
+        std::thread::scope(|s| {
+            s.spawn(|| self.gateways.shutdown());
+            self.streams.shutdown();
+        });
         self.sound.shutdown();
         self.transept.stop();
     }

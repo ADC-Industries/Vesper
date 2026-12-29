@@ -7512,7 +7512,6 @@ dependencies = [
  "chrono",
  "displays",
  "idn-captions",
- "idn-ffmpeg",
  "idn-open-protocol",
  "image",
  "media",
@@ -7710,7 +7709,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-server"
-version = "0.5.22"
+version = "0.5.23"
 dependencies = [
  "anyhow",
  "audio",

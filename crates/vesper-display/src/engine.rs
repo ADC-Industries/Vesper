@@ -2172,7 +2172,11 @@ fn render_live(
             Ok(Some(f)) => {
                 let done = Instant::now();
                 let ms = (done - t).as_secs_f64() * 1000.0;
-                *lock(&rt.latest) = Some(Arc::new(f));
+                {
+                    let mut latest = lock(&rt.latest);
+                    *latest = Some(Arc::new(f));
+                    *lock(&rt.drawn_at) = Some(done);
+                }
                 if returned && !ls.incomplete {
                     *lock(&rt.waits) = None;
                 }
