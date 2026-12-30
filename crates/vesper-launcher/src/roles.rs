@@ -488,7 +488,7 @@ fn missing_note(key: &str, text: &str, admin: Option<&str>) -> String {
         n.push('.');
     }
     n.push_str(
-        " The server runs without it, and the Launcher installs it by itself at night, between 2:00 and 3:00, once it can be had. To have it sooner, choose Install now.",
+        " The server runs without it, and the Launcher installs it by itself at night, between 2:00 and 3:00, once it can be had. To have it sooner, install it now.",
     );
     if key == "site-manager"
         && let Some(u) = admin

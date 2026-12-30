@@ -25,7 +25,6 @@ html, body { margin: 0; background: #1a1c21; overflow: hidden; }
 .vt .alert .txt { color: var(--text-2); font-size: 12px; line-height: 1.4; }
 .vt .sep { height: 1px; margin: 4px 6px; background: var(--line); }
 .vt .cap { padding: 4px 10px; color: var(--label); font-size: 11px; font-weight: 700; letter-spacing: .08em; }
-.vt .tile { flex: none; width: 22px; height: 22px; border-radius: 6px; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 800; font-size: 11px; }
 .vt .state { display: flex; align-items: center; gap: 5px; font-size: 12px; margin-left: auto; }
 .vt .state .d { width: 7px; height: 7px; border-radius: 50%; }
 .vt .note { padding: 2px 10px 6px; font-size: 12px; color: var(--ok-text); }

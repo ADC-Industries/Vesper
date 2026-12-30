@@ -5,10 +5,64 @@
 use super::*;
 
 /// A new session token: 32 hex digits.
-fn session_token() -> String {
+pub(super) fn session_token() -> String {
     let mut b = [0u8; 16];
     getrandom::fill(&mut b).expect("the operating system's random source failed");
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Makes room for one more session (the longest idle one goes), unless `token` is one already.
+pub(super) fn make_room(st: &mut State, token: &str) {
+    if st.sessions.len() >= SESSIONS_MAX
+        && !st.sessions.contains_key(token)
+        && let Some(oldest) = st
+            .sessions
+            .iter()
+            .max_by_key(|(_, s)| s.last.elapsed())
+            .map(|(t, _)| t.clone())
+    {
+        st.sessions.remove(&oldest);
+    }
+}
+
+/// One more wrong admin password of `who`: `tries` in a row lock it out, for `base` and longer
+/// each time.
+pub(super) fn wrong_password(st: &mut State, who: &str, tries: u32, base: Duration) -> Wrong {
+    let t = st.password_tries.entry(who.to_string()).or_default();
+    t.wrong += 1;
+    if t.wrong < tries {
+        return Wrong::Left(tries - t.wrong);
+    }
+    let lockout = base
+        .saturating_mul(1u32 << t.lockouts.min(16))
+        .min(PASSWORD_LOCKOUT_MAX);
+    t.wrong = 0;
+    t.lockouts += 1;
+    t.until = Some(Instant::now() + lockout);
+    Wrong::LockedOut(lockout)
+}
+
+/// What a wrong admin password led to.
+pub(super) enum Wrong {
+    /// More tries before a lockout.
+    Left(u32),
+    LockedOut(Duration),
+}
+
+impl Wrong {
+    /// The answer to it.
+    pub(super) fn error(self) -> ApiError {
+        api_err(
+            ErrorCode::Unauthorized,
+            match self {
+                Wrong::Left(n) => format!("wrong admin password ({n} more tries before a lockout)"),
+                Wrong::LockedOut(d) => format!(
+                    "wrong admin password; too many wrong ones, try again in {} s",
+                    d.as_secs_f64().ceil() as u64
+                ),
+            },
+        )
+    }
 }
 
 impl Site {
@@ -61,6 +115,26 @@ impl Site {
         actor.client = c.name.clone();
         actor.client_id = Some(c.id.clone());
         let idle = self.cfg.unlock_idle;
+        // Signed in with the admin password, from a computer that isn't paired ([`login`]): an
+        // admin while its session lives, whatever the access setup.
+        if let Some(token) = c
+            .session
+            .as_ref()
+            .filter(|t| t.starts_with(vesper_login::TOKEN_PREFIX))
+        {
+            let st = lock(&self.state);
+            actor.access = st.stored.access;
+            if let Some(s) = st
+                .sessions
+                .get(token)
+                .filter(|s| s.login.is_some() && s.pc == c.id && s.last.elapsed() < idle)
+            {
+                (actor.user, actor.role) = admin();
+                actor.unlocked = Some(idle.saturating_sub(s.last.elapsed()));
+                actor.session = Some(token.clone());
+            }
+            return actor;
+        }
         let (level, pc, session) = {
             let mut st = lock(&self.state);
             let pc = pcs::pc_of(&st.stored, &c.id);
@@ -158,23 +232,14 @@ impl Site {
             .filter(|t| st.sessions.get(*t).is_some_and(|s| s.pc == pc))
             .map(str::to_string)
             .unwrap_or_else(session_token);
-        if st.sessions.len() >= SESSIONS_MAX && !st.sessions.contains_key(&token) {
-            // The longest idle one goes.
-            if let Some(oldest) = st
-                .sessions
-                .iter()
-                .max_by_key(|(_, s)| s.last.elapsed())
-                .map(|(t, _)| t.clone())
-            {
-                st.sessions.remove(&oldest);
-            }
-        }
+        make_room(&mut st, &token);
         st.sessions.insert(
             token.clone(),
             Session {
                 pc: pc.to_string(),
                 user: user.map(str::to_string),
                 last: Instant::now(),
+                login: None,
             },
         );
         token
@@ -328,11 +393,7 @@ impl Site {
         let _one = lock(&self.password_check);
         let hash = {
             let st = lock(&self.state);
-            if let Some(until) = st.password_tries.get(who).and_then(|t| t.until)
-                && let Some(left) = until.checked_duration_since(Instant::now())
-            {
-                return Err(locked_out(left));
-            }
+            login::still_locked(&st, who)?;
             st.stored.admin_password_hash.clone()
         };
         let Some(hash) = hash else {
@@ -348,29 +409,7 @@ impl Site {
             st.password_tries.remove(who);
             return Ok(());
         }
-        let base = self.cfg.password_lockout;
-        let t = st.password_tries.entry(who.to_string()).or_default();
-        t.wrong += 1;
-        if t.wrong < PASSWORD_TRIES {
-            let left = PASSWORD_TRIES - t.wrong;
-            return Err(api_err(
-                ErrorCode::Unauthorized,
-                format!("wrong admin password ({left} more tries before a lockout)"),
-            ));
-        }
-        let lockout = base
-            .saturating_mul(1u32 << t.lockouts.min(16))
-            .min(PASSWORD_LOCKOUT_MAX);
-        t.wrong = 0;
-        t.lockouts += 1;
-        t.until = Some(Instant::now() + lockout);
-        Err(api_err(
-            ErrorCode::Unauthorized,
-            format!(
-                "wrong admin password; too many wrong ones, try again in {} s",
-                lockout.as_secs_f64().ceil() as u64
-            ),
-        ))
+        Err(wrong_password(&mut st, who, PASSWORD_TRIES, self.cfg.password_lockout).error())
     }
 
     /// `DELETE /api/v1/site/unlock`: locks the caller's session again.
@@ -493,6 +532,9 @@ impl Site {
                 if actor.unlocked.is_some()
                     && let Some(t) = &actor.session
                     && let Some(s) = lock(&self.state).sessions.get_mut(t)
+                    // (A sign-in with the admin password counts its changes only: see
+                    // `login_active`.)
+                    && s.login.is_none()
                 {
                     s.last = Instant::now();
                 }

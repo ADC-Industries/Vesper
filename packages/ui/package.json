@@ -13,6 +13,7 @@
     },
     "./theme.css": "./src/theme.css",
     "./cards.css": "./src/cards.css",
+    "./icons/*.svg": "./src/icons/*.svg",
     "./*.svelte": {
       "types": "./src/*.svelte",
       "svelte": "./src/*.svelte",

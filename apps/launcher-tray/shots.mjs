@@ -9,6 +9,7 @@
 // Uses Oriel's Playwright (`npm ci` at the repository's root first) and the same headless Chromium
 // (ORIEL_CHROMIUM overrides it). The PNGs are never committed.
 
+import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -31,7 +32,7 @@ const PRODUCTS = [
   ["oriel", "vesper-oriel", "Oriel", "The control app volunteers use during services", 310],
   ["site-manager", "vesper-site-manager", "Site Manager", "Looks after the site: PCs, machines, backups and updates", 120],
   ["transept", "vesper-transept", "Transept", "The livestream switcher: cameras, scenes and the stream", 320],
-  ["cantor", "vesper-cantor", "Cantor", "The sound desk: channels, buses, monitors and the stream mix", 300],
+  ["cantor", "vesper-cantor", "Cantor | Live", "The sound desk: channels, buses, monitors and the stream mix", 300],
   ["server", "vesper", "Vesper server", "Sends slides, lyrics and media to your screens", 540],
   ["codex", "", "Codex", "The library: songs, media, themes and settings", 0],
   ["display", "vesper-mosaic-display", "Mosaic Display", "Shows the screens your site sends to this box", 180],
@@ -72,7 +73,6 @@ function machine() {
       const available = id !== "display" || !S.noDisplay;
       return { id, name, description, available, note: available ? "Installs " + products.map((k) => PRODUCTS.find((p) => p[0] === k)[2]).join(" and ") + " by default" : "Not available on this kind of PC yet.", products };
     }),
-    laterRoles: [{ id: "mixer", name: "Audio mixer" }, { id: "switcher", name: "Video switcher" }, { id: "intercom", name: "Intercom station" }],
     products: PRODUCTS.map(([key, product, name, what]) => {
       const def = roleDefs().find((r) => r[0] === S.role)?.[3] ?? [];
       const available = key !== "display" || !S.noDisplay;
@@ -108,6 +108,7 @@ function overview() {
     ),
     opened: S.opened ?? {},
     channel: S.channel,
+    ...(S.link ? { link: S.link } : {}),
     setup: { firstRun: S.firstRun, roles: [], availableRoles: [], join: S.join, roleStatus: { applied: [] }, machineName: S.name ?? "BOOTH-PC", defaultMachineName: "BOOTH-PC", machineId: "4f1c2a9e-0000-4000-8000-000000000001", role: S.role, runState: S.run.state },
     github: S.github ?? { direct: false, status: {} }, run: S.run, light: "ok", settings: S.settings, lastCheck: S.lastCheck, siteHere: S.siteHere ?? null,
     releaseChannel: S.settings.releaseChannel ? { channel: S.settings.releaseChannel, from: "settings" } : { channel: "stable", from: "config" },
@@ -135,7 +136,7 @@ const missingApp = (key, note) => {
   const [, product, name, what] = PRODUCTS.find((p) => p[0] === key);
   return { key, product, name, what, note, installing: false };
 };
-const LATER = "The server runs without it, and the Launcher installs it by itself at night, between 2:00 and 3:00, once it can be had. To have it sooner, choose Install now.";
+const LATER = "The server runs without it, and the Launcher installs it by itself at night, between 2:00 and 3:00, once it can be had. To have it sooner, install it now.";
 const MANAGER_NOTE = `Site Manager isn't installed yet: no package of it for this PC was found on your church's server or on the internet. ${LATER} Until then its pages are at http://booth-server:5555/admin/ in a web browser.`;
 let runAt = 0;
 const progress = (key, phase, percent, extra = {}) => ({ key, name: PRODUCTS.find((p) => p[0] === key)[2], action: "install", phase, received: 0, percent, attempt: 1, ...extra });
@@ -207,14 +208,13 @@ async function api(route) {
     S.lastCheck = { at: "2026-11-29T10:42:00Z", source: "site", found: S.available, n: 1 };
     return json(S.lastCheck);
   }
-  if (p === "/admin-password/reset" && m === "POST") { S.reset = req.postDataJSON().password; return route.fulfill({ status: 204 }); }
   if (p === "/pairing-code") return json({ code: "482913", expiresInSeconds: 597 });
   if (p === "/site-join-code" && m === "POST") {
     if (S.siteCodeRefused) return json({ error: { code: "conflict", message: "the server on this PC gave no site join code (401): this request needs a key" } }, 409);
     return json({ id: 4, code: "716 254", expiresAt: "2026-11-29T10:10:00Z", expiresInSeconds: 600, triesLeft: 5, issuer: "server machine" }, 201);
   }
   if (p === "/diagnostics") return json(doctor);
-  if (p === "/catalogue") return json({ products: [] });
+  if (p === "/catalogue") return json({ products: PRODUCTS.filter(([k, product]) => product && !S.installed[k]).map(([, product, name]) => ({ product, name, stable: "0.2.0" })) });
   if (/\/logs$/.test(p)) return route.fulfill({ contentType: "text/plain", body: ["Vesper 0.2.0 starting", "listening on 0.0.0.0:5555", "output 1 on display 2"].map((l, i) => `2026-11-29T09:0${i}:00Z  INFO ${l}`).join("\n") });
   if (/\/start$|\/stop$/.test(p)) return route.fulfill({ status: 204 });
   if (/^\/products\/[^/]+\/waiting$/.test(p) && m === "POST") {
@@ -230,6 +230,17 @@ async function api(route) {
 }
 
 // ---------- taking them ----------
+// Four parts side by side, each its own process with its own stand-in; LAUNCHER_SHOTS_ONLY=<part>
+// takes one alone.
+const PARTS = ["home", "setup", "window", "others"];
+const only = process.env.LAUNCHER_SHOTS_ONLY;
+if (only && !PARTS.includes(only)) throw new Error(`LAUNCHER_SHOTS_ONLY is one of ${PARTS.join(", ")}`);
+if (!only) {
+  const runs = PARTS.map((part) => new Promise((done) => spawn(process.execPath, [fileURLToPath(import.meta.url), OUT], { stdio: "inherit", env: { ...process.env, LAUNCHER_SHOTS_ONLY: part } }).on("close", (code) => done(code ? [part] : []))));
+  const failed = (await Promise.all(runs)).flat();
+  if (failed.length) console.error("shots: these parts failed:", failed.join(", "));
+  process.exit(failed.length ? 1 : 0);
+}
 const browser = await chromium.launch({ executablePath: CHROMIUM });
 const ctx = await browser.newContext({ viewport: { width: 760, height: 560 } });
 await ctx.route(BASE + "/**", api);
@@ -254,7 +265,103 @@ const open = async (opts, prep) => {
   await sleep(600);
 };
 
+/** The window's pages behind home's gear (Programs first). */
+const programs = async () => {
+  await page.waitForSelector('[data-act="gear"]');
+  await click('[data-act="gear"]');
+  await page.waitForSelector(".prod");
+};
+
+/** Back to home from the pages behind the gear: what is wrong or waits for someone stands there. */
+const goHome = async () => {
+  await click('[data-act="home-back"]');
+  await page.waitForSelector('[data-act="gear"]');
+};
+
+/** Home: open and closed apps, one not installed, an update; one installing while the server has
+ *  crashed; the smallest window; a box behind a TV. */
+async function homeShots() {
+  fresh();
+  Object.assign(S, { role: "both", roleChosen: true, firstRun: false, installed: { oriel: true, "site-manager": true, transept: true, server: true, codex: true }, site: { mode: "new", name: "Example Church" }, library: "here",
+    join: JOINED, available: { "vesper-oriel": "0.2.1" }, channel: { server: SITE.url, lastReport: before(0.5), problem: null, lastReached: before(0.5), github: SITE_GITHUB() } });
+  setRun("done", []);
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.goto(BASE + "/?in=tray");
+  await page.waitForSelector('[data-testid="home-apps"]');
+  await page.evaluate(() => dispatchEvent(new CustomEvent("vesper-open-apps", { detail: ["vesper-oriel"] })));
+  await shot("home-1");
+  await click('[data-act="home-update"]');
+  await shot("home-2-update-ask");
+  await page.setViewportSize({ width: 440, height: 640 });
+  await shot("home-3-440");
+  await page.setViewportSize({ width: 800, height: 600 });
+  await click('[data-act="home"][data-key="cantor"]');
+  await sleep(300);
+  if (S.lastPut?.products?.cantor !== true) console.error("Install didn't ask for Cantor:", JSON.stringify(S.lastPut));
+  S.run.products = [progress("cantor", "downloading", 46)];
+  S.available = {};
+  S.product.vesper = { state: "failed", restarts: 3 };
+  await tick();
+  await shot("home-4-installing-server-crashed");
+  await click('[data-act="gear"]');
+  await page.waitForSelector(".prod");
+  await shot("home-5-behind-the-gear");
+  setRun("done", []);
+  S.product = { "vesper-oriel": { version: "0.2.0" }, "vesper-site-manager": { version: "0.2.1", previous: "0.2.0", lastUpdate: { from: "0.2.0", to: "0.2.1", result: "installed", at: before(60) } } };
+  S.available = { "vesper-oriel": "0.2.1", vesper: "0.2.1" };
+  await tick();
+  await shot("home-7-programs");
+  await click('[data-product="vesper-oriel"] [data-act="update-ask"]');
+  await shot("home-8-programs-update-ask");
+  await page.setViewportSize({ width: 440, height: 640 });
+  await shot("home-9-programs-440");
+  await page.setViewportSize({ width: 800, height: 600 });
+  await click('[data-act="tab"][data-v="pc"]');
+  await sleep(300);
+  await shot("home-10-this-pc");
+  await click('[data-act="pc-name-edit"]');
+  await page.fill("#pcNameEdit", "Sound booth");
+  await shot("home-11-rename");
+  await page.keyboard.press("Enter");
+  await tick();
+  if (!(await page.textContent('[data-act="pc-name-edit"]')).includes("Sound booth")) console.error("the new name isn't in the header");
+  // The PC's link to its site: not up yet, then paired before the link existed.
+  await click('[data-act="home-back"]');
+  const LINK = { proxy: "http://127.0.0.1:5559", enrolled: true, connected: false, pairAgain: false, site: "Example Church" };
+  for (const [name, link, words] of [
+    ["connecting", { ...LINK, error: "The server at 192.0.2.10 doesn't answer." }, "Connecting to Example Church…"],
+    ["pair-again", { ...LINK, proxy: null, enrolled: false, pairAgain: true }, "Pair this PC again"],
+  ]) {
+    S.link = link;
+    await tick();
+    if (!(await page.textContent(".pc .where")).includes(words)) console.error(`home doesn't say "${words}"`);
+    await shot(`home-12-${name}`);
+    await page.setViewportSize({ width: 440, height: 640 });
+    await shot(`home-12-${name}-440`);
+    await page.setViewportSize({ width: 800, height: 600 });
+    await programs();
+    await shot(`home-13-${name}-behind-the-gear`);
+    await goHome();
+  }
+  fresh({ linux: true });
+  Object.assign(S, { role: "display", roleChosen: true, firstRun: false, installed: { display: true }, join: JOINED, channel: { server: SITE.url, lastReport: before(0.5), problem: null } });
+  setRun("done", []);
+  await page.goto(BASE + "/?in=tray");
+  await page.waitForSelector('[data-act="gear"]');
+  await sleep(500);
+  await shot("home-6-display-box");
+}
+
 try {
+  if (only === "home") await homeShots();
+  if (only === "setup") await setupShots();
+  if (only === "window") await windowShots();
+  if (only === "others") await otherShots();
+} finally {
+  await browser.close();
+}
+
+async function setupShots() {
   // ---- The setup, Windows, one site on the network ----
   // Step 1: a server found, so "On another computer" is suggested; each answer.
   await open();
@@ -433,6 +540,9 @@ try {
   await page.waitForSelector(".big-ok");
   await shot("17-done-display");
 
+}
+
+async function windowShots() {
   // ---- The window: a PC doing both jobs, Oriel with an update ----
   fresh();
   Object.assign(S, { role: "both", roleChosen: true, firstRun: false, installed: { oriel: true, "site-manager": true, server: true, codex: true }, site: { mode: "new", name: "Example Church" }, library: "here",
@@ -440,14 +550,14 @@ try {
   setRun("done", []);
   await page.setViewportSize({ width: 800, height: 600 });
   await page.goto(BASE + "/");
-  await page.waitForSelector(".prod");
+  await programs();
   await sleep(400);
   await shot("20-window-products");
   // Site settings: Vesper Site Manager at this PC's server (Both); in the tray app's window, through the tray.
   const siteHref = () => page.getAttribute('[data-act="site-settings"][data-v="head"]', "href");
   if ((await siteHref()) !== "vesper-site-manager://open?server=127.0.0.1%3A5555") console.error("unexpected Site settings link:", await siteHref());
   await page.goto(BASE + "/?in=tray");
-  await page.waitForSelector(".prod");
+  await programs();
   if ((await siteHref()) !== "/tray/do/open-url?u=" + encodeURIComponent("vesper-site-manager://open?server=127.0.0.1%3A5555")) console.error("unexpected Site settings link in the tray:", await siteHref());
   await page.hover('[data-act="site-settings"][data-v="head"]');
   await shot("20b-window-site-settings-tray");
@@ -456,28 +566,28 @@ try {
   await shot("20c-window-site-settings-440");
   await page.setViewportSize({ width: 800, height: 600 });
   await page.goto(BASE + "/");
-  await page.waitForSelector(".prod");
+  await programs();
   await click('[data-product="vesper-oriel"] [data-act="update-ask"]');
   await shot("21-window-update-ask");
   S.product["vesper"] = { state: "failed", restarts: 3 };
   S.available = {};
-  await click('[data-act="manage-open"]');
   await tick();
-  await shot("22-window-crashed-manage");
+  await shot("22-window-crashed");
   S.product = {};
   S.channel = { ...S.channel, problem: "can't reach 192.0.2.10:5555: connection refused" };
-  await click('[data-act="manage-open"]');
+  await goHome();
   await tick();
   await shot("23-window-server-unreachable");
   S.channel = { ...S.channel, problem: null };
   S.join = { state: "waiting", server: SITE.url, serverName: SITE.site, expiresInSeconds: 540, checkCode: "305718" };
   await tick();
   await shot("23b-window-waiting-code");
-  // The alert stays in view while the products scroll under it.
+  // The alert stays in view while the apps scroll under it.
   await page.evaluate(() => { const p = document.getElementById("panel"); p.scrollTop = p.scrollHeight; });
   await sleep(200);
   await shot("23c-window-waiting-scrolled");
   S.join = JOINED;
+  await programs();
   await click('[data-act="tab"][data-v="diag"]');
   await page.waitForSelector(".check");
   await shot("24-window-diagnostics");
@@ -488,6 +598,7 @@ try {
   await click('[data-act="tab"][data-v="pc"]');
   await sleep(300);
   await shot("26-window-this-pc");
+  await click('[data-act="pc-name-edit"]');
   await page.fill("#pcNameEdit", "Booth PC");
   await page.selectOption('select[data-k="updates"]', "nightly");
   await page.selectOption('select[data-k="releaseChannel"]', "beta");
@@ -498,31 +609,40 @@ try {
   await tick();
   await shot("26c-window-this-pc-saved");
 
-  // ---- "Install now" on an app the server goes without: the card, asking while a service is
-  // on, under way, then a try that failed ----
+  // ---- "Install now" on an app the server goes without: its Install button in the table and on
+  // home, asking while a service is on, under way, then a try that failed ----
   await click('[data-act="tab"][data-v="products"]');
   delete S.installed["site-manager"];
   setRun("done", []);
   S.run.missing = [missingApp("site-manager", `Site Manager isn't installed yet: it is downloaded. ${LATER}`)];
   S.serviceOn = true;
   await tick();
-  await page.waitForSelector('[data-testid="missing-app"]');
+  const manager = '[data-product="vesper-site-manager"]';
+  await page.waitForSelector(`${manager} [data-act="manage"]`);
   await shot("74-window-not-installed-yet");
-  await click('[data-act="install-now"]');
+  await click(`${manager} [data-act="manage"]`);
   await page.waitForSelector('[data-act="install-now-yes"]');
   await shot("75-window-install-now-ask");
+  await click('[data-act="install-now-no"]');
+  await goHome();
+  await shot("75b-home-not-installed-yet");
+  await click('[data-act="home"][data-key="site-manager"]');
+  await page.waitForSelector('[data-testid="home-install-ask"]');
+  await shot("75c-home-install-now-ask");
   await click('[data-act="install-now-yes"]');
-  await page.waitForSelector('[data-testid="missing-app"] [role="progressbar"]');
+  await page.waitForSelector('[data-act="home"][data-key="site-manager"].work');
   S.run.products = [progress("site-manager", "downloading", 42)];
   await tick();
-  await shot("76-window-install-now-downloading");
+  await shot("76-home-install-now-downloading");
   S.run.products = [progress("site-manager", "later", 0)];
   S.run.missing = [missingApp("site-manager", MANAGER_NOTE)];
   await tick();
-  await page.waitForSelector('[data-testid="missing-app"] [role="alert"]');
-  await shot("77-window-install-now-failed");
+  await page.waitForSelector('[data-testid="home-apps"] .what.bad');
+  await shot("77-home-install-now-failed");
+  await programs();
+  await shot("77b-window-install-now-failed");
   await page.setViewportSize({ width: 440, height: 640 });
-  await shot("77b-window-install-now-failed-440");
+  await shot("77c-window-install-now-failed-440");
   await page.setViewportSize({ width: 800, height: 600 });
   S.serviceOn = false;
   S.installed["site-manager"] = true;
@@ -533,29 +653,29 @@ try {
   const keepAvailable = S.available;
   const keepWhen = S.settings.updates;
   await page.goto(BASE + "/?in=tray");
+  await programs();
   Object.assign(S.installed, { transept: true });
   S.available = { "vesper-launcher": "0.2.1" };
   S.settings.updates = "ask";
   await page.waitForSelector('[data-act="open-app"]');
   await tick();
   await shot("60-window-open-apps");
-  if ((await page.textContent('[data-product="vesper-oriel"] [data-act="open-app"]'))?.trim() !== "Launch") console.error("a closed app's button doesn't say Launch");
+  if ((await page.textContent('[data-product="vesper-oriel"] [data-act="open-app"]'))?.trim() !== "Open Oriel") console.error("a closed app's button doesn't say Open");
   await click('[data-product="vesper-oriel"] [data-act="open-app"]');
   await sleep(300);
-  if (S.launched !== "vesper-oriel") console.error("Launch didn't ask the tray app to start Oriel:", S.launched);
-  // The tray app says Oriel is open in this session: "Open" (state and button); Transept closed.
+  if (S.launched !== "vesper-oriel") console.error("Open didn't ask the tray app to start Oriel:", S.launched);
+  // The tray app says Oriel is open in this session: "Running"; Transept closed.
   await page.evaluate(() => dispatchEvent(new CustomEvent("vesper-open-apps", { detail: ["vesper-oriel"] })));
   await sleep(300);
   await shot("60b-window-app-open");
-  for (const [product, state, button] of [["vesper-oriel", "Open", "Open"], ["vesper-transept", "Installed", "Launch"]]) {
-    const card = `[data-product="${product}"]`;
-    if ((await page.textContent(`${card} .state`))?.trim() !== state) console.error(`${product}'s state isn't ${state}:`, await page.textContent(`${card} .state`));
-    if ((await page.textContent(`${card} [data-act="open-app"]`))?.trim() !== button) console.error(`${product}'s button isn't ${button}`);
+  for (const [product, button] of [["vesper-oriel", "Running Oriel"], ["vesper-transept", "Open Transept"]]) {
+    const text = (await page.textContent(`[data-product="${product}"] [data-act="open-app"]`))?.trim();
+    if (text !== button) console.error(`${product}'s button isn't ${button}:`, text);
   }
   S.launched = null;
   await click('[data-product="vesper-oriel"] [data-act="open-app"]');
   await sleep(300);
-  if (S.launched !== "vesper-oriel") console.error("Open didn't ask the tray app to bring Oriel forward:", S.launched);
+  if (S.launched !== "vesper-oriel") console.error("Running didn't ask the tray app to bring Oriel forward:", S.launched);
   await page.evaluate(() => dispatchEvent(new CustomEvent("vesper-open-apps", { detail: [] })));
   // Transept didn't open (the tray app said why); Oriel is being updated (Open waits).
   S.opened = { "vesper-transept": { at: before(0.2), problem: "it closed as it started (exit code: 1)" } };
@@ -617,7 +737,7 @@ try {
   delete S.installed.transept;
   // Back to the window as it was (This PC, outside the tray app).
   await page.goto(BASE + "/");
-  await page.waitForSelector(".prod");
+  await programs();
   await click('[data-act="tab"][data-v="pc"]');
   await sleep(300);
   // B27: the sites this PC's IDN Node remembers (read-only), after it came back by itself.
@@ -636,18 +756,6 @@ try {
   await sleep(200);
   await shot("26d-window-this-pc-idn-sites");
   S.idnSites = null;
-  // The admin password's reset (this PC runs the server): asked twice; refused, then reset.
-  await page.locator('[data-testid="admin-password"]').scrollIntoViewIfNeeded();
-  await page.fill("#resetPw", "correct horse battery");
-  await page.fill("#resetPw2", "correct horse");
-  await click('[data-act="reset-admin-password"]');
-  await sleep(200);
-  await shot("26e-window-this-pc-reset-mismatch");
-  await page.fill("#resetPw2", "correct horse battery");
-  await click('[data-act="reset-admin-password"]');
-  await page.waitForSelector('[data-testid="admin-password"] .c-ok');
-  if (S.reset !== "correct horse battery") console.error("unexpected reset:", S.reset);
-  await shot("26f-window-this-pc-reset-done");
   // Large screens.
   for (const [w, h] of [[1366, 768], [1920, 1080]]) {
     await page.setViewportSize({ width: w, height: h });
@@ -658,8 +766,7 @@ try {
     await sleep(400);
     await shot(`51-window-this-pc-${w}`);
   }
-  // Where updates come from: nothing waiting ("Up to date as of …") from the site's server; a
-  // server that doesn't say (when the Launcher last heard from it); GitHub directly.
+  // Nothing waiting ("Up to date as of …"): from the site's server, then from GitHub directly.
   const keep = { available: S.available, channel: S.channel, lastCheck: S.lastCheck, join: S.join };
   S.available = {};
   S.lastCheck = { at: before(0.5), source: "site", found: {} };
@@ -670,10 +777,6 @@ try {
     await page.waitForSelector('[data-testid="update-source"]');
     await shot(`52-window-up-to-date-site-${w}`);
   }
-  if (!(await page.textContent('[data-testid="update-source"]')).includes("it last checked GitHub 2 h ago (every 6 h)")) console.error("the update source line doesn't say when the site's server last checked GitHub");
-  S.channel = { ...S.channel, github: null };
-  await tick();
-  await shot("52b-window-source-last-heard-1920");
   S.join = { state: "notJoined" };
   S.channel = { server: null, lastReport: null, problem: null };
   S.github = { direct: true, status: { lastCheck: before(40) } };
@@ -706,15 +809,13 @@ try {
   await shot("27-window-leave-dialog");
   await page.keyboard.press("Escape");
 
-  // ---- Add or remove products: Both on this PC removes the server (no questions) ----
+  // ---- Uninstall: Both on this PC removes the server (no questions) ----
   await click('[data-act="tab"][data-v="products"]');
-  await page.waitForSelector('[data-act="manage-open"]');
-  if (!(await page.$('[data-act="manage"]'))) await click('[data-act="manage-open"]');
   await page.waitForSelector('[data-act="manage"][data-key="server"]');
   await tick();
   await page.evaluate(() => { const p = document.getElementById("panel"); p.scrollTop = p.scrollHeight; });
   await sleep(200);
-  await shot("27b-products-add-remove");
+  await shot("27b-programs-uninstall");
   await click('[data-act="manage"][data-key="server"]');
   await page.waitForSelector(".review-row");
   await sleep(400);
@@ -738,6 +839,9 @@ try {
   await page.setViewportSize({ width: 380, height: 480 });
   await shot("31-setup-role-small");
 
+}
+
+async function otherShots() {
   // ---- An Operator station whose site's server can't be reached: leave and join again ----
   fresh();
   Object.assign(S, { role: "operator", roleChosen: true, firstRun: false, installed: { oriel: true, "site-manager": true }, join: JOINED,
@@ -745,15 +849,18 @@ try {
   setRun("done", []);
   await page.setViewportSize({ width: 760, height: 560 });
   await page.goto(BASE + "/");
-  await page.waitForSelector(".prod");
+  await page.waitForSelector(".alert.bad");
   await sleep(400);
   await shot("31b-operator-server-unreachable");
+  await programs();
   if ((await page.getAttribute('[data-act="site-settings"][data-v="head"]', "href")) !== "vesper-site-manager://open?server=192.0.2.10%3A5555") console.error("an operator station's Site settings isn't Vesper Site Manager at the site's server");
+  await goHome();
   await click('.alert.bad [data-act="leave-ask"]');
   await shot("31c-operator-unreachable-leave-dialog");
   await click('[data-act="leave"]');
   await tick();
   await shot("31d-operator-left-join-again");
+  await programs();
   if (await page.$('[data-act="site-settings"]')) console.error("Site settings shown without a site");
   await click('[data-act="tab"][data-v="pc"]');
   await sleep(300);
@@ -765,15 +872,15 @@ try {
     join: JOINED, sites: [{ ...SITE, here: true }], channel: { server: SITE.url, lastReport: "2026-11-29T10:00:00Z", problem: null } });
   setRun("done", []);
   await page.goto(BASE + "/");
-  await page.waitForSelector(".prod");
+  await programs();
   await tick();
   if (await page.$(".wz-head")) console.error("the setup opened by itself on a PC an earlier Launcher set up");
   await shot("32-legacy-products");
   await click('[data-act="tab"][data-v="pc"]');
   await sleep(300);
   await shot("33-legacy-this-pc");
-  // Add or remove products › Remove the server: the review, with its warning to confirm.
-  await click('[data-act="manage-show"]');
+  // Uninstall the server: the review, with its warning to confirm.
+  await click('[data-act="tab"][data-v="products"]');
   await page.waitForSelector('[data-act="manage"][data-key="server"]');
   await click('[data-act="manage"][data-key="server"]');
   await page.waitForSelector(".review-row");
@@ -825,7 +932,7 @@ try {
   await tray.evaluate(() => dispatchEvent(new CustomEvent("vesper-open-apps", { detail: ["vesper-oriel"] })));
   await sleep(300);
   await flyout_now("40d-tray-app-open");
-  for (const [product, state] of [["vesper-oriel", "Open"], ["vesper-transept", "Installed"]]) {
+  for (const [product, state] of [["vesper-oriel", "Running"], ["vesper-transept", "Open"]]) {
     const row = `[data-do="launch:${product}"]`;
     if ((await tray.textContent(`${row} .state`))?.trim() !== state) console.error(`the flyout's ${product} isn't ${state}:`, await tray.textContent(`${row} .state`));
   }
@@ -853,8 +960,12 @@ try {
   S.installed.server = true;
   S.product["vesper"] = { state: "failed", restarts: 3 };
   await flyout("42-tray-attention");
+  S.product = {};
+  S.link = { proxy: "http://127.0.0.1:5559", enrolled: true, connected: false, pairAgain: false, site: "Example Church" };
+  await flyout("46-tray-connecting");
+  if (!(await tray.textContent('[data-do="check"]')).includes("Check for updates")) console.error("the flyout says it updates while the PC only connects");
+  S.link = { enrolled: false, connected: false, pairAgain: true, site: "Example Church" };
+  await flyout("47-tray-pair-again");
   S.dead = true;
   await flyout("43-tray-not-answering");
-} finally {
-  await browser.close();
 }

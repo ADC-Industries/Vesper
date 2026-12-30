@@ -8,12 +8,14 @@
   import "./tray.css";
   import { LauncherApi } from "./api";
   import * as L from "./logic";
+  import AppIcon from "./AppIcon.svelte";
+  import { home, type HomeItem } from "./home";
   import { followOpenApps } from "./openApps";
-  import type { CheckView, Overview } from "./types";
-  import Star from "./Star.svelte";
+  import type { CheckView, MachineView, Overview } from "./types";
 
   const api = new LauncherApi();
   let ov = $state.raw<Overview | null>(null);
+  let machine = $state.raw<MachineView | null>(null);
   let checked = $state("");
   let checking = $state(false);
   // The apps open in this session (the tray app says, while the flyout shows).
@@ -27,17 +29,24 @@
 
   async function refresh() {
     try {
-      ov = await api.call<Overview>("GET", "/overview");
+      const [o, m] = await Promise.all([api.call<Overview>("GET", "/overview"), api.call<MachineView>("GET", "/machine")]);
+      machine = m;
+      ov = o;
     } catch {
       ov = null;
     }
   }
 
   let s = $derived(L.status(ov));
-  let apps = $derived(ov ? ov.status.products.filter((p) => (L.isApp(ov, p.product) || L.installedOnly(ov, p.product)) && p.version) : []);
+  // The programs on this PC, named and worded as on the window's home; one being installed too.
+  let here = $derived(ov ? home(ov, machine, { inTray: true, openApps, busy: {} }) : null);
+  let apps = $derived(here ? [...here.apps, ...here.background].filter((i) => i.installed || i.look === "work") : []);
+  const TONE: Record<HomeItem["look"], string> = { running: "ok", work: "work", primary: "off", plain: "off" };
   let site = $derived(L.siteSettings(ov, true));
   let lastCheck = $derived(L.checkedAt(ov?.lastCheck?.at ?? ov?.channel?.lastReport ?? ov?.github?.status?.lastSuccess));
-  let busy = $derived(s.level === "work");
+  // Something is being installed or updated: no check for updates meanwhile. (The yellow light
+  // also stands for connecting and for waiting for an approval.)
+  let busy = $derived(!!ov && (ov.run?.state === "applying" || ov.status.products.some((p) => p.state === "updating" || p.state === "rollingBack")));
   // Where updates come from, as the check item's tooltip.
   let source = $derived(ov ? (L.updateSource(ov)?.from ?? "") : "");
 
@@ -115,7 +124,7 @@
 <div class="vt">
   <div class="fly" id="fly" role="menu" aria-label="Vesper Launcher" bind:this={fly}>
     <div class="head">
-      <span class="icon"><Star size={18} /><span class="d {s.level}"></span></span>
+      <span class="icon"><AppIcon product="vesper-launcher" size={34} /><span class="d {s.level}"></span></span>
       <span style="display:flex;flex-direction:column;gap:2px;min-width:0"><span class="nm">{ov?.status.machineName ?? "Vesper Launcher"}</span><span class="st t-{s.level}">{s.text}</span></span>
     </div>
     {#if s.level === "work" && s.pct != null}
@@ -128,33 +137,30 @@
         ></button
       >
     {/if}
-    {#if ov && apps.length}
-      <!-- The apps the Launcher runs (Start), and those it only installs: an app with a window
-           (Oriel, Transept, Cantor | Live) launches through the tray app (/tray/do/launch, as the
-           window's Launch / Open), and one the tray app says is open reads "Open" and comes to
-           the front; a package of programs opens the Launcher. -->
+    {#if apps.length}
+      <!-- A click does what home's button does: an app opens, or comes to the front, through the
+           tray app (/tray/do/launch); a program in the background that stopped starts; anything
+           else opens the window. -->
       <div class="sep" role="separator"></div>
       <span class="cap" aria-hidden="true">ON THIS PC</span>
-      {#each apps as p (p.product)}
-        {@const t = L.tile(p.product, p.name)}
-        {@const open = L.isOpen(openApps, p.product)}
-        {@const ps = L.appState(p, open)}
-        {@const startable = L.isApp(ov, p.product) && p.state !== "running"}
-        {@const o = L.openApp(ov, p, true, false, open)}
-        {@const openable = o.show && !o.disabled}
+      {#each apps as i (i.key)}
+        {@const bad = i.act === "start" && !!i.problem}
+        {@const does = i.act === "start" ? `Start ${i.name}` : i.act !== "open" ? "" : i.look === "running" ? `Bring ${i.name} to the front` : `Open ${i.name}`}
         <button
           type="button"
           role="menuitem"
           class="item"
-          data-do={startable ? "start:" + p.product : openable ? "launch:" + p.product : "open"}
-          aria-label="{p.name}: {ps[0]}{startable ? '. Start it' : openable ? (o.label === 'Open' ? '. Bring it to the front' : '. Launch it') : ''}"
-          title={o.problem || o.disabled || (openable ? (o.label === "Open" ? `Bring ${p.name}'s window to the front` : `Launch ${p.name}`) : undefined)}
-          onclick={() => (startable ? void start(p.product) : openable ? tray("launch?p=" + encodeURIComponent(p.product)) : tray("open"))}
+          data-do={i.act === "start" ? "start:" + i.product : i.act === "open" ? "launch:" + i.product : "open"}
+          aria-label="{i.name}: {bad ? i.problem : i.button}{does ? `. ${does}` : ''}"
+          title={does || undefined}
+          onclick={() => (i.act === "start" ? void start(i.product) : i.act === "open" ? tray("launch?p=" + encodeURIComponent(i.product)) : tray("open"))}
         >
-          <span class="tile" style="background:{t[1]}" aria-hidden="true">{t[0]}</span><span>{p.name}</span>
-          <span class="state t-{ps[1]}"><span class="d {ps[1]}" aria-hidden="true"></span>{ps[0]}</span>
+          <AppIcon product={i.product} size={24} /><span>{i.name}</span>
+          <span class="state t-{bad ? 'bad' : TONE[i.look]}"
+            >{#if bad || i.look === "running" || i.look === "work"}<span class="d {bad ? 'bad' : TONE[i.look]}" aria-hidden="true"></span>{/if}{i.button}</span
+          >
         </button>
-        {#if o.problem}<div class="note t-bad" role="alert">{o.problem}</div>{/if}
+        {#if i.problem && !bad}<div class="note t-bad" role="alert">{i.problem}</div>{/if}
       {/each}
     {/if}
     <div class="sep" role="separator"></div>

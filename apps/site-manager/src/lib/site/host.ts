@@ -4,6 +4,7 @@
 
 import { getContext, setContext } from "svelte";
 import type { SitePageState } from "./sitePage.svelte";
+import type { PasswordReset } from "./passwordReset.svelte";
 import type { UpdatesState } from "./updatesPage.svelte";
 import type { DisplaysState } from "../displays/displays.svelte";
 import type { CollectionsState } from "../pages/collections/collections.svelte";
@@ -16,6 +17,8 @@ export interface SiteContext {
   updates: UpdatesState;
   displays: DisplaysState;
   collections: CollectionsState;
+  /** A forgotten admin password's reset (on the server's own PC). */
+  reset: PasswordReset;
   go: (page: PageId) => void;
 }
 

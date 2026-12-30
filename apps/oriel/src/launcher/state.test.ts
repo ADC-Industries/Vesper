@@ -259,48 +259,6 @@ describe("the window", () => {
   });
 });
 
-describe("the admin password's reset (This PC, on the server machine)", () => {
-  it("is offered only where the Vesper server runs", () => {
-    expect(L.serverHere(overview())).toBe(true);
-    const noServer = overview();
-    noServer.status.products = noServer.status.products.filter((p) => p.product !== "vesper");
-    expect(L.serverHere(noServer)).toBe(false);
-    expect(L.serverHere(noServer, machine())).toBe(true);
-  });
-
-  it("asks twice and sends nothing until the two match and are long enough", async () => {
-    const { api, asked } = launcher({ "POST /admin-password/reset": () => [204, undefined] });
-    const st = new LauncherState(api);
-    st.reset.password = "short";
-    st.reset.again = "short";
-    expect(await st.resetAdminPassword()).toBe(false);
-    expect(st.reset.error).toBe("At least 8 characters.");
-    st.reset.password = "correct horse battery";
-    st.reset.again = "correct horse batery";
-    expect(await st.resetAdminPassword()).toBe(false);
-    expect(st.reset.error).toBe("The two passwords aren't the same.");
-    expect(asked).toEqual([]);
-    st.reset.again = "correct horse battery";
-    expect(await st.resetAdminPassword()).toBe(true);
-    expect(asked).toEqual([{ method: "POST", path: "/admin-password/reset", body: { password: "correct horse battery" } }]);
-    // The fields are emptied; it says so.
-    expect(st.reset).toMatchObject({ password: "", again: "", done: true, error: "" });
-    expect(st.toast).toBe("The admin password was reset.");
-    st.stop();
-  });
-
-  it("shows why the Launcher couldn't (the server on this PC doesn't answer)", async () => {
-    const { api } = launcher({
-      "POST /admin-password/reset": () => [503, { error: { code: "unavailable", message: "the Vesper server on this PC doesn't answer: is it running?" } }],
-    });
-    const st = new LauncherState(api);
-    st.reset.password = st.reset.again = "correct horse battery";
-    expect(await st.resetAdminPassword()).toBe(false);
-    expect(st.reset.error).toBe("the Vesper server on this PC doesn't answer: is it running?");
-    expect(st.reset.done).toBe(false);
-  });
-});
-
 describe("setting a new PC up from a backup", () => {
   const info = { file: "b.vcodex", serverName: "Booth Server", serverId: "id-1", createdAt: "2026-12-20T02:00:00Z", collections: ["Main"] };
   const setup = (answer: () => [number, unknown]) => {

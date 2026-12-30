@@ -3,7 +3,7 @@
 // Launcher's local API answered.
 
 import type { ErrorSite, LauncherLink, LauncherProduct, MachineHealth } from "$protocol";
-import { ADMIN_PASSWORD_MIN, ago } from "@vesper/client/site";
+import { ago } from "@vesper/client/site";
 import { siteRunHereText } from "@vesper/client";
 import { LauncherError } from "./api";
 import type { CheckView, CloudForm, FoundSite, IdnSitesView, MachineProduct, MissingApp, Overview, ProductProgress, ReleaseChannel, RoleOffer, RunView, SiteChoice } from "./types";
@@ -486,15 +486,8 @@ const STATES: Record<string, [string, Tone]> = {
   needsClose: ["Waiting to update", "work"],
   unknown: ["Unknown state", "off"],
 };
-/** A product's state for its card and the flyout: words and colour (`ok`, `off`, `work`, `bad`). */
+/** A product's state: words and colour (`ok`, `off`, `work`, `bad`). */
 export const productState = (p: { state: string }): [string, Tone] => STATES[p.state] ?? [String(p.state ?? ""), "off"];
-
-/**
- * An app's state with whether it is open in this session (`open`, from the tray app: `isOpen`):
- * an installed app that is open reads "Open", in the colour of running things; updating,
- * waiting to update and the rest keep their own words.
- */
-export const appState = (p: { state: string }, open: boolean): [string, Tone] => (open && p.state === "installed" ? ["Open", "ok"] : productState(p));
 
 /**
  * Whether the tray app says `product` is open in this session (`openApps`: the apps it last
@@ -631,7 +624,7 @@ export const linkLine = (ov: (OvJoin & { link?: LauncherLink | null }) | null | 
   if (l.pairAgain) {
     return {
       kind: "again",
-      text: `Pair this PC again to connect: it was paired with ${site} before the site's link existed, so its apps can't reach the server. Leave the site below, then join it again.`,
+      text: `Pair this PC again to connect: it was paired with ${site} before the site's link existed, so its apps can't reach the server. Leave the site on the This PC page, then join it again.`,
     };
   }
   if (l.proxy && l.connected) {
@@ -751,6 +744,10 @@ export const status = (ov: Overview | null | undefined): StatusView => {
   if (j.state === "notJoined" && j.problem) {
     return { level: "bad", text: "Not in a site", alert: { title: "This PC isn't in a site", text: j.problem + " Open the Launcher to ask to join again." } };
   }
+  const link = linkLine(ov);
+  if (link?.kind === "again") {
+    return { level: "bad", text: "Pair this PC again", alert: { title: "Pair this PC again", text: "Its apps can't reach the server until then. Open the Launcher to see how." } };
+  }
   const busy = products.find((p) => ["updating", "rollingBack", "starting"].includes(p.state));
   if (run === "applying") {
     const p = (ov.run?.products ?? []).find((x) => !["done", "removed", "waiting"].includes(x.phase));
@@ -760,6 +757,7 @@ export const status = (ov: Overview | null | undefined): StatusView => {
   const waits = products.find((p) => p.waiting && !p.waiting.later);
   if (waits) return { level: "work", text: `${fullName(waits.name)} is open: close it to update` };
   if (j.state === "waiting") return { level: "work", text: "Waiting for approval to join " + site };
+  if (link?.kind === "waiting") return { level: "work", text: `Connecting to ${site}…` };
   const updates = Object.keys(ov.available ?? {}).length;
   const joined = j.state === "joined" ? " · joined " + site : "";
   if (updates) return { level: "ok", text: `${updates} update${updates === 1 ? "" : "s"} ready${joined}` };
@@ -833,17 +831,4 @@ export const idnSites = (view: IdnSitesView | null | undefined): IdnSites | null
     else if (n.kind === "tooMany") notice = { text: `Too many sites remembered${n.max ? ` (at most ${n.max})` : ""}`, bad: true };
   }
   return { program: view.program, active: active ? name(active) : null, others, notice };
-};
-
-/** Whether this PC runs the Vesper server (the admin password's reset is offered then). */
-export const serverHere = (ov: { status?: { products?: { product: string; version?: string }[] } } | null | undefined, machine?: { products?: Pick<MachineProduct, "key" | "installed">[] } | null): boolean =>
-  !!ov?.status?.products?.some((p) => p.product === "vesper" && p.version) || !!machine?.products?.some((p) => p.key === "server" && p.installed);
-
-export { ADMIN_PASSWORD_MIN };
-
-/** The admin password's reset, before it is sent: what is wrong with the two typed, or "". */
-export const resetProblem = (password: string, again: string): string => {
-  if ([...password].length < ADMIN_PASSWORD_MIN) return `At least ${ADMIN_PASSWORD_MIN} characters.`;
-  if (password !== again) return "The two passwords aren't the same.";
-  return "";
 };

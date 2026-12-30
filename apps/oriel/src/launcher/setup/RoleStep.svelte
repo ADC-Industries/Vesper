@@ -60,6 +60,3 @@
 {:else}
   <div class="empty">Reading this PC…</div>
 {/if}
-<div class="row" style="font-size:12px;color:var(--meta)">
-  <span>Coming later:</span>{#each st.machine?.laterRoles ?? [] as l (l.id)}<span class="later">{l.name} · Later</span>{/each}
-</div>

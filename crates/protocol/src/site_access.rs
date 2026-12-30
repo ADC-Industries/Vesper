@@ -515,3 +515,44 @@ mod tests {
         }
     }
 }
+
+/// `POST /api/v1/site/admin-login` → this: a sign-in with the site's admin password from a
+/// computer that isn't paired, without sending the password (`vesper-login`: SPAKE2 over its
+/// Argon2id hash). Byte strings are hex.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminLoginOffer {
+    /// This sign-in, for one answer within a minute.
+    pub login_id: String,
+    /// How the password is hashed: the salt (as in the hash string) and the costs.
+    pub salt: String,
+    /// Memory in KiB.
+    pub memory_kib: u32,
+    /// Passes.
+    pub passes: u32,
+    /// Lanes.
+    pub lanes: u32,
+    /// The server's half of the exchange.
+    pub message: String,
+}
+
+/// `POST /api/v1/site/admin-login/{loginId}`: the client's answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminLoginProof {
+    /// The client's half of the exchange.
+    pub message: String,
+    /// Its proof that it knows the password.
+    pub proof: String,
+    /// The computer's name, for the audit.
+    pub client_name: String,
+}
+
+/// The server's answer to a right [`AdminLoginProof`]: the session is open, under the token both
+/// sides derived (`Authorization: Bearer`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminLoginDone {
+    /// The server's proof that it knows the password's hash.
+    pub proof: String,
+}

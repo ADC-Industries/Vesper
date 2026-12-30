@@ -419,6 +419,10 @@ impl Auth {
         {
             return Access::Paired(c);
         }
+        // Signed in with the admin password, without a key.
+        if let Some(c) = token.and_then(|t| site.login_client(t)) {
+            return Access::Paired(c);
+        }
         if self.trust_localhost && is_loopback(ip) {
             Access::Local
         } else {

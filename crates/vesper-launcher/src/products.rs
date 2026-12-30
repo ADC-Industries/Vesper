@@ -74,8 +74,6 @@ pub struct MachineView {
     pub role_chosen: bool,
     /// The roles offered.
     pub roles: Vec<RoleOption>,
-    /// The roles that come later (greyed): `{id, name}`.
-    pub later_roles: Vec<serde_json::Value>,
     /// The products.
     pub products: Vec<ProductView>,
     /// The site step's choice (servers) and the library.
@@ -525,10 +523,6 @@ impl Launcher {
             role,
             role_chosen,
             roles,
-            later_roles: machine::LATER_ROLES
-                .iter()
-                .map(|(id, name)| serde_json::json!({"id": id, "name": name}))
-                .collect(),
             products,
             site,
             library: if server { f.library } else { None },

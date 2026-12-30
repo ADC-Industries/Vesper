@@ -7,6 +7,8 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/server", get(server_info))
         .route("/pair", post(pair))
+        .route("/site/admin-login", post(admin_login))
+        .route("/site/admin-login/{login}", post(admin_login_answer))
         .route(
             "/pair/{pairing}",
             get(pairing_status).delete(withdraw_pairing),
@@ -163,6 +165,68 @@ async fn withdraw_pairing(
         .await
         .map_err(|e| err(ErrorCode::Internal, e.to_string()))??;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// A sign-in with the admin password isn't taken over the site's link: what comes that way
+/// joined the site (and unlocks), or comes from the internet. Nor through a proxy or tunnel in
+/// front of the server: the address seen is the proxy's then, whoever is behind it.
+fn came_itself(
+    link: Option<axum::Extension<crate::site::remote::LinkPeer>>,
+    headers: &HeaderMap,
+) -> Result<(), Error> {
+    let passed_on = [
+        "forwarded",
+        "x-forwarded-for",
+        "x-real-ip",
+        "cf-connecting-ip",
+    ]
+    .iter()
+    .any(|h| headers.contains_key(*h));
+    if link.is_some() || passed_on {
+        return Err(err(
+            ErrorCode::Forbidden,
+            "the admin password signs in from the site's own network or a VPN only",
+        ));
+    }
+    Ok(())
+}
+
+/// `POST /api/v1/site/admin-login`: starts a sign-in with the admin password from a computer
+/// that isn't paired ([`crate::site::Site::admin_login`]).
+async fn admin_login(
+    State(app): State<AppState>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    link: Option<axum::Extension<crate::site::remote::LinkPeer>>,
+    headers: HeaderMap,
+) -> ApiResult<protocol::AdminLoginOffer> {
+    came_itself(link, &headers)?;
+    let sh = app.shared.clone();
+    let r = tokio::task::spawn_blocking(move || {
+        let id = sh.auth.identity().id.to_string();
+        sh.site.admin_login(peer.ip(), &id)
+    })
+    .await
+    .map_err(|e| err(ErrorCode::Internal, e.to_string()))??;
+    ok(r)
+}
+
+/// `POST /api/v1/site/admin-login/{loginId}`: the client's proof that it knows the password.
+async fn admin_login_answer(
+    State(app): State<AppState>,
+    axum::Extension(peer): axum::Extension<SocketAddr>,
+    link: Option<axum::Extension<crate::site::remote::LinkPeer>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<protocol::AdminLoginDone> {
+    came_itself(link, &headers)?;
+    let answer: protocol::AdminLoginProof = parse_body(&body)?;
+    let sh = app.shared.clone();
+    let r =
+        tokio::task::spawn_blocking(move || sh.site.admin_login_answer(peer.ip(), &id, &answer))
+            .await
+            .map_err(|e| err(ErrorCode::Internal, e.to_string()))??;
+    ok(r)
 }
 
 /// `GET /api/v1/site/pairing-code`: the rolling code this server shows, with the role it

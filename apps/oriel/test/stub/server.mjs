@@ -432,7 +432,20 @@ export async function startStub({ port = 0, host = "127.0.0.1", dist = resolve(H
     const w = Math.min(1920, Math.max(16, Number(query.get("w")) || 320));
     const parts = path.split("/").filter(Boolean);
     const server = fx.get("server");
-    if (current === "unpaired") {
+    // A sign-in with the admin password (the app's side is made up in the pictures).
+    const byPassword = req.headers.authorization === "Bearer vlogin1-stub";
+    if (current === "unpaired" && !byPassword) {
+      if (req.method === "OPTIONS") {
+        res.writeHead(204, { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Authorization, Content-Type, If-Match, X-Client-Id, X-Vesper-Session", "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE" });
+        return res.end();
+      }
+      if (path === "/site/admin-login") return json(res, 200, { loginId: "l1", salt: "c3R1Yg", memoryKib: 19456, passes: 2, lanes: 1, message: "00" });
+      if (path === "/site/admin-login/l1") {
+        let body = "";
+        req.on("data", (d) => (body += d));
+        req.on("end", () => (JSON.parse(body).proof === "right" ? json(res, 200, { proof: "server" }) : apiError(res, 401, "unauthorized", "wrong admin password (4 more tries before a lockout)")));
+        return;
+      }
       if (path === "/server") return json(res, 200, { ...server, auth: "unpaired" });
       if (path === "/pair" && req.method === "POST") return apiError(res, 401, "unauthorized", "That code is not right. Check the code on the server and try again.");
       return apiError(res, 401, "unauthorized", "pair first");
@@ -487,7 +500,7 @@ export async function startStub({ port = 0, host = "127.0.0.1", dist = resolve(H
     // Reads.
     if (path === "/state") return json(res, 200, { revision: state.revision, state: state.state });
     // ("paired": a paired PC's view, as a browser elsewhere sees it.)
-    if (path === "/server") return json(res, 200, current === "paired" ? { ...server, auth: "paired" } : server);
+    if (path === "/server") return json(res, 200, current === "paired" || byPassword ? { ...server, auth: "paired" } : server);
     const key = parts.join("__");
     if (fx.has(key)) return json(res, 200, fx.get(key));
     return apiError(res, 404, "notFound", `no route GET ${path} in the stub`);

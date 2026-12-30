@@ -69,6 +69,7 @@ mod joins;
 mod keys;
 pub mod launchers;
 mod lifecycle;
+mod login;
 mod machine_names;
 mod membership;
 mod naming;
@@ -639,6 +640,9 @@ struct Session {
     /// Its last activity: for an unlock its last admin action, for a sign-in its last
     /// request.
     last: Instant,
+    /// Signed in with the admin password from a computer that isn't paired ([`login`]): that
+    /// computer's name (its `pc` is then an id of its own).
+    login: Option<String>,
 }
 
 /// A PC's wrong admin passwords.
@@ -678,6 +682,8 @@ pub struct Site {
     /// Serializes admin password checks, so passwords sent at once are counted before the
     /// next is tried.
     password_check: Mutex<()>,
+    /// Sign-ins with the admin password waiting for their answers ([`login`]).
+    logins: Mutex<login::Logins>,
     /// This server's name (its enrollment's name in another site: `<name> (Vesper)`).
     name: String,
     /// `<data>/machine/site-member/`: this server's identity as a machine of another site.
@@ -846,6 +852,7 @@ impl Site {
             audit_lock: Mutex::new(()),
             sign_ins: Mutex::new(crate::auth::PerIp::default()),
             password_check: Mutex::new(()),
+            logins: Mutex::new(login::Logins::default()),
             name: name.to_string(),
             member_dir: machine.join("site-member"),
             member: RwLock::new(None),

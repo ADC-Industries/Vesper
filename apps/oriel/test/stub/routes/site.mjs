@@ -414,6 +414,8 @@ export default function siteRoutes(ctx) {
   const unlockedFor = (req) => site.access === "operatorPcs" && site.sessions.has(String(req.headers["x-vesper-session"] ?? ""));
   /** Who a request acts as: this PC, with its role (Operator PCs), unlocked per session. */
   const you = (req) => {
+    // Signed in with the admin password from a computer that isn't paired: no PC.
+    if (req.headers.authorization === "Bearer vlogin1-stub") return { access: site.access, signedIn: false, unlocked: true, unlockSecondsLeft: 1800, role: "admin" };
     // The server machine itself: always the site's admin, no PC.
     if (site.local) return { access: site.access, signedIn: false, unlocked: false, role: "admin" };
     const unlocked = unlockedFor(req);
@@ -578,7 +580,8 @@ export default function siteRoutes(ctx) {
     }
     if (path === "/site/admin-password" && m === "PUT") {
       readBody(req, (b) => {
-        if (site.adminPasswordSet && b.current !== ADMIN_PASSWORD) return apiError(res, 401, "unauthorized", "Wrong admin password");
+        // (The server machine itself resets it without the current one.)
+        if (site.adminPasswordSet && !(site.local && b.current === undefined) && b.current !== ADMIN_PASSWORD) return apiError(res, 401, "unauthorized", "Wrong admin password");
         if (!b.password || [...b.password].length < 8) return apiError(res, 400, "badRequest", "The admin password needs at least 8 characters");
         site.adminPasswordSet = true;
         ok(res);

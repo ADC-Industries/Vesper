@@ -188,7 +188,6 @@ export interface MachineView {
   role: string | null;
   roleChosen: boolean;
   roles: RoleOffer[];
-  laterRoles?: { id: string; name: string }[];
   products: MachineProduct[];
   site?: SiteChoice | null;
   source?: string;

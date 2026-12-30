@@ -4,7 +4,8 @@
   // a site admin's approval). The app hands over its link (`ServerLink`, `@vesper/client`), its
   // store of remembered servers and keys, its name and its mark.
   import Button from "./Button.svelte";
-  import { onMount, untrack, type Snippet } from "svelte";
+  import Segmented from "./Segmented.svelte";
+  import { onMount, tick, untrack, type Snippet } from "svelte";
   import Server from "lucide-svelte/icons/server";
   import Monitor from "lucide-svelte/icons/monitor";
   import RefreshCw from "lucide-svelte/icons/refresh-cw";
@@ -50,6 +51,11 @@
   // (The link is the app's one for its lifetime: read once.)
   let address = $state(untrack(() => link.defaultAddress()));
   let code = $state("");
+  let password = $state("");
+  let passwordField = $state<HTMLInputElement>();
+  /** How to connect to a server this computer isn't paired with (where the app offers both). */
+  let way = $state<"password" | "pair">("password");
+  let byPassword = $derived(link.canSignIn && !link.revoked && way === "password");
   let computer = $state(untrack(() => link.computerName()));
   let groups = $state.raw<ServerGroups>({ local: null, linked: [], unlinked: [] });
   let scanning = $state(false);
@@ -116,6 +122,16 @@
     if (code.replace(/\D/g, "").length === 6) void link.pair(code.replace(/\D/g, ""));
   }
 
+  async function submitPassword(e: SubmitEvent) {
+    e.preventDefault();
+    const typed = password;
+    password = "";
+    await link.signIn(typed);
+    // (Wrong: typed again at once.)
+    await tick();
+    passwordField?.focus();
+  }
+
   function onCodeInput(e: Event) {
     const v = (e.currentTarget as HTMLInputElement).value.replace(/\D/g, "").slice(0, 6);
     code = v;
@@ -129,6 +145,21 @@
     <span class="name">{s.name}</span>
     <span class="meta">{local ? `On this PC · v${s.version}` : meta(s)}</span>
   </button>
+{/snippet}
+
+{#snippet ways()}
+  <Segmented
+    label="How to connect"
+    options={[
+      { value: "password", label: "Admin password" },
+      { value: "pair", label: "Pairing code" },
+    ]}
+    value={way}
+    onchange={(v) => {
+      way = v;
+      link.connectError = null;
+    }}
+  />
 {/snippet}
 
 <main class="connect">
@@ -179,9 +210,31 @@
           {/if}
         </div>
       </div>
+    {:else if link.pairing && byPassword}
+      <form onsubmit={submitPassword} data-testid="admin-login">
+        <h2><KeyRound size={18} /> {link.pairing.signIn ? "Sign in to" : "Connect to"} “{link.pairing.server.name}”</h2>
+        {@render ways()}
+        <p class="hint">
+          Signs in as the site's admin from this computer. It isn't added to the site, and the password isn't saved: you
+          type it again after closing {appName}, or after 30 minutes without a change.
+        </p>
+        <label class="name-field">
+          <span>The site's admin password</span>
+          <!-- svelte-ignore a11y_autofocus -->
+          <input type="password" autocomplete="off" autofocus bind:this={passwordField} bind:value={password} disabled={link.connecting} data-testid="admin-login-password" />
+        </label>
+        {#if link.connectError}<p class="error" role="alert">{link.connectError}</p>{/if}
+        <div class="row">
+          <Button type="button" onclick={() => link.cancelPairing()}>Back</Button>
+          <Button type="submit" variant="primary" disabled={!password || link.connecting}>
+            {#if link.connecting}<Loader size={14} class="spin" />{/if} Sign in
+          </Button>
+        </div>
+      </form>
     {:else if link.pairing}
       <form onsubmit={submitCode}>
         <h2><KeyRound size={18} /> Pair with “{link.pairing.server.name}”</h2>
+        {#if link.canSignIn && !link.revoked}{@render ways()}{/if}
         {#if link.revoked}
           <p class="removed" role="alert">{REVOKED_TEXT}</p>
           <p class="hint">

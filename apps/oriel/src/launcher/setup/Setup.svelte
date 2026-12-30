@@ -5,7 +5,7 @@
   import * as L from "../logic";
   import type { LauncherState } from "../state.svelte";
   import { footerFor, shownStep, type BackAct, type FootAct } from "../wizard";
-  import Star from "../Star.svelte";
+  import AppIcon from "../AppIcon.svelte";
   import RoleStep from "./RoleStep.svelte";
   import ServerStep from "./ServerStep.svelte";
   import ReviewStep from "./ReviewStep.svelte";
@@ -73,11 +73,11 @@
 
 <div class="frame setup">
   <header class="wz-head">
-    <Star /><span class="ttl">{wz.manage ? "Add or remove products" : "Set up Vesper on this PC"}</span><span class="grow"></span>
+    <AppIcon product="vesper-launcher" size={24} /><span class="ttl">{wz.manage ? "Add or remove products" : "Set up Vesper on this PC"}</span><span class="grow"></span>
     <ol class="steps" aria-label="Steps">
       {#each s.order as id, i (id)}
         <li aria-current={i === s.idx ? "step" : undefined} class={i < s.idx ? "past" : ""}>
-          <span class="num" aria-hidden="true">{i < s.idx ? "✓" : i + 1}</span>{L.STEP_NAMES[id]}{#if i < s.idx}<span class="sr"> (done)</span>{/if}{#if i < s.order.length - 1}<span
+          <span class="num" aria-hidden="true">{i < s.idx ? "✓" : i + 1}</span>{L.STEP_NAMES[id]}{#if i < s.idx}<span class="sr">{" "}(done)</span>{/if}{#if i < s.order.length - 1}<span
               class="gap"
               aria-hidden="true"
             ></span>{/if}

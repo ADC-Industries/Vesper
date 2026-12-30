@@ -1066,7 +1066,8 @@ A site keeps **one row per PC** (`SitePc`) with the keys its apps hold, its **ro
 | **Machine request** | The same request under `--no-trust-localhost` (`MachineRequest`) | Naming a site that was never named (as today), and the admin password reset (`PUT /site/admin-password` without `current`). Nothing else |
 | **App key** (Oriel's, Transept's, Cantor's) | A named site key for `app:vesper`, scope `control`, **bound to a PC row**, one per app (`PcApp`: `oriel`, `transept`, `cantor`), named `<App> – <PC>` | Every route, with the PC's [effective role](#effective-role). At the site's server a key of the site for `app:vesper` that isn't bound to a PC row (a key from before PCs, or one made in IDN's own panel) answers `401`: that client pairs again. The site's other servers don't keep the PCs: there a key acts as `admin` (`open`), `operator` (`operatorPcs`) or a viewer (`users`), and site changes are made at the site's server |
 | **Launcher key** | A PC's machine key, `app:vesper-launcher`, bound to the PC's machine id | Only `GET /updates/packages` and the package files, `PUT /updates/launchers/{its machineId}`, `POST /updates/launchers/{its machineId}/join-code` and `POST /updates/launchers/{its machineId}/app-key/{app}`. It never acts on the site's routes |
-| **Unpaired** | No valid key | `GET /api/v1/server`, `POST /api/v1/pair`, `GET` and `DELETE /api/v1/pair/{pairingId}` |
+| **Signed in with the admin password** | A computer that isn't paired, with the token of a [sign-in](#signing-in-with-the-admin-password) (`vlogin1-…`) | Every route, as `admin`, until it locks. It has no PC row (`SiteSession.pc` absent, `unlocked: true`) |
+| **Unpaired** | No valid key | `GET /api/v1/server`, `POST /api/v1/pair`, `GET` and `DELETE /api/v1/pair/{pairingId}`, `POST /api/v1/site/admin-login` and `POST /api/v1/site/admin-login/{loginId}` |
 
 ### Effective role
 
@@ -1083,6 +1084,20 @@ The role a request acts with (`SiteSession.role`). "Admin", "Operator" and "View
 - The server machine itself is `admin` in every setup.
 - `users` on a site that has lost its admin users (a damaged users' file, or removed on another tool): paired PCs are view only, and `GET /site` says `noAdminUser: true`. Add an admin user on the server machine, which is always `admin`.
 - After a damaged `site.json`: `users`, every PC view only until an admin sets the access again, and the site counts as set up (the rolling code gives `operator`, never `admin`).
+
+### Signing in with the admin password
+
+Vesper Site Manager's desktop app on another PC of the site's network, or on a VPN that reaches the server, looks after the site with its admin password alone. The PC isn't added to the site and gets no key.
+
+1. `POST /site/admin-login` → `AdminLoginOffer`: the server's half of a SPAKE2 exchange, and how the password is hashed (Argon2id: salt and costs).
+2. The client hashes the password typed the same way, finishes the exchange, and sends its half and a proof that it has the same key: `POST /site/admin-login/{loginId}` with `AdminLoginProof` → `AdminLoginDone`. The server's proof in it shows that the client reached a server that knows the password's hash; a client that gets another one stops there.
+3. Both sides derive the session's token from the key (`vlogin1-` and 64 hex digits): the client sends it as `Authorization: Bearer`. Crate `vesper-login` has both sides.
+
+- **What it protects:** the password is never sent, and what is sent can't be used to try passwords. The requests afterwards are plain HTTP like a paired PC's, token included: someone who can listen on the network can read them and use the session until it ends.
+- **Tries:** an offer takes one answer, within a minute. 5 wrong in a row lock out that address (1 minute, doubling to 15), and 20 wrong from all addresses together lock out every sign-in of this kind; at most 10 sign-ins are started a minute per address.
+- **Where:** the site's server only, once the site is set up and has an admin password, and not in `users` (people sign in as themselves). Only from private, link-local, carrier-grade NAT (`100.64.0.0/10`) or loopback addresses, and not through a Launcher's link, a proxy or a tunnel (`X-Forwarded-For` and the like): from the internet a PC joins the site first.
+- **It ends** on `DELETE /site/unlock`, 30 minutes after its last change (reading doesn't count), with a new admin password, a change of the access setup, or a restart of the server. Its key then answers `401`.
+- Every answer, right or wrong, is in the audit as `admin_login`, with the computer's name and address.
 
 ### Routes
 
@@ -1141,14 +1156,16 @@ The rolling code is readable remotely now. `siteChanged pairingCodes` is sent ea
 | `PUT /site/settings` | `SiteSettings` with `If-Match` → `SiteSettings` | `admin` (while not set up: only the setup's holder) | `409` stale revision, `409` `operatorPcs` without an admin password set, `409` `users` without an admin user, `409` the setup is held by another PC |
 | `PUT /site/admin-password` | `SetAdminPassword {current?, password}` → `204` | `admin` giving `current` when one is set; trusted local or machine request without `current` (the **reset**) | `400` shorter than 8 characters, `401` wrong `current` (counts as a wrong try), `429` locked out |
 | `POST /site/unlock` | `AdminUnlock {password}` → `SiteSession` | Oriel key, `operatorPcs` | `401` wrong password, `429` locked out (5 wrong in a row: 1 minute, doubling to 15), `409` another setup or no password set, `400` from the server machine |
-| `DELETE /site/unlock` | → `204`: lock | Oriel key | |
+| `DELETE /site/unlock` | → `204`: lock | Oriel key, signed in with the admin password | |
+| `POST /site/admin-login` | → `AdminLoginOffer` | anyone near ([above](#signing-in-with-the-admin-password)) | `403` from the internet, `409` no admin password, not set up, `users`, or not the site's server, `429` locked out or too many |
+| `POST /site/admin-login/{loginId}` | `AdminLoginProof {message, proof, clientName}` → `AdminLoginDone {proof}` | anyone near | `401` wrong, `404` answered or too late, and as above |
 | `GET /site/session` | → `SiteSession` | paired, trusted local | |
 | `POST /site/session` | `SiteSignIn {user, password}` → `SiteSession` | Oriel key, `users` | `401`, `429` 5 a minute per address, `409` another setup |
 | `DELETE /site/session` | → `204`: sign out, and lock | Oriel key | |
 
 - The admin password is chosen by an admin, at least 8 characters, stored only as an Argon2id hash in `site.json` (as the PIN was), never shown or sent back. It stays when the setup changes. A new password locks every other PC unlocked with the old one.
 - Each unlock is audited (`unlock`, right, wrong or locked out) with the PC's name and address. So are each lock (`lock`), each password change (`admin_password/set`) and each reset (`admin_password/reset`).
-- The reset is only possible on the server itself: the Launcher on that PC (its window, or `vesper-launcher admin-password reset` on a server without a desktop), which asks the running server over loopback. Without `current` the request is the reset whenever it comes from the server machine: trusted, or under `--no-trust-localhost` a keyless request from loopback addressed to a local host name and not from a web page elsewhere (as for naming a new site).
+- The reset is only possible on the server itself: Vesper Site Manager on that PC (the desktop app through the PC's Launcher, a browser there directly), or `vesper-launcher admin-password reset` on a server without a desktop. The Launcher asks the running server over loopback. Without `current` the request is the reset whenever it comes from the server machine: trusted, or under `--no-trust-localhost` a keyless request from loopback addressed to a local host name and not from a web page elsewhere (as for naming a new site).
 - Users and their roles: `GET /site/users`, `PUT/DELETE /site/users/{name}`, `PUT /site/password` (the IDN site password: the built-in administrator's, separate from the admin password), as in [Site](#site).
 
 **Setup**

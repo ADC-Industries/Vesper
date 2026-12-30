@@ -40,7 +40,9 @@
       ? "On the server machine: always the site's admin"
       : you?.pc
         ? `${you.pc.name}${you.signedIn && you.user ? ` · signed in as ${you.user}` : ""} · acts as ${roleText(you.role)}`
-        : "",
+        : app.link.signedIn
+          ? "Signed in with the admin password · acts as Admin"
+          : "",
   );
   let here = $derived(app.details ? detailsLines(app.details) : null);
   let apiWarn = $derived(apiWarning(site.status));
@@ -68,6 +70,9 @@
     <span class="site" data-testid="site">{siteName}{server && server !== siteName ? ` · ${server}` : ""}</span>
     <span class="grow"></span>
     <span class="who" data-testid="who" title={who}>{who}</span>
+    {#if app.link.signedIn}
+      <button type="button" class="link" onclick={() => app.signOut()} title="End this sign-in: the admin password is asked for again">Lock</button>
+    {/if}
     {#if desktop}
       <button type="button" class="link" onclick={() => app.disconnect()}>Change server</button>
     {:else if !app.local}

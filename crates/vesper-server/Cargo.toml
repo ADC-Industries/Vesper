@@ -1,6 +1,6 @@
 [package]
 name = "vesper-server"
-version = "0.5.25"
+version = "0.5.26"
 edition.workspace = true
 license.workspace = true
 description = "Vesper, the headless render/playout server: show state, render loops, outputs, control API (REST + WebSocket), pairing, mDNS"
@@ -124,6 +124,8 @@ libc = "0.2.191"
 idn-captions = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92", default-features = false, features = ["gpu"] }
 
 [dev-dependencies]
+# The client's side of a sign-in with the admin password.
+vesper-login = { path = "../vesper-login" }
 # A desk's engine by itself, to look into what Vesper's keeps (`cantor_live_3`).
 idn-mixer = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
 tempfile = "3.27.0"

@@ -5091,7 +5091,7 @@ dependencies = [
 
 [[package]]
 name = "transept"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "idn-open-protocol",
  "protocol",

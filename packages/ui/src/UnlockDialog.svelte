@@ -6,7 +6,7 @@
   import Dialog from "./Dialog.svelte";
   import { ADMIN_PASSWORD_MIN, type SiteAnswer, type SiteAsk } from "@vesper/client/site";
 
-  let { ask, onreply }: { ask: SiteAsk; onreply: (v: SiteAnswer | null) => void } = $props();
+  let { ask, onreply, onforgot }: { ask: SiteAsk; onreply: (v: SiteAnswer | null) => void; /** Opens the reset (Vesper Site Manager on the server's own PC). */ onforgot?: () => void } = $props();
 
   let user = $state("");
   let password = $state("");
@@ -27,7 +27,8 @@
     {#if ask.kind === "unlock"}
       <p>Type the site's admin password to unlock admin actions in this window. Other windows and PCs stay locked; this one locks again on Lock, or 30 minutes after its last admin action.</p>
       <label>Password<input use:focus type="password" autocomplete="off" bind:value={password} /></label>
-      <p class="note">Forgot it? Only the server machine can reset it: in its Vesper Launcher, or with <code>vesper-launcher admin-password reset</code> on a server without a desktop.</p>
+      {#if onforgot}<p class="note">Forgot it? This PC runs the site's server: <button type="button" class="link" onclick={onforgot}>reset it here</button>.</p>
+      {:else}<p class="note">Forgot it? Reset it in Vesper Site Manager on the server's own PC, or with <code>vesper-launcher admin-password reset</code> on a server without a desktop.</p>{/if}
     {:else}
       <p>Sign in as a site user, in this window only. What you may do follows your user's role.</p>
       <label>User<input use:focus type="text" autocomplete="username" bind:value={user} /></label>
@@ -65,6 +66,15 @@
   }
   .err {
     color: var(--danger-text);
+  }
+  .link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent-text, var(--text));
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
   }
   code {
     font-family: var(--mono);

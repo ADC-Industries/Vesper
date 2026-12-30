@@ -12,6 +12,10 @@
 //! `launcher_link`): the apps reach the site's server through the Launcher's local proxy on
 //! loopback (all app traffic goes through IDN's link, the LAN included).
 //!
+//! A forgotten admin password ([`reset_server`], [`reset_password`]): the Launcher on the PC that
+//! runs the site's server sets a new one over loopback; the app offers it only when that is the
+//! server it shows.
+//!
 //! `Ok(None)`: the Launcher answered `404` (this PC isn't in a site, or has no key for the app).
 //! `Err`: no Launcher answered, or it answered something else (the frontend treats it as "no
 //! key from the Launcher" and pairs as before).
@@ -197,6 +201,44 @@ pub fn link(addr: SocketAddr) -> Result<LauncherLink, String> {
     }
 }
 
+/// The Launcher's route for a forgotten admin password.
+const RESET_ROUTE: &str = "/launcher/v1/admin-password/reset";
+
+/// The ID of the Vesper server on this PC, from the Launcher at `addr` (`None`: none here, or it
+/// doesn't answer).
+pub fn reset_server(addr: SocketAddr) -> Result<Option<String>, String> {
+    let answer = request(addr, "GET", RESET_ROUTE, None, Duration::from_secs(5))?;
+    if answer.status != 200 {
+        return Err(refusal(&answer));
+    }
+    let v: serde_json::Value = serde_json::from_slice(&answer.body).map_err(|e| e.to_string())?;
+    Ok(v["serverId"].as_str().map(str::to_string))
+}
+
+/// A new admin password for the site on the server on this PC, through the Launcher at `addr`.
+pub fn reset_password(addr: SocketAddr, password: &str) -> Result<(), String> {
+    let body = serde_json::json!({ "password": password }).to_string();
+    let answer = request(
+        addr,
+        "POST",
+        RESET_ROUTE,
+        Some(&body),
+        Duration::from_secs(20),
+    )?;
+    match answer.status {
+        204 => Ok(()),
+        _ => Err(refusal(&answer)),
+    }
+}
+
+/// The Launcher's own words for a refusal.
+fn refusal(a: &Answer) -> String {
+    serde_json::from_slice::<serde_json::Value>(&a.body)
+        .ok()
+        .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
+        .unwrap_or_else(|| format!("the Vesper Launcher answered {}", a.status))
+}
+
 /// The Launcher's address on this machine.
 fn launcher_addr() -> SocketAddr {
     LAUNCHER_API.parse().expect("a socket address")
@@ -224,6 +266,23 @@ pub async fn launcher_app_key_reissue(app: PcApp) -> Result<Option<AppKeyHandoff
 #[tauri::command]
 pub async fn launcher_link() -> Result<LauncherLink, String> {
     tauri::async_runtime::spawn_blocking(move || link(launcher_addr()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// The server on this PC, whose admin password can be reset here. From the frontend:
+/// `invoke("password_reset_server")`.
+#[tauri::command]
+pub async fn password_reset_server() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || reset_server(launcher_addr()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// From the frontend: `invoke("password_reset", { password })`.
+#[tauri::command]
+pub async fn password_reset(password: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || reset_password(launcher_addr(), &password))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -356,6 +415,37 @@ mod tests {
             r#"{"error":{"code":"notFound","message":"no"}}"#,
         ));
         assert!(link(addr).unwrap_err().contains("404"));
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn a_forgotten_password_is_reset_through_the_launcher() {
+        let (addr, h) = fake(http("200 OK", r#"{"serverId":"srv-1"}"#));
+        assert_eq!(reset_server(addr).unwrap().as_deref(), Some("srv-1"));
+        assert!(h
+            .join()
+            .unwrap()
+            .starts_with("GET /launcher/v1/admin-password/reset HTTP/1.1\r\n"));
+        let (addr, h) = fake(http("200 OK", r#"{"serverId":null}"#));
+        assert_eq!(reset_server(addr).unwrap(), None);
+        h.join().unwrap();
+
+        let (addr, h) = fake("HTTP/1.1 204 No Content\r\n\r\n".into());
+        reset_password(addr, "a \"quoted\" one").unwrap();
+        let req = h.join().unwrap();
+        assert!(req.starts_with("POST /launcher/v1/admin-password/reset HTTP/1.1\r\n"));
+        assert!(req.ends_with(r#"{"password":"a \"quoted\" one"}"#), "{req}");
+        assert!(!req.to_ascii_lowercase().contains("\r\norigin:"));
+
+        // Refused: the Launcher's own words.
+        let (addr, h) = fake(http(
+            "503 Service Unavailable",
+            r#"{"error":{"code":"unavailable","message":"the Vesper server on this PC doesn't answer: is it running?"}}"#,
+        ));
+        assert_eq!(
+            reset_password(addr, "correct horse").unwrap_err(),
+            "the Vesper server on this PC doesn't answer: is it running?"
+        );
         h.join().unwrap();
     }
 

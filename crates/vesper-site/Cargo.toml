@@ -8,6 +8,8 @@ description = "The Vesper server's site: its IDN Site Manager as a module, joins
 [dependencies]
 vesper-core = { path = "../vesper-core" }
 protocol = { path = "../protocol" }
+# Signing in with the admin password without sending it (`login`).
+vesper-login = { path = "../vesper-login" }
 # The site's Site Manager, embedded, and the trust types it is driven with (JoinMode, the
 # authority's requests, devices and alerts).
 idn-site-manager = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }

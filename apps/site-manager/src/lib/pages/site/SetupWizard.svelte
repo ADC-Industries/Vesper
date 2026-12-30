@@ -87,7 +87,7 @@
         <h2 id="setup-pw-h">Admin password</h2>
         <span class="st-meta">
           {#if needPassword}Operator PCs unlock admin with it, one window at a time: choose one now.{:else if pwSet}One is set already; type a new one only to change it.{:else}Optional with this setup: Operator PCs + admin password needs it later.{/if}
-          At least {ADMIN_PASSWORD_MIN} characters. It is reset on the server machine: in its Vesper Launcher, or with <code>vesper-launcher admin-password reset</code> on a server without a desktop.
+          At least {ADMIN_PASSWORD_MIN} characters. A forgotten one is reset in Vesper Site Manager on the server's own PC, or with <code>vesper-launcher admin-password reset</code> on a server without a desktop.
         </span>
         <div class="pw">
           <label>Password<input type="password" autocomplete="new-password" bind:value={wiz.password} aria-label="Admin password" /></label>

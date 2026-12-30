@@ -7,6 +7,8 @@
 //!   its keys (IDN's `api_key_rename`), a key that can't be renamed never holding it up;
 //! - the admin password: set by an admin with the current one, reset only on the server
 //!   machine (trusted, or a machine request under `--no-trust-localhost`), audited;
+//! - signing in with the admin password from a computer that isn't paired: nothing sent says
+//!   it, no PC or key is made, wrong ones lock out, and it ends with a new password;
 //! - the set-up flag: the first PC paired holds the setup, others are told who does; take over;
 //!   finish it once;
 //! - the server machine's Launcher, for admins: its products, a restart passed on, and
@@ -851,6 +853,169 @@ async fn the_server_machines_launcher_for_admins_and_uninstalling_the_server_onl
         == true
         && e["client"] == "server machine"));
     assert!(audit_has(&audit, "server_machine/restart", |e| e["ok"] == true));
+    server.shutdown().await.unwrap();
+    std::fs::remove_dir_all(&fx.dir).ok();
+}
+
+/// Signs in with the admin password as Vesper Site Manager on another PC does: the session's
+/// token, or the refusal.
+async fn login(addr: SocketAddr, password: &str) -> Result<String, Resp> {
+    let info = http(addr, "GET", "/api/v1/server", OTHER_PC, None)
+        .await
+        .json();
+    let r = http(addr, "POST", "/api/v1/site/admin-login", OTHER_PC, None).await;
+    if r.status != 200 {
+        return Err(r);
+    }
+    let o = r.json();
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let text = o["message"].as_str().unwrap();
+    let offer = vesper_login::Offer {
+        hashing: vesper_login::Hashing {
+            salt: o["salt"].as_str().unwrap().into(),
+            memory_kib: o["memoryKib"].as_u64().unwrap() as u32,
+            passes: o["passes"].as_u64().unwrap() as u32,
+            lanes: o["lanes"].as_u64().unwrap() as u32,
+        },
+        message: (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect(),
+    };
+    let a = vesper_login::answer(password, info["id"].as_str().unwrap(), &offer).unwrap();
+    let path = format!(
+        "/api/v1/site/admin-login/{}",
+        o["loginId"].as_str().unwrap()
+    );
+    let body =
+        json!({"message": hex(&a.message), "proof": hex(&a.proof), "clientName": "Office PC"});
+    let r = http(addr, "POST", &path, OTHER_PC, Some(body.clone())).await;
+    if r.status != 200 {
+        return Err(r);
+    }
+    assert_eq!(
+        r.json()["proof"],
+        hex(&a.server_proof),
+        "the server's own proof"
+    );
+    // One answer for each offer.
+    let again = http(addr, "POST", &path, OTHER_PC, Some(body)).await;
+    assert_eq!(again.status, 404);
+    Ok(a.token)
+}
+
+/// Not addressed to the machine itself: as from another PC.
+const OTHER_PC: &[(&str, &str)] = &[("Host", "192.168.1.10:5555")];
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_admin_password_signs_in_without_pairing() {
+    let fx = fixture("site-access-login");
+    let server = start_site(&fx, true).await;
+    let addr = server.addr;
+    // No admin password yet: nothing to sign in with.
+    assert_eq!(login(addr, ADMIN_PW).await.unwrap_err().status, 409);
+    operator_pcs(addr, None).await;
+    let pcs = get_json_auth(addr, "/api/v1/site/pcs", None).await;
+
+    // Through a proxy or tunnel, whose address says nothing about who asks.
+    let via = [OTHER_PC[0], ("X-Forwarded-For", "203.0.113.7")];
+    let r = http(addr, "POST", "/api/v1/site/admin-login", &via, None).await;
+    assert_eq!(r.status, 403);
+
+    let token = login(addr, ADMIN_PW).await.ok().expect("signed in");
+    let t = Some(token.as_str());
+    let as_client = |method: &'static str, path: &'static str, body: Option<Value>| {
+        let auth = format!("Bearer {token}");
+        async move {
+            http(
+                addr,
+                method,
+                path,
+                &[OTHER_PC[0], ("Authorization", &auth)],
+                body,
+            )
+            .await
+        }
+    };
+    let s = as_client("GET", "/api/v1/site/session", None).await.json();
+    assert_eq!(s["role"], "admin", "{s}");
+    assert_eq!(s["unlocked"], true);
+    assert!(s["pc"].is_null(), "no PC of the site: {s}");
+    // An admin's things: read, and changed.
+    let r = as_client("GET", "/api/v1/site/settings", None).await;
+    assert_eq!(r.status, 200);
+    let r = as_client(
+        "PUT",
+        "/api/v1/site/name",
+        Some(json!({"name": "Example Hall"})),
+    )
+    .await;
+    assert!(r.status < 300, "{}", r.status);
+    // Nothing was added to the site.
+    assert_eq!(get_json_auth(addr, "/api/v1/site/pcs", None).await, pcs);
+    // Someone else's token, or none: not paired.
+    for other in ["vlogin1-00", "vlogin1-"] {
+        assert_eq!(
+            http(
+                addr,
+                "GET",
+                "/api/v1/site/settings",
+                &[OTHER_PC[0], ("Authorization", &format!("Bearer {other}"))],
+                None
+            )
+            .await
+            .status,
+            401
+        );
+    }
+    // Lock: the token is over.
+    ok(
+        &call(addr, "DELETE", "/api/v1/site/unlock", t, None).await,
+        204,
+        "lock",
+    );
+    assert_eq!(
+        as_client("GET", "/api/v1/site/settings", None).await.status,
+        401
+    );
+
+    // A new password ends the sign-ins with the old one.
+    let token = login(addr, ADMIN_PW).await.ok().expect("signed in again");
+    ok(
+        &call(
+            addr,
+            "PUT",
+            "/api/v1/site/admin-password",
+            None,
+            Some(json!({"password": "a new password"})),
+        )
+        .await,
+        204,
+        "reset",
+    );
+    let r = http(
+        addr,
+        "GET",
+        "/api/v1/site/settings",
+        &[OTHER_PC[0], ("Authorization", &format!("Bearer {token}"))],
+        None,
+    )
+    .await;
+    assert_eq!(r.status, 401, "ended by the new password");
+
+    // Wrong ones are counted, then locked out: the right one waits too.
+    for n in 0..5 {
+        let r = login(addr, "not the password").await.unwrap_err();
+        assert_eq!(r.status, 401, "wrong {n}");
+    }
+    let r = login(addr, "a new password").await.unwrap_err();
+    assert_eq!(r.status, 429);
+
+    let audit = get_json_auth(addr, "/api/v1/site/audit?n=100", None).await;
+    let named = |e: &Value| e["client"] == "Office PC (admin password)";
+    assert!(audit_has(&audit, "admin_login", |e| e["ok"] == true && named(e)));
+    assert!(audit_has(&audit, "admin_login", |e| e["ok"] == false && named(e)));
+    assert!(!audit.to_string().contains(&token));
     server.shutdown().await.unwrap();
     std::fs::remove_dir_all(&fx.dir).ok();
 }

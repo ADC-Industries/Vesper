@@ -56,6 +56,7 @@ describe("this window's line", () => {
     expect(windowLine({ ...base, access: "users", role: "viewer" })).toContain("can only view");
     expect(windowLine({ ...base, access: "users", role: "operator", userRole: "operator", user: "sam.ops", signedIn: true })).toBe("Signed in as sam.ops (Operator) in this window.");
     expect(windowLine({ access: "users", role: "admin", signedIn: false, unlocked: false })).toContain("server machine");
+    expect(windowLine({ access: "operatorPcs", role: "admin", signedIn: false, unlocked: true, unlockSecondsLeft: 1500 })).toBe("Signed in with the site's admin password: it locks after 25 min without a change. This computer isn't added to the site.");
   });
 });
 

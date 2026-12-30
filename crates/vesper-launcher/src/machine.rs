@@ -124,13 +124,6 @@ pub const ROLES: &[RoleDef] = &[
     },
 ];
 
-/// Roles that come later (shown greyed): `(id, name)`.
-pub const LATER_ROLES: &[(&str, &str)] = &[
-    ("mixer", "Audio mixer"),
-    ("switcher", "Video switcher"),
-    ("intercom", "Intercom station"),
-];
-
 /// Why the display box role (and Mosaic Display) isn't offered on a platform with no package
 /// of it (Linux and Windows have one).
 pub const DISPLAY_LATER: &str = "Not available on this kind of PC yet.";
@@ -337,9 +330,6 @@ pub fn defaults(role: &str, site: &SiteChoice, desktop: bool) -> Wanted {
 /// that comes later, a display box (or Mosaic Display) where it can't be set up, the server
 /// and Mosaic Display together (a display box runs no Vesper server), Codex without the server.
 pub fn wanted(c: &Choice, display_ok: bool, desktop: bool) -> Result<Wanted, String> {
-    if LATER_ROLES.iter().any(|(id, _)| *id == c.role) {
-        return Err(format!("{:?} comes in a later release", c.role));
-    }
     let Some(_) = role_def(&c.role) else {
         return Err(format!("{:?} isn't a role", c.role));
     };
@@ -861,11 +851,6 @@ mod tests {
                 true
             )
             .is_err()
-        );
-        assert!(
-            wanted(&choice("mixer", &[], new.clone()), true, true)
-                .unwrap_err()
-                .contains("later")
         );
         assert!(wanted(&choice("nope", &[], new.clone()), true, true).is_err());
         assert!(wanted(&choice("both", &[("tray", true)], new.clone()), true, true).is_err());

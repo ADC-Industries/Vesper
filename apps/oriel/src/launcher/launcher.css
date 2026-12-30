@@ -98,7 +98,6 @@ html, body { margin: 0; height: 100%; background: #121317; }
 .vl .suggest { padding: 10px 12px; gap: 4px; display: flex; flex-direction: column; border-color: var(--info-line); background: var(--info-bg); }
 .vl .suggest .note { font-size: 12px; color: var(--label); line-height: 1.4; }
 .vl .suggest .note.unavail { color: var(--warn); }
-.vl .later { padding: 3px 10px; border-radius: 12px; border: 1px dashed var(--line-2); color: var(--meta); }
 .vl .q { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .vl .q .qt { flex: 1 1 260px; font-weight: 600; }
 .vl .q .btn[aria-checked="true"] { background: var(--sel-2); border-color: var(--accent); }
@@ -137,7 +136,7 @@ html, body { margin: 0; height: 100%; background: #121317; }
 .vl .pc .sub { color: var(--label); font-size: 12px; }
 .vl .pill { display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); font-size: 12px; }
 .vl .pill.bad { background: var(--bad-bg); border-color: var(--bad-line); color: var(--bad-soft); }
-.vl .hl { display: flex; flex-direction: column; gap: 3px; width: 80px; }
+.vl .hl { display: flex; flex-direction: column; gap: 3px; width: 72px; }
 .vl .hl .l { gap: 6px; }
 .vl .hl .l { display: flex; justify-content: space-between; font-size: 11px; color: var(--label); }
 .vl .hl .l b { color: var(--text); font-weight: 400; font-variant-numeric: tabular-nums; }
@@ -150,24 +149,7 @@ html, body { margin: 0; height: 100%; background: #121317; }
 .vl .tab .badge { margin-left: 6px; padding: 0 6px; border-radius: 8px; background: var(--accent); color: #fff; font-size: 10.5px; }
 .vl .tab .badge.bad { background: var(--bad-btn); }
 .vl .body { padding: 12px 16px; gap: 10px; }
-.vl .prod { flex: none; display: flex; flex-direction: column; overflow: hidden; }
-.vl .prod.crashed { border-color: var(--bad-line); }
-.vl .prod .top { display: flex; align-items: center; gap: 12px; padding: 12px; }
 .vl .tile { flex: none; width: 38px; height: 38px; border-radius: 9px; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 800; font-size: 16px; }
-.vl .prod .nm { font-size: 14px; font-weight: 700; }
-.vl .prod .ver { color: var(--meta); font-size: 12px; }
-.vl .prod .what { color: var(--label); font-size: 12px; }
-.vl .prod .state { display: flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; }
-.vl .prod .pbar { height: 4px; background: var(--raised); } .vl .prod .pbar div { height: 100%; background: var(--work); width: 40%; }
-.vl .prod .panel { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; }
-.vl .prod .panel.bad { background: var(--bad-bg); border-top: 1px solid var(--bad-line); }
-.vl .prod .panel.ask { background: var(--info-bg); border-top: 1px solid var(--info-line); }
-.vl .prod .panel.warn { background: var(--warn-bg); border-top: 1px solid var(--warn-line); }
-.vl .prod .panel .t { font-weight: 700; } .vl .prod .panel.bad .t { color: var(--bad-soft); } .vl .prod .panel.warn .t { color: var(--warn); }
-.vl .prod .panel .b { font-size: 12.5px; color: var(--text); line-height: 1.5; }
-.vl .prod .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 12px; background: var(--sunk); border-top: 1px solid var(--raised); }
-.vl .prod .acts .note { flex: 1; min-width: 120px; color: var(--label); font-size: 12px; }
-.vl .prod .acts .note.c-bad { color: var(--bad-text); }
 .vl .manage { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 10px; border: 1px dashed var(--line-2); }
 .vl .source { flex: none; display: flex; flex-direction: column; gap: 2px; padding: 0 2px; font-size: 12px; line-height: 1.45; color: var(--label); }
 .vl .mrow { display: flex; align-items: center; gap: 8px; padding: 8px; border-radius: 8px; background: var(--panel); }

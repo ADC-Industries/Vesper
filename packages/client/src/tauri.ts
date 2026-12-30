@@ -1,6 +1,8 @@
 // The desktop shell's (Tauri's) features every Vesper app's shell offers. Everything here degrades to
 // "not available" in a plain browser.
 
+import type { AdminLoginOffer } from "$protocol";
+
 export interface DiscoveredServer {
   id: string;
   name: string;
@@ -20,4 +22,20 @@ export async function discoverServers(timeoutMs = 1500): Promise<DiscoveredServe
   if (!isTauri()) return [];
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<DiscoveredServer[]>("discover_servers", { timeoutMs });
+}
+
+/** The client's side of a sign-in with a site's admin password: what it sends (`message`,
+ *  `proof`), the proof expected back, and the session's token. */
+export interface AdminLoginAnswer {
+  message: string;
+  proof: string;
+  serverProof: string;
+  token: string;
+}
+
+/** Answers a server's offer with the password typed (Site Manager's shell: the password is
+ *  hashed and proved there, and never sent). */
+export async function adminLoginAnswer(password: string, serverId: string, offer: AdminLoginOffer): Promise<AdminLoginAnswer> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<AdminLoginAnswer>("admin_login_answer", { password, serverId, offer });
 }

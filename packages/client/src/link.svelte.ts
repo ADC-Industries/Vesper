@@ -16,11 +16,11 @@
 // link existed is asked to pair again. Other servers (a browser build, a dev stub server, a
 // server of another site) are reached at their address.
 
-import type { AppKeyHandoff, ServerInfo, SiteStatus } from "$protocol";
+import type { AdminLoginDone, AdminLoginOffer, AppKeyHandoff, ServerInfo, SiteStatus } from "$protocol";
 import { PROTOCOL_VERSION } from "$protocol";
 import { DEFAULT_PORT, SERVER_NAME } from "./config";
 import { ApiRequestError, RestClient, normaliseBaseUrl } from "./rest";
-import { isTauri } from "./tauri";
+import { adminLoginAnswer, isTauri } from "./tauri";
 import { startAddress } from "./address";
 import { cleanComputerName, defaultComputerName } from "./computerName";
 import { awaitPairing, isPending, pairingEndedText, type WaitControl } from "./pairing";
@@ -34,6 +34,10 @@ const COMPUTER_NAME_PREF = "computerName";
 
 /** The connect screen's line after the site removed this computer (socket closed with 4003). */
 export const REVOKED_TEXT = "This computer was removed from the site. Pair again.";
+
+/** The connect screen's line after a sign-in with the admin password ended (30 minutes without
+ *  a change, a new password, the server restarted). */
+export const LOGIN_ENDED_TEXT = "Your admin sign-in ended. Type the admin password again.";
 
 export interface PairingNeeded {
   /** Where the pairing's requests go (the Launcher's proxy for its site's server). */
@@ -49,6 +53,8 @@ export interface PairingNeeded {
   /** Pairing only for the site key (an Oriel on a show box itself, for the Codex box's
    *  uploads and collections): afterwards (or on Back) Oriel connects to this address again. */
   returnTo?: string;
+  /** Asked for the admin password again (a sign-in with it ended), not to pair. */
+  signIn?: boolean;
 }
 
 /** What the link's owner does once a server is reached with a working key (or as the server
@@ -70,6 +76,11 @@ export interface LinkOptions {
    * PC's identity: its name and role in the site, its presence) and leaves this off.
    */
   preferLocal?: boolean;
+  /**
+   * The app signs in to a site with its admin password on a computer that isn't paired (Vesper
+   * Site Manager's desktop app): the answer to the server's offer. Tests pass their own.
+   */
+  adminLogin?: typeof adminLoginAnswer;
 }
 
 /** The connect screen waiting for the Launcher's link to the site's server. */
@@ -121,6 +132,9 @@ export class ServerLink {
   pairing = $state.raw<PairingNeeded | null>(null);
   /** The site removed this computer (its key was revoked): the connect screen says so. */
   revoked = $state(false);
+  /** The open connection is a sign-in with the admin password: this computer isn't paired, and
+   *  nothing of it is kept. */
+  signedIn = $state(false);
   /** The site this PC's Launcher handed Oriel its key for (the connect screen lists it as
    *  Linked), or null. */
   launcherSite = $state.raw<AppKeyHandoff | null>(null);
@@ -409,6 +423,53 @@ export class ServerLink {
     }
   }
 
+  /** Whether the server asked to pair with can be signed in to with the admin password: the app
+   *  does that, and the server is reached itself (not through the Launcher's link). */
+  get canSignIn(): boolean {
+    const p = this.pairing;
+    return !!this.opts.adminLogin && !!p && !p.returnTo && (!p.address || sameAddress(p.address, p.baseUrl));
+  }
+
+  /** Signs in to the server with the site's admin password, without pairing: the password isn't
+   *  sent, and the session is kept in this window's memory only. */
+  async signIn(password: string): Promise<void> {
+    const p = this.pairing;
+    const answer = this.opts.adminLogin;
+    if (!p || !answer || !password || this.connecting) return;
+    this.connectError = null;
+    this.connecting = true;
+    try {
+      const rest = new RestClient({ baseUrl: p.baseUrl, token: () => null });
+      const offer = await rest.request<AdminLoginOffer>("POST", "/site/admin-login");
+      const a = await answer(password, p.server.id, offer);
+      const done = await rest.request<AdminLoginDone>("POST", `/site/admin-login/${encodeURIComponent(offer.loginId)}`, {
+        message: a.message,
+        proof: a.proof,
+        clientName: this.computerName(),
+      });
+      if (done.proof !== a.serverProof) throw new Error("That server doesn't know the site's admin password: it isn't the server it says it is.");
+      const info = await new RestClient({ baseUrl: p.baseUrl, token: () => a.token }).serverInfo();
+      if (this.pairing !== p) return;
+      this.pairing = null;
+      this.begin(p.baseUrl, info, a.token, p.address ?? p.baseUrl, true);
+    } catch (e) {
+      if (this.pairing === p) this.connectError = errorText(e).replace(/^./, (c) => c.toUpperCase());
+    } finally {
+      this.connecting = false;
+    }
+  }
+
+  /** The sign-in with the admin password is over: asks for the password again (`ended`: it
+   *  ended by itself, so it says why). */
+  signedOut(ended: boolean): void {
+    const { server, baseUrl, address } = this;
+    this.stopWatch();
+    this.signedIn = false;
+    this.pairing = server ? { baseUrl, address: address || baseUrl, server: { ...server, auth: "unpaired" }, signIn: true } : null;
+    this.hooks.close();
+    this.connectError = ended ? LOGIN_ENDED_TEXT : null;
+  }
+
   /** Stops waiting for approval and goes back to typing the code (after a wrong one). */
   retryCode() {
     if (this.pairingWait) this.pairingWait.cancelled = true;
@@ -441,8 +502,9 @@ export class ServerLink {
   }
 
   /** The server is reached with a working key: remember it and open the connection. */
-  private begin(baseUrl: string, info: ServerInfo, token: string | null, address: string = baseUrl) {
+  private begin(baseUrl: string, info: ServerInfo, token: string | null, address: string = baseUrl, signedIn = false) {
     this.revoked = false;
+    this.signedIn = signedIn;
     this.clearWait();
     this.baseUrl = baseUrl;
     this.address = address;
@@ -486,6 +548,7 @@ export class ServerLink {
   /** The key was revoked (the socket closed with 4003): a Launcher's key is re-issued once;
    *  else it is forgotten and the connect screen asks to pair again. */
   async keyRevoked(): Promise<void> {
+    if (this.signedIn) return this.signedOut(true);
     const server = this.server;
     const baseUrl = this.baseUrl;
     const address = this.address || baseUrl;
@@ -500,6 +563,7 @@ export class ServerLink {
   /** The server says this computer isn't paired any more (`info.auth: unpaired`): a
    *  Launcher's key is re-issued once; else back to the connect screen to pair again. */
   async unpaired(info: ServerInfo): Promise<void> {
+    if (this.signedIn) return this.signedOut(true);
     const baseUrl = this.baseUrl;
     const address = this.address || baseUrl;
     const server = this.server;

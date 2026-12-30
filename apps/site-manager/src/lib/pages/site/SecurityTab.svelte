@@ -13,7 +13,8 @@
   import AdminPasswordCard from "./AdminPasswordCard.svelte";
   import WindowAccessCard from "./WindowAccessCard.svelte";
 
-  const { page: sitePage } = useSite();
+  const { page: sitePage, reset } = useSite();
+  void reset.look();
 
   let you = $derived(sitePage.status?.you);
   let joinAddr = $state("");
@@ -110,6 +111,7 @@
 <AdminPasswordCard
   isSet={sitePage.settings ? sitePage.settings.adminPasswordSet : null}
   canAdmin={isAdmin}
+  onreset={reset.here ? () => (reset.open = true) : undefined}
   onsave={(current, password) => sitePage.setAdminPassword(current, password)}
 />
 

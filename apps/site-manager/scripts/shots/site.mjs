@@ -227,6 +227,32 @@ export default async function ({ page, go, reopen, ctl, settle, shot, step }) {
       await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
       await settle(200);
     });
+    await step("site: a forgotten admin password, on the server's own PC", async () => {
+      await openOther();
+      await page.getByRole("button", { name: "New code" }).click();
+      await page.getByRole("button", { name: "reset it here" }).click();
+      await page.getByText("Reset the admin password").waitFor({ timeout: 5000 });
+      await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+      // The server machine itself: reset without the old one.
+      await ctl("site", { access: "operatorPcs", local: true });
+      await reopen("security");
+      const card = page.getByTestId("admin-password");
+      const forgot = card.getByRole("button", { name: "Forgot it? Reset…" });
+      await forgot.waitFor({ timeout: 5000 });
+      await card.scrollIntoViewIfNeeded();
+      await settle(300);
+      await shot("site-security-forgot");
+      await forgot.click();
+      const dialog = page.getByRole("dialog");
+      await dialog.locator('input[type="password"]').nth(0).fill("new lantern");
+      await dialog.locator('input[type="password"]').nth(1).fill("new lantern");
+      await settle(200);
+      await shot("site-password-reset");
+      await dialog.getByRole("button", { name: "Reset password" }).click();
+      await page.getByText("The admin password was reset").waitFor({ timeout: 5000 });
+      await ctl("site", { access: "operatorPcs", local: false });
+      await reopen("devices");
+    });
     await step("site join mode after a cancelled unlock", async () => {
       // The radios show the site's mode again (A16-10).
       await go("devices");

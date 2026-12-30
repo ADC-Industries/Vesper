@@ -128,7 +128,7 @@ impl Pending {
 
 /// The address pairings are counted by: an IPv4 address, or an IPv6 address's /64 (a device
 /// makes up addresses within its network's).
-fn address_group(ip: IpAddr) -> IpAddr {
+pub(super) fn address_group(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
             Some(v4) => IpAddr::V4(v4),

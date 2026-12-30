@@ -4,7 +4,8 @@
 // the server it came from. On the server machine itself it is the site's admin without pairing
 // (a trusted local request: `ServerInfo.auth: "local"`); elsewhere it pairs like any client (a
 // code, or waiting for an admin's approval) and then acts with its PC's role, unlocking admin or
-// signing in per window.
+// signing in per window. The desktop app also signs in to a site with its admin password
+// without pairing (`link.signIn`): an admin until it locks.
 //
 // It is the pages' host (`SiteHost`, `@vesper/client/site`). Live updates come over the server's
 // events-only WebSocket (`?stream=events`, no show state: events.ts): while it is open the
@@ -14,13 +15,14 @@
 import type { ServiceFacts } from "../lib/pages/overview/services";
 import type { CodexStatus, LogTail, MachineDetails, OutputReport, ServerDetails, ServerInfo } from "$protocol";
 import { PROTOCOL_VERSION } from "$protocol";
-import { LauncherKeys, ServerLink, windowSessions, RestClient, errorText, type SocketLike } from "@vesper/client";
+import { LauncherKeys, ServerLink, adminLoginAnswer, isTauri, windowSessions, RestClient, errorText, type SocketLike } from "@vesper/client";
 import { MachineState, serverMachineSource, setupView, type NoticeLevel, type SiteHost } from "@vesper/client/site";
 import { creds } from "../lib/creds";
 import { DisplaysState } from "../lib/displays/displays.svelte";
 import { CollectionsState } from "../lib/pages/collections/collections.svelte";
 import { saveBlob } from "../lib/format";
 import { parseLink } from "../lib/link";
+import { PasswordReset } from "../lib/site/passwordReset.svelte";
 import { SitePageState } from "../lib/site/sitePage.svelte";
 import { UpdatesState } from "../lib/site/updatesPage.svelte";
 import { hashOf, pageFromHash, polled, startPage, type NavFacts, type PageId } from "./nav";
@@ -76,6 +78,8 @@ export class AppState implements SiteHost {
   readonly displays: DisplaysState;
   /** The Codex's collections (made, renamed, deleted, restored). */
   readonly collections: CollectionsState;
+  /** A forgotten admin password's reset (on the server's own PC). */
+  readonly reset: PasswordReset;
   /** The server machine (System ▸ Server Status), through the server's pass-through. */
   readonly machine: MachineState;
   /** Live updates (the events-only WebSocket). */
@@ -96,12 +100,16 @@ export class AppState implements SiteHost {
     openSocket: (url: string) => SocketLike = (u) => new WebSocket(u) as unknown as SocketLike,
   ) {
     // (On the server machine itself, the trusted local connection, not a key saved there.)
-    this.link = new ServerLink({ open: (b, i, t) => this.opened(b, i, t), close: () => this.closed() }, creds, new LauncherKeys("site-manager"), { preferLocal: true });
+    this.link = new ServerLink({ open: (b, i, t) => this.opened(b, i, t), close: () => this.closed() }, creds, new LauncherKeys("site-manager"), {
+      preferLocal: true,
+      ...(origin === null && isTauri() ? { adminLogin: adminLoginAnswer } : {}),
+    });
     this.site = new SitePageState(this);
     this.updates = new UpdatesState(this, this.site);
     this.displays = new DisplaysState(this, this.site);
     this.collections = new CollectionsState(this.site);
     const site = this.site;
+    this.reset = new PasswordReset(this, (password) => site.setAdminPassword(null, password));
     this.machine = new MachineState(
       serverMachineSource({ rest: () => this.rest(), has: (c) => this.has(c), local: () => this.local, admin: () => site.status?.you.role === "admin" }),
       {
@@ -389,9 +397,22 @@ export class AppState implements SiteHost {
     if (this.origin !== null && !this.client) this.phase = this.link.pairing ? "pair" : "unreachable";
   }
 
-  /** Lets go of the server: back to the connect screen (the desktop app). */
+  /** Lets go of the server: back to the connect screen (the desktop app). A sign-in with the
+   *  admin password ends at the server too. */
   disconnect() {
+    this.endSignIn();
     this.closed();
+  }
+
+  /** Locks a sign-in with the admin password: it ends, and the password is asked for again. */
+  signOut() {
+    this.endSignIn();
+    this.link.signedOut(false);
+  }
+
+  private endSignIn() {
+    // (Best effort: it ends by itself, and its token is in this window's memory only.)
+    if (this.link.signedIn) void this.client?.request<void>("DELETE", "/site/unlock").catch(() => {});
   }
 
   /** Forgets this computer's key for the server and goes back to pairing. */
@@ -422,7 +443,9 @@ export class AppState implements SiteHost {
   codex(): CodexStatus | null {
     return this.codexStatus;
   }
-  siteKey(): string | null {
+  siteKey(serverId?: string | null): string | null {
+    // A sign-in with the admin password is good at this server only: no other gets its token.
+    if (this.link.signedIn && serverId && serverId !== this.server?.id) return null;
     return this.token;
   }
   clientId(): string | null {

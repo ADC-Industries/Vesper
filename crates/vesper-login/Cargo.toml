@@ -1,0 +1,13 @@
+[package]
+name = "vesper-login"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Signing in to a Vesper site with its admin password without sending the password: SPAKE2 over the password's Argon2id hash, both sides"
+
+[dependencies]
+# The same versions the site already hashes the password with, and that are in the build.
+argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "password-hash"] }
+spake2 = "0.4.0"
+hkdf = "0.12.4"
+sha2 = "0.10.9"

@@ -112,7 +112,7 @@ scripts/shots/<page>.mjs       each page's own screenshots (picked up by shots.m
                                shared dialogs)
 test/stub/                     stub server (REST fixtures, scripted WebSocket) and its fixture capture;
                                per-area fixtures in fixtures/<area>/, per-area routes in routes/<area>.mjs
-src-tauri/                     Tauri v2 shell (mDNS discovery command); icons from icons/source.svg
+src-tauri/                     Tauri v2 shell (mDNS discovery command); icons made by packaging/icons.py
 ```
 
 The look and the server client are shared with the other Vesper apps (npm workspaces: the

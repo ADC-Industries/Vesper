@@ -366,14 +366,31 @@ pub struct Overview {
     /// The PC's link to its site and the apps' proxy (`GET /launcher/v1/link`): the window
     /// says "Pair this PC again" for a PC paired before the link existed.
     pub link: protocol::LauncherLink,
-    /// The tray icon's colour: `ok`, `updating` (an update, a rollback or a start under way)
-    /// or `attention` (a product failed, the channel can't be reached, the join failed, setting
-    /// up the machine's roles failed).
+    /// The tray icon's colour: `ok`, `updating` (an update, a rollback or a start under way, or
+    /// the link to the site isn't up) or `attention` (a product failed, the channel can't be
+    /// reached, the join failed, the PC has to pair again, setting up the machine's roles failed).
     pub light: &'static str,
 }
 
+/// What the PC's link to its site says for the tray icon: nothing outside a site or while the
+/// link is up.
+fn link_light(joined: bool, link: &protocol::LauncherLink) -> Option<&'static str> {
+    if !joined || (link.proxy.is_some() && link.connected && !link.pair_again) {
+        None
+    } else if link.pair_again {
+        Some("attention")
+    } else {
+        Some("updating")
+    }
+}
+
 /// The tray icon's colour for `o` (see [`Overview::light`]).
-fn light(status: &LauncherReport, channel: &ChannelView, setup: &SetupView) -> &'static str {
+fn light(
+    status: &LauncherReport,
+    channel: &ChannelView,
+    setup: &SetupView,
+    link: &protocol::LauncherLink,
+) -> &'static str {
     use ProductState as S;
     let states = || status.products.iter().map(|p| p.state);
     let join_problem = matches!(&setup.join, JoinState::NotJoined { problem: Some(_) });
@@ -382,7 +399,13 @@ fn light(status: &LauncherReport, channel: &ChannelView, setup: &SetupView) -> &
         .run
         .as_ref()
         .is_some_and(|r| r.state == "failed");
-    if states().any(|s| s == S::Failed) || channel.problem.is_some() || join_problem || roles_failed
+    let joined = matches!(&setup.join, JoinState::Joined { .. });
+    let link_light = link_light(joined, link);
+    if states().any(|s| s == S::Failed)
+        || channel.problem.is_some()
+        || join_problem
+        || roles_failed
+        || link_light == Some("attention")
     {
         "attention"
     } else if states().any(|s| {
@@ -390,7 +413,8 @@ fn light(status: &LauncherReport, channel: &ChannelView, setup: &SetupView) -> &
             s,
             S::Updating | S::RollingBack | S::Starting | S::NeedsClose
         )
-    }) {
+    }) || link_light.is_some()
+    {
         "updating"
     } else {
         "ok"
@@ -1345,8 +1369,9 @@ impl Launcher {
             .iter()
             .map(|p| (p.product.clone(), p.has_log()))
             .collect();
+        let link = self.link_view();
         Overview {
-            light: light(&status, &channel, &setup),
+            light: light(&status, &channel, &setup, &link),
             status,
             available,
             kinds,
@@ -1362,7 +1387,7 @@ impl Launcher {
             settings: lock(&self.settings).clone(),
             last_check: lock(&self.last_check).clone(),
             site_here: self.site_here(),
-            link: self.link_view(),
+            link,
             local_updates: self.local_updates(),
             programs: self.programs(),
             opened: lock(&self.opened).clone(),
@@ -3041,6 +3066,29 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tray icon is green only while the PC reaches its site.
+    #[test]
+    fn the_tray_icon_follows_the_link_to_the_site() {
+        let up = protocol::LauncherLink {
+            proxy: Some("http://127.0.0.1:5559".into()),
+            enrolled: true,
+            connected: true,
+            ..Default::default()
+        };
+        assert_eq!(link_light(true, &up), None);
+        let down = protocol::LauncherLink {
+            connected: false,
+            ..up.clone()
+        };
+        assert_eq!(link_light(true, &down), Some("updating"));
+        assert_eq!(link_light(false, &down), None);
+        let again = protocol::LauncherLink {
+            pair_again: true,
+            ..Default::default()
+        };
+        assert_eq!(link_light(true, &again), Some("attention"));
+    }
 
     /// The report carries the machine's Vesper Mosaic Display box only while the display box
     /// role has it: after `mosaicOff` the package stays and the box may still answer (an

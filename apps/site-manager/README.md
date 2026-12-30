@@ -47,4 +47,4 @@ cd apps/site-manager && npm run check && npx vitest run && npm run build
 npm run shots -- <folder>            # every page against Oriel's stub server, two sizes
 ```
 
-The icon (`src-tauri/icons/source.svg`) is a placeholder until the owner's logo.
+The icon is drawn in `packages/ui/src/icons`; `packaging/icons.py` makes `src-tauri/icons` from it.

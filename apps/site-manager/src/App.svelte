@@ -9,6 +9,7 @@
   import { creds } from "./lib/creds";
   import { launchLink, onLink } from "./lib/link";
   import Mark from "./lib/Mark.svelte";
+  import ResetPassword from "./lib/pages/site/ResetPassword.svelte";
   import { provideSite } from "./lib/site/host";
   import { AppState } from "./shell/app.svelte";
   import { pageFromHash } from "./shell/nav";
@@ -18,8 +19,17 @@
   import Shell from "./shell/Shell.svelte";
 
   const app = new AppState(isTauri() ? null : location.origin);
-  provideSite({ page: app.site, updates: app.updates, displays: app.displays, collections: app.collections, go: (p) => app.go(p) });
+  provideSite({ page: app.site, updates: app.updates, displays: app.displays, collections: app.collections, reset: app.reset, go: (p) => app.go(p) });
   let booted = $state(false);
+
+  // The unlock question offers the reset on the server's own PC.
+  $effect(() => {
+    if (app.site.ask) void app.reset.look();
+  });
+  function forgot() {
+    app.site.reply(null);
+    app.reset.open = true;
+  }
 
   onMount(() => {
     let unlisten: (() => void) | null = null;
@@ -51,11 +61,12 @@
   <Shell {app} />
 {:else if app.phase === "connect"}
   <ConnectScreen {booted} link={app.link} {creds} appName={APP_FULL_NAME}>
-    {#snippet logo()}<Mark size={40} tile />{/snippet}
+    {#snippet logo()}<Mark size={40} />{/snippet}
   </ConnectScreen>
 {:else}
   <BrowserConnect {app} />
 {/if}
 <Notices {app} />
 {#if app.prompt}{#key app.prompt}<Prompt {app} />{/key}{/if}
-{#if app.site.ask}<UnlockDialog ask={app.site.ask} onreply={(v) => app.site.reply(v)} />{/if}
+{#if app.site.ask}<UnlockDialog ask={app.site.ask} onreply={(v) => app.site.reply(v)} onforgot={app.reset.here ? forgot : undefined} />{/if}
+{#if app.reset.open}<ResetPassword reset={app.reset} />{/if}

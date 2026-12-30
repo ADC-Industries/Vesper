@@ -576,27 +576,30 @@ fn wanted_now(addr: SocketAddr) -> bool {
     }
 }
 
-/// The tray icon: a filled circle in the status colour, 32×32.
+/// The tray icon: the Launcher's, with a dot in the status colour in its corner.
 fn dot(light: &str) -> Image<'static> {
-    let (r, g, b) = match light {
+    let (r, g, b): (u8, u8, u8) = match light {
         "ok" => (0x5f, 0xcb, 0x82),
         "updating" => (0xf5, 0xa5, 0x24),
         "attention" => (0xf0, 0x6b, 0x6b),
         _ => (0x6a, 0x6e, 0x78),
     };
-    const N: usize = 32;
-    let mut rgba = vec![0u8; N * N * 4];
-    let c = (N as f32 - 1.0) / 2.0;
-    for y in 0..N {
-        for x in 0..N {
-            let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
-            // Anti-aliased edge, radius 13.
-            let a = (13.5 - d).clamp(0.0, 1.0);
-            let i = (y * N + x) * 4;
-            rgba[i..i + 4].copy_from_slice(&[r, g, b, (a * 255.0) as u8]);
+    let icon = tauri::include_image!("icons/32x32.png");
+    let n = icon.width() as usize;
+    let mut rgba = icon.rgba().to_vec();
+    // The dot, with a dark ring that sets it off from the icon.
+    let (c, radius) = (n as f32 - 8.5, 6.5);
+    for (i, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let d = ((i % n) as f32 - c).hypot((i / n) as f32 - c);
+        for (radius, colour) in [(radius + 2.0, (0x12, 0x10, 0x18)), (radius, (r, g, b))] {
+            // (Anti-aliased edges.)
+            let a = (radius + 0.5 - d).clamp(0.0, 1.0);
+            for (have, want) in px.iter_mut().zip([colour.0, colour.1, colour.2, 0xff]) {
+                *have = (f32::from(*have) * (1.0 - a) + f32::from(want) * a).round() as u8;
+            }
         }
     }
-    Image::new_owned(rgba, N as u32, N as u32)
+    Image::new_owned(rgba, icon.width(), icon.height())
 }
 
 fn tooltip(light: &str) -> &'static str {
@@ -1134,6 +1137,19 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tray_icon_has_the_status_in_its_corner() {
+        let at = |light: &str, x: usize, y: usize| {
+            let i = dot(light);
+            i.rgba()[(y * i.width() as usize + x) * 4..][..4].to_vec()
+        };
+        assert_eq!(at("ok", 23, 23), [0x5f, 0xcb, 0x82, 0xff]);
+        assert_eq!(at("attention", 23, 23), [0xf0, 0x6b, 0x6b, 0xff]);
+        // The rest is the icon, whatever the status.
+        assert_eq!(at("ok", 9, 9), at("off", 9, 9));
+        assert_eq!(at("ok", 0, 0)[3], 0);
+    }
 
     #[test]
     fn the_tray_stays_at_sign_in_unless_the_setting_is_off() {

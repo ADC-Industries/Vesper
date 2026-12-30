@@ -1,7 +1,7 @@
 <script lang="ts">
   // The site's admin password (what Operator PCs unlock admin with): set it, or change it
-  // (the current one is needed once one is set). A forgotten one is reset only on the server
-  // machine. Reusable: `onsave` does the request and answers true, or what went wrong.
+  // (the current one is needed once one is set). A forgotten one is reset only on the server's
+  // own PC (`onreset`). Reusable: `onsave` does the request and answers true, or what went wrong.
   import { Button } from "@vesper/ui";
   import { ADMIN_PASSWORD_MIN } from "@vesper/client/site";
   import { adminPasswordProblem } from "./access";
@@ -9,11 +9,14 @@
   let {
     isSet,
     canAdmin,
+    onreset,
     onsave,
   }: {
     /** One is set (null: not known to this window). */
     isSet: boolean | null;
     canAdmin: boolean;
+    /** Opens the reset (only on the server's own PC). */
+    onreset?: () => void;
     onsave: (current: string | null, password: string) => Promise<true | string>;
   } = $props();
 
@@ -43,7 +46,7 @@
   <h2 id="pw-h">Admin password</h2>
   <span class="st-meta">
     {#if isSet === null}Only an admin can see whether it is set.{:else if isSet}Set. Operator PCs unlock admin with it, one window at a time.{:else}Not set yet. The Operator PCs setup needs it.{/if}
-    It is stored only as a hash and never shown. A forgotten one is reset on the server machine: in its Vesper Launcher, or with <code>vesper-launcher admin-password reset</code> on a server without a desktop.
+    It is stored only as a hash and never shown. {#if !onreset}A forgotten one is reset in Vesper Site Manager on the server's own PC, or with <code>vesper-launcher admin-password reset</code> on a server without a desktop.{/if}
   </span>
   {#if saved && !open}<span class="ok" role="status">The admin password was saved. Other PCs unlocked with the old one are locked again.</span>{/if}
   {#if open}
@@ -59,9 +62,10 @@
         <Button size="sm" variant="primary" type="submit" disabled={!!problem || busy}>{isSet ? "Change password" : "Set password"}</Button>
       </div>
     </form>
-  {:else if canAdmin && isSet !== null}
+  {:else if (canAdmin && isSet !== null) || onreset}
     <div class="st-row">
-      <Button size="sm" onclick={() => ((open = true), (saved = false))}>{isSet ? "Change admin password…" : "Set admin password…"}</Button>
+      {#if canAdmin && isSet !== null}<Button size="sm" onclick={() => ((open = true), (saved = false))}>{isSet ? "Change admin password…" : "Set admin password…"}</Button>{/if}
+      {#if onreset && isSet !== false}<Button size="sm" onclick={onreset}>Forgot it? Reset…</Button>{/if}
     </div>
   {/if}
 </section>

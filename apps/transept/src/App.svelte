@@ -31,6 +31,6 @@
   {/key}
 {:else}
   <ConnectScreen {booted} link={session.link} {creds} appName={APP_FULL_NAME} adminApp={ADMIN_APP}>
-    {#snippet logo()}<Mark size={40} tile />{/snippet}
+    {#snippet logo()}<Mark size={40} />{/snippet}
   </ConnectScreen>
 {/if}

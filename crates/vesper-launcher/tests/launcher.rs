@@ -3720,7 +3720,6 @@ async fn a_server_joins_a_site_and_leaving_the_role_keeps_a_backup() {
         ("server".into(), false.into(), "idle".into())
     );
     assert_eq!(v["roles"].as_array().unwrap().len(), 4);
-    assert_eq!(v["laterRoles"].as_array().unwrap().len(), 3);
     // The setup's questions are answered on the page (a first-run helper): no route suggests a role.
     let (s, _) = call("GET", "machine/recommend", serde_json::Value::Null).await;
     assert_eq!(s, 404);
@@ -4287,7 +4286,7 @@ async fn an_app_left_out_is_installed_with_install_now() {
     assert!(
         notes
             .iter()
-            .any(|n| n.starts_with("Oriel isn't installed yet") && n.contains("Install now")),
+            .any(|n| n.starts_with("Oriel isn't installed yet") && n.contains("install it now")),
         "{notes:?}"
     );
     assert_eq!(progress_of(&run, "oriel")["phase"], "later", "{run}");
@@ -5843,20 +5842,29 @@ async fn the_window_is_served_from_its_ui_folder() {
     fx.launcher.shutdown().await;
 }
 
-/// The Launcher window's admin password reset (a desktop server machine): passed on to the
+/// The admin password's reset for Vesper Site Manager on the server's PC: passed on to the
 /// Vesper server on this PC without the current password, as `admin-password reset` does; only
-/// from the window itself or a program, never from another page in a browser.
+/// from a program, never from a page in a browser (the Launcher's own window too).
 #[tokio::test(flavor = "multi_thread")]
-async fn the_window_resets_the_admin_password_on_the_server_here() {
+async fn a_program_resets_the_admin_password_on_the_server_here() {
     let got: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
     let got2 = got.clone();
     let server = fake_fn(move |method, path, body| {
         got2.lock().unwrap().push(format!("{method} {path} {body}"));
         match (method, path) {
             ("PUT", "/api/v1/site/admin-password") => ("204 No Content", String::new()),
+            ("GET", "/api/v1/server") => ("200 OK", r#"{"id":"srv-here"}"#.into()),
             _ => ("404 Not Found", "{}".into()),
         }
     });
+    let puts = |got: &std::sync::Mutex<Vec<String>>| -> Vec<String> {
+        got.lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.starts_with("PUT "))
+            .cloned()
+            .collect()
+    };
     let dir = tempfile::tempdir().unwrap();
     let launcher_with = |name: &str, health: String| {
         let cfg: Config = serde_json::from_value(serde_json::json!({
@@ -5888,13 +5896,13 @@ async fn the_window_resets_the_admin_password_on_the_server_here() {
     let page = format!("Origin: {own}\r\nReferer: {own}/\r\nSec-Fetch-Site: same-origin\r\n");
 
     // Too short: refused here, nothing sent.
-    let (s, body) = send(addr, &post(&page, r#"{"password":"short"}"#)).await;
+    let (s, body) = send(addr, &post("", r#"{"password":"short"}"#)).await;
     assert_eq!(s, 400, "{body}");
     assert!(body.contains("8 characters"), "{body}");
-    assert!(got.lock().unwrap().is_empty());
-    // Another page in a browser on this machine, or a browser request not marked as the
-    // window's own (a navigation, a form): refused, nothing sent.
+    assert!(puts(&got).is_empty());
+    // A page in a browser on this machine, the Launcher's own too: refused, nothing sent.
     for headers in [
+        page,
         "Origin: http://attacker.example\r\n".to_string(),
         "Sec-Fetch-Site: cross-site\r\n".to_string(),
         format!("Referer: {own}/\r\nSec-Fetch-Site: none\r\n"),
@@ -5906,19 +5914,20 @@ async fn the_window_resets_the_admin_password_on_the_server_here() {
         .await;
         assert_eq!(s, 403, "{headers}: {body}");
     }
-    assert!(got.lock().unwrap().is_empty());
-    // The window: passed on without the current password.
-    let (s, body) = send(
-        addr,
-        &post(&page, r#"{"password":"correct horse battery"}"#),
-    )
-    .await;
+    assert!(puts(&got).is_empty());
+    // Which server that is, for a program only.
+    let ask = |headers: &str| {
+        format!("GET /launcher/v1/admin-password/reset HTTP/1.0\r\nHost: {host}\r\n{headers}\r\n")
+    };
+    let (s, body) = send(addr, &ask("")).await;
+    assert_eq!((s, body.contains("srv-here")), (200, true), "{body}");
+    let (s, body) = send(addr, &ask("Sec-Fetch-Site: same-origin\r\n")).await;
+    assert_eq!(s, 403, "{body}");
+    // A program on this PC: passed on without the current password.
+    let (s, body) = send(addr, &post("", r#"{"password":"correct horse battery"}"#)).await;
     assert_eq!(s, 204, "{body}");
-    // A program on this PC (no browser headers) too.
-    let (s, body) = send(addr, &post("", r#"{"password":"another good one"}"#)).await;
-    assert_eq!(s, 204, "{body}");
-    let sent = got.lock().unwrap().clone();
-    assert_eq!(sent.len(), 2, "{sent:?}");
+    let sent = puts(&got);
+    assert_eq!(sent.len(), 1, "{sent:?}");
     assert!(
         sent[0].starts_with("PUT /api/v1/site/admin-password "),
         "{sent:?}"

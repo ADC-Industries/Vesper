@@ -1,181 +1,280 @@
 <script lang="ts">
-  // Products: setting up this PC, the run under way, the site's server out of reach, waiting
-  // for approval, not in a site; "Update everything"; where updates come from (and "Up to date
-  // as of …"); the apps the server here goes without ("Install now"); each product's card; Add or remove products and More apps….
+  // Programs (behind the gear): one table. The version here, the newest one (a click updates to
+  // it, after a question), Open (Start and Stop for what runs in the background), and Install or
+  // Uninstall. What is wrong with a program stands under its row.
+  import ArrowUp from "lucide-svelte/icons/circle-arrow-up";
+  import AppIcon from "../AppIcon.svelte";
+  import { INSTALL_ASK, programs, type ProgramRow } from "../home";
   import * as L from "../logic";
   import type { LauncherState } from "../state.svelte";
-  import InstallNow from "../InstallNow.svelte";
-  import ProductCard from "./ProductCard.svelte";
 
   let { st }: { st: LauncherState } = $props();
   let ov = $derived(st.ov!);
-  let j = $derived(ov.setup.join);
-  let site = $derived(L.siteName(ov));
-  let role = $derived(st.machine?.role);
-  let run = $derived(ov.run);
-  let runShown = $derived(!!run && ["applying", "failed", "cancelled"].includes(run.state));
-  let runTitle = $derived(run?.state === "applying" ? "Setting up this PC…" : run?.state === "cancelled" ? "Setting up this PC was stopped" : "Setting up this PC didn't finish");
-  let runFailed = $derived((run?.products ?? []).find((p) => p.phase === "failed") ?? (run?.steps ?? []).find((s) => s.state === "failed"));
-  let moved = $derived(!L.isServerRole(role));
-  let upd = $derived(Object.keys(ov.available ?? {}).length);
+  let rows = $derived(programs(ov, st.machine, { inTray: st.inTray, openApps: st.openApps, busy: st.cardUi }, { add: st.add.list }, st.now));
+  let ready = $derived(rows.filter((r) => r.update && !r.busy).length);
   let local = $derived(L.localUpdates(ov));
   let source = $derived(L.updateSource(ov, st.now));
-  let serverInstalled = $derived(!!st.machine?.products.find((x) => x.key === "server")?.installed);
-  const run_ = (fn: () => Promise<unknown> | unknown) => void st.act(fn);
+  const set = (r: ProgramRow, v: { asking?: boolean; dismissed?: boolean }) => (st.cardUi[r.product] = { ...st.cardUi[r.product], ...v });
+  const run = (fn: () => Promise<unknown> | unknown) => void st.act(fn);
+  function change(r: ProgramRow) {
+    if (r.change === "installNow") run(() => st.installNow(r.product));
+    else if (r.change === "install") run(() => st.installHere(r.key));
+    else st.manage(r.key, false);
+  }
+  function open(r: ProgramRow) {
+    if (r.open!.act === "open") st.openApp(r.product);
+    else run(() => st.startStop(r.product, r.open!.act as "start" | "stop"));
+  }
 </script>
 
-{#if !role || (ov.setup.firstRun && st.machine?.roleChosen)}
-  <section class="alert info">
-    <span class="t">Set up this PC</span><span class="b">Choose what this PC is for. The Launcher installs what it needs and joins it to your church's site.</span>
-    <div class="row"><button type="button" class="btn pri sm" data-act="setup" onclick={() => st.openSetup()}>Set up this PC</button></div>
-  </section>
-{/if}
-{#if runShown && run}
-  <section class="card col" style="padding:12px;gap:8px;{run.state === 'failed' ? 'border-color:var(--bad-line)' : ''}" aria-label={runTitle}>
-    <span style="font-weight:800;font-size:14px">{runTitle}</span>
-    {#each run.products ?? [] as p (p.key + p.action)}
-      {@const g = L.progress(p)}
-      <div class="col" style="gap:4px">
-        <div class="row"><span class="grow">{p.name}</span><span class={g.failed ? "c-bad" : g.bar === "ok" ? "c-ok" : "c-off"} style="font-size:12px">{g.text}</span></div>
-        <div class="bar" role="progressbar" aria-label={p.name} aria-valuemin="0" aria-valuemax="100" aria-valuenow={g.pct}><div class={g.bar} style="width:{g.pct}%"></div></div>
-      </div>
-    {/each}
-    {#if runFailed?.message}<span class="c-bad" style="font-size:12.5px">{runFailed.message}</span>{/if}
-    {#if run.state === "failed"}<span class="hint">It tries again by itself every minute.</span>{/if}
-    <div class="row">
-      {#if run.state === "applying"}<button type="button" class="btn sm" data-act="run-cancel" onclick={() => run_(() => st.cancelRun())}>Cancel</button>
-      {:else}<button type="button" class="btn pri sm" data-act="run-retry" onclick={() => run_(() => st.retryRun())}>Carry on</button>{/if}
-      <button
-        type="button"
-        class="btn sm"
-        data-act="setup-install"
-        onclick={() => {
-          st.openSetup("install", !!st.machine?.role && !ov.setup.firstRun);
-          st.wz!.putAt = 1;
-          st.wz!.prevAt = "-";
-        }}>Open the setup</button
-      >
-    </div>
-  </section>
-{/if}
-{#if run?.state === "done"}
-  {#each run.notes ?? [] as n (n)}<p class="p" data-testid="run-note">{n}</p>{/each}
-{/if}
-{#if j.state === "joined" && ov.channel.problem}
-  <section role="alert" class="alert bad">
-    <span class="t" style="font-size:14px">Can't reach {site}'s server</span>
-    <span class="b" style="font-size:13px">Updates and reports wait until the server answers. The Launcher keeps trying by itself, so you don't need to restart anything.</span>
-    <ul style="margin:0;padding-left:18px;color:var(--text-3);line-height:1.6;font-size:12.5px">
-      <li>Is the server PC switched on? It's {j.server}.</li>
-      <li>Is this PC's network cable in, or its Wi-Fi connected?</li>
-      {#if moved}<li>Did the server get replaced or renamed? Leave the site, then join the new server: this PC asks to join again and someone approves it in Vesper Site Manager.</li>{/if}
-    </ul>
-    <span class="details">{ov.channel.problem}</span>
-    <div class="row">
-      <button type="button" class="btn pri sm" data-act="refresh" onclick={() => run_(() => st.say("Asked the server again."))}>Try again now</button><button
-        type="button"
-        class="btn sm"
-        data-act="tab"
-        data-v="diag"
-        onclick={() => run_(() => st.openTab("diag"))}>Check this PC</button
-      >
-      {#if moved}<span class="grow"></span><button type="button" class="btn sm" data-act="leave-ask" onclick={() => (st.dialog = { kind: "leave" })}>Leave the site…</button>{/if}
-    </div>
-  </section>
-{:else if j.state === "waiting"}
-  <section class="alert warn sticky" aria-label="Waiting for approval">
-    <span class="t">Waiting for approval</span><span class="b"
-      >Ask someone to open Vesper Site Manager › Devices on {j.serverName || j.server} and approve {ov.setup.machineName}{#if j.checkCode}{" "}if they see this request's check code there: <strong class="mono" style="color:var(--text);letter-spacing:.08em">{L.spaced(j.checkCode)}</strong>{/if}.</span
-    >
-    <div class="row"><button type="button" class="btn sm" data-act="join-cancel" onclick={() => run_(() => st.cancelJoin())}>Cancel</button></div>
-  </section>
-{:else if j.state === "notJoined" && role && !L.isServerRole(role)}
-  <section role={j.problem ? "alert" : "region"} aria-label="Not in a site" class="alert warn">
-    <span class="t" style="font-size:14px">This PC isn't in a site</span><span class="b"
-      >{j.problem ?? "Vesper is installed, but it gets no updates from your church's server until this PC joins."}</span
-    >
-    <div class="row">
-      <button type="button" class="btn pri sm" data-act="setup-join" onclick={() => st.openSetup("join")}>Ask to join</button><button
-        type="button"
-        class="btn sm"
-        data-act="setup-join-code"
-        onclick={() => {
-          st.openSetup("join");
-          st.wz!.way = "code";
-        }}>I have a pairing code</button
-      >
-    </div>
-  </section>
-{/if}
-{#if upd > 1 && local}
-  <div class="alert info row" style="flex-direction:row;align-items:center;padding:8px 12px">
-    <span class="grow">{upd} updates are ready.</span><button type="button" class="btn pri sm" data-act="update-all" onclick={() => run_(() => st.updateAll())}>Update everything</button>
-  </div>
-{/if}
-{#if source}
-  <div class="source" role="status" data-testid="update-source">
-    {#if source.upToDate}<span class="c-ok" style="font-weight:700">{source.upToDate}</span>{/if}
-    <span>{source.from}</span>
-    {#if !local}<span data-testid="updates-managed" style="font-weight:600">{L.MANAGED_WORDS}</span>{/if}
-  </div>
-{:else if !local}
-  <div class="source" role="status" data-testid="updates-managed">{L.MANAGED_WORDS}</div>
-{/if}
-{#each run?.missing ?? [] as m (m.product)}
-  <InstallNow {st} {m} />
-{/each}
-{#each ov.status.products as p (p.product)}
-  <ProductCard {st} {p} />
-{:else}
-  {#if !run?.missing?.length}<div class="empty">Nothing is installed by the Launcher on this PC yet.</div>{/if}
-{/each}
-<div class="manage">
-  <button type="button" class="link" data-act="manage-open" aria-expanded={st.manageOpen} style="font-weight:600" onclick={() => run_(() => st.toggleManage())}
-    >{st.manageOpen ? "Hide" : "Add or remove products on this PC"}</button
-  >
-  {#if st.manageOpen}
-    <span style="font-size:12px;color:var(--label)"
-      >{st.machine?.role ? "Add or remove products one by one. You see what is kept, installed and removed before anything happens." : "Set up this PC first."}</span
-    >
-    {#each st.machine?.products ?? [] as p (p.key)}
-      {@const off = !p.available || (p.key === "codex" && !serverInstalled)}
-      <div class="mrow" class:off={!p.available}>
-        <span class="col grow"><span style="font-weight:600">{p.name}</span><span style="color:var(--label);font-size:11.5px">{p.what}</span></span>
-        <span style="font-size:11.5px;color:var(--meta)">{!p.available ? (p.note ?? "") : p.default ? "Usual for this PC" : p.installed ? "Added" : ""}</span>
-        {#if p.key === "codex"}<span style="font-size:11.5px;color:var(--text-2)">{p.installed ? "Kept on this PC" : "Not on this PC"}</span>
-        {:else}<button type="button" class="btn sm" data-act="manage" data-key={p.key} data-on={p.installed ? "false" : "true"} disabled={off || !st.machine?.role} onclick={() => st.manage(p.key, !p.installed)}
-            >{p.installed ? "Remove" : "Install"}</button
-          >{/if}
-      </div>
-    {/each}
-    <div class="row"><span class="grow"></span><button type="button" class="link" data-act="add-open" onclick={() => run_(() => st.toggleAdd())}>More apps…</button></div>
-    {#if st.add.open}
-      {#if st.add.list === null}
-        {#if st.add.error}<span class="c-bad">{st.add.error}</span>{:else}<span class="hint">Looking for apps…</span>{/if}
-      {:else if !st.add.list.length}
-        <span class="hint">Nothing more to add: this PC has every app it can run.</span>
-      {:else}
-        {#if st.add.error}<span class="c-bad">{st.add.error}</span>{/if}
-        {#each st.add.list as c (c.product)}
-          {@const v = L.addVersion(c, ov.releaseChannel?.channel)}
-          {#if !v}
-            <div class="mrow" data-product={c.product}>
-              <span class="col grow"
-                ><span style="font-weight:600">{c.name}</span><span style="color:var(--label);font-size:11.5px"
-                  >Only a beta ({c.beta ?? ""}) so far: choose Beta under Release channel in This PC › Settings to install it.</span
-                ></span
+<div class="wrap">
+  <table>
+    <thead>
+      <tr><th>Program</th><th>Current version</th><th>Newest version</th><th><span class="sr">Open</span></th><th><span class="sr">Install or uninstall</span></th></tr>
+    </thead>
+    <tbody>
+      {#each rows as r (r.key)}
+        {@const asks = !!st.cardUi[r.product]?.asking && !r.busy}
+        {@const asking = asks && r.update}
+        {@const askNow = asks && r.change === "installNow"}
+        <tr class="prod" class:bad={r.bad} class:more={asking || askNow || !!r.note} data-product={r.product}>
+          <th scope="row"><span class="n"><span class:no={!r.installed}><AppIcon product={r.product} size={28} /></span>{r.name}</span></th>
+          <td class="v"
+            >{#if r.current}{r.current}{:else}<span class="none">{r.installed ? "—" : "Not installed"}</span>{/if}
+            {#if r.back && !r.busy}<button type="button" class="link back" data-act="rollback" onclick={() => run(() => st.updateOrRollback(r.product, "rollback"))}>Go back to {r.back}</button>{/if}</td
+          >
+          <td class="v">
+            {#if r.busy}<span class="c-work">{r.busy}</span>
+            {:else if r.update}<button type="button" class="new" data-act="update-ask" aria-expanded={asking} title="Update {r.name} to {r.newest}" onclick={() => set(r, { asking: !asking })}
+                ><ArrowUp size={15} /><span class="sr">Update to{" "}</span>{r.newest}</button
               >
-            </div>
-          {:else}
-            <div class="mrow" data-product={c.product} data-version={v.version}>
-              <span class="col grow"><span style="font-weight:600">{c.name}</span><span style="color:var(--label);font-size:11.5px">Version {v.version}{v.beta ? " (beta)" : ""}</span></span>
-              <button type="button" class="btn sm" data-act="add-install" disabled={!!st.add.busy} onclick={() => run_(() => st.addInstall(c.product, v.version))}
-                >{st.add.busy === c.product ? "Installing…" : "Install"}</button
-              >
-            </div>
-          {/if}
-        {/each}
-      {/if}
-    {/if}
-  {/if}
+            {:else if r.newest}<span class:c-upd={r.installed && r.newest !== r.current} class:none={r.newest === r.current}>{r.newest}</span>
+            {:else}<span class="none">—</span>{/if}
+          </td>
+          <td class="b">
+            {#if r.open}<button type="button" class="btn sm {r.open.act === 'open' ? (r.open.on ? 'on' : 'pri') : ''}" data-act={r.open.act === "open" ? "open-app" : r.open.act} disabled={!!r.busy} onclick={() => open(r)}
+                >{r.open.label}<span class="sr">{" "}{r.name}</span></button
+              >{/if}
+          </td>
+          <td class="b">
+            {#if r.change}<button type="button" class="btn sm" data-act="manage" data-key={r.key} disabled={!!r.busy} onclick={() => change(r)}
+                >{r.change === "uninstall" ? "Uninstall" : "Install"}<span class="sr">{" "}{r.name}</span></button
+              >{/if}
+          </td>
+        </tr>
+        {#if asking}
+          <tr class="under ask"
+            ><td colspan="5"
+              ><div class="line">
+                <span class="grow">Update {r.name} to {r.newest}? It closes for about a minute. Don't update during a service.</span>
+                <button type="button" class="btn sm" data-act="update-no" onclick={() => set(r, { asking: false })}>Not now</button>
+                <button type="button" class="btn pri sm" data-act="update-now" onclick={() => run(() => st.updateOrRollback(r.product, "update-now"))}>Update now</button>
+              </div></td
+            ></tr
+          >
+        {:else if askNow}
+          <tr class="under ask"
+            ><td colspan="5"
+              ><div class="line" role="group" aria-label="Install {r.name} now?">
+                <span class="grow">Install {r.name} now? {INSTALL_ASK}</span>
+                <button type="button" class="btn sm" data-act="install-now-no" onclick={() => (st.cardUi[r.product] = {})}>Not now</button>
+                <button type="button" class="btn pri sm" data-act="install-now-yes" onclick={() => run(() => st.installNow(r.product, true))}>Install now</button>
+              </div></td
+            ></tr
+          >
+        {:else if r.note}
+          <tr class="under" class:bad={r.bad}
+            ><td colspan="5"
+              ><div class="line" role={r.bad ? "alert" : undefined}>
+                <span class="grow">{r.note}</span>
+                {#if r.log}<button type="button" class="link" data-act="logs" onclick={() => void st.showLogs(r.product)}>See what happened</button>{/if}
+                {#if r.note.startsWith("The update")}<button type="button" class="link" data-act="dismiss" onclick={() => set(r, { dismissed: true })}>OK</button>{/if}
+              </div></td
+            ></tr
+          >
+        {/if}
+      {/each}
+    </tbody>
+  </table>
 </div>
+<div class="foot">
+  <span class="grow" role="status" data-testid={local ? "update-source" : "updates-managed"}
+    >{!local ? "The site updates this PC: an admin starts it in Vesper Site Manager ▸ Devices." : ready ? (ready === 1 ? "1 update is ready." : `${ready} updates are ready.`) : (source?.upToDate ?? "")}</span
+  >
+  {#if ready > 1}<button type="button" class="btn pri sm" data-act="update-all" onclick={() => run(() => st.updateAll())}>Update everything</button>{/if}
+</div>
+
+<style>
+  .wrap {
+    flex: none;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--panel);
+    overflow-x: auto;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  th,
+  td {
+    padding: 9px 8px;
+    text-align: left;
+    white-space: nowrap;
+  }
+  th:first-child {
+    padding-left: 14px;
+  }
+  td:last-child {
+    padding-right: 14px;
+  }
+  thead th {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--label);
+  }
+  tbody tr:not(.under) {
+    border-top: 1px solid var(--line);
+  }
+  .n {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 650;
+  }
+  .no {
+    display: flex;
+    filter: grayscale(1);
+    opacity: 0.5;
+  }
+  .v {
+    font-variant-numeric: tabular-nums;
+  }
+  .none {
+    color: var(--label);
+  }
+  .back {
+    display: block;
+    font-size: 11.5px;
+  }
+  .new {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 11px 0 8px;
+    border-radius: 14px;
+    border: 1px solid var(--accent);
+    background: var(--sel);
+    color: var(--text);
+    font-weight: 650;
+    cursor: pointer;
+  }
+  .new:hover {
+    background: var(--accent);
+    color: #fff;
+  }
+  .b {
+    width: 1px;
+  }
+  .b .btn {
+    width: 86px;
+    justify-content: center;
+  }
+  .b .on {
+    background: var(--ok-bg);
+    border-color: var(--ok-line);
+    color: var(--ok-text);
+  }
+  .under td {
+    padding: 0 14px 10px;
+    white-space: normal;
+  }
+  .under .line {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-left: 38px;
+    font-size: 12.5px;
+    color: var(--label);
+  }
+  .under.bad .line {
+    color: var(--bad-text);
+  }
+  .under.ask .line {
+    color: var(--text);
+  }
+  tr.bad {
+    background: var(--bad-bg);
+  }
+  .foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 28px;
+    padding: 0 2px;
+    font-size: 12.5px;
+    color: var(--label);
+  }
+  /* A narrow window: the name and the buttons on one line, the versions under them. */
+  @media (max-width: 600px) {
+    table,
+    tbody {
+      display: block;
+    }
+    thead {
+      display: none;
+    }
+    tbody tr:not(.under) {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto auto;
+      align-items: center;
+      gap: 4px 6px;
+      padding: 9px 12px;
+    }
+    tbody tr:first-child {
+      border-top: 0;
+    }
+    tr.prod > * {
+      padding: 0;
+    }
+    tr.prod > th {
+      grid-area: 1 / 1 / 2 / 3;
+    }
+    tr.prod > td:nth-child(4) {
+      grid-area: 1 / 3;
+    }
+    tr.prod > td:nth-child(5) {
+      grid-area: 1 / 4;
+    }
+    tr.prod > td:nth-child(2) {
+      grid-area: 2 / 1;
+      padding-left: 38px;
+    }
+    tr.prod > td:nth-child(3) {
+      grid-area: 2 / 2 / 3 / 5;
+      justify-self: end;
+    }
+    tr.prod > td:nth-child(3)::before {
+      content: "Newest ";
+      color: var(--label);
+    }
+    .b {
+      width: auto;
+    }
+    .b .btn {
+      width: 78px;
+    }
+    .under,
+    .under td {
+      display: block;
+    }
+    .under .line {
+      flex-wrap: wrap;
+    }
+    .under .line .grow {
+      flex-basis: 100%;
+    }
+  }
+</style>

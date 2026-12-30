@@ -51,6 +51,10 @@ export function adminPasswordProblem(f: { current: string; password: string; aga
 
 /** What this window acts as on the site, in one line. */
 export function windowLine(you: SiteSession): string {
+  if (!you.pc && you.unlocked) {
+    const min = you.unlockSecondsLeft ? Math.max(1, Math.ceil(you.unlockSecondsLeft / 60)) : null;
+    return `Signed in with the site's admin password${min ? `: it locks after ${min} min without a change` : ""}. This computer isn't added to the site.`;
+  }
   if (!you.pc) return "This is the server machine itself: it is always the site's Admin.";
   if (you.access === "open") return "The site is Open: every paired PC acts as Admin, so there is nothing to unlock.";
   if (you.access === "operatorPcs") {

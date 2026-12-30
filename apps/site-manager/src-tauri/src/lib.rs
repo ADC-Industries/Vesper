@@ -9,6 +9,7 @@
 //! comes to the front and passes the link on to the frontend (`src/lib/link.ts`).
 
 mod launcher;
+mod login;
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -109,7 +110,10 @@ pub fn run() {
             launch_link,
             launcher::launcher_app_key,
             launcher::launcher_app_key_reissue,
-            launcher::launcher_link
+            launcher::launcher_link,
+            launcher::password_reset_server,
+            launcher::password_reset,
+            login::admin_login_answer
         ])
         .run(tauri::generate_context!())
         .expect("error while running Vesper Site Manager");

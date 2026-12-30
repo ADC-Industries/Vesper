@@ -917,8 +917,8 @@ impl std::error::Error for AdminPasswordError {}
 
 /// Sets a new admin password for the site on the Vesper server at `server` (this machine's:
 /// `PUT /api/v1/site/admin-password` without the current one, which the server takes only from
-/// its own machine). The command line's `admin-password reset` and the Launcher window's reset
-/// button (`POST /launcher/v1/admin-password/reset`) both use it.
+/// its own machine). The command line's `admin-password reset` and Vesper Site Manager's reset
+/// (`POST /launcher/v1/admin-password/reset`) both use it.
 pub fn reset_admin_password(server: &str, password: String) -> Result<(), AdminPasswordError> {
     if password.chars().count() < protocol::ADMIN_PASSWORD_MIN_CHARS {
         return Err(AdminPasswordError::TooShort);

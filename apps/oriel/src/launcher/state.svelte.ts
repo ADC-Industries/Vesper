@@ -12,7 +12,7 @@ import * as L from "./logic";
 import { launcherMachineSource } from "./machineSource";
 import type { CloudForm, Diagnostics, FoundSite, MachineView, Overview, Review, RestoreCloud, RestoreFile, RunView } from "./types";
 
-export type Tab = "products" | "diag" | "logs" | "pc";
+export type Tab = "home" | "products" | "diag" | "logs" | "pc";
 
 /** The setup's state: its answers and where it is. */
 export interface Wizard {
@@ -144,7 +144,7 @@ export class LauncherState {
   /** The sites on the network: null (not looked), "looking", or the list. */
   sites = $state.raw<FoundSite[] | "looking" | null>(null);
   view = $state<"main" | "setup">("main");
-  tab = $state<Tab>("products");
+  tab = $state<Tab>("home");
   /** The setup was closed this time. */
   dismissed = false;
   toast = $state("");
@@ -152,7 +152,6 @@ export class LauncherState {
   diag = $state<{ data: Diagnostics | null; running: boolean; error: string; copied: boolean }>({ data: null, running: false, error: "", copied: false });
   logs = $state({ product: "", text: "", loading: false });
   add = $state<{ open: boolean; list: CatalogueProduct[] | null; error: string; busy: string }>({ open: false, list: null, error: "", busy: "" });
-  manageOpen = $state(false);
   /** The name for this PC being edited in This PC (null: not edited). */
   pcEdit = $state<string | null>(null);
   /** The code for the next PC (Done, after a new site). */
@@ -163,8 +162,6 @@ export class LauncherState {
   checking = $state<{ busy?: boolean; text?: string } | null>(null);
   cardUi = $state<Record<string, CardUi>>({});
   wz = $state<Wizard | null>(null);
-  /** The admin password's reset (This PC, on the server machine). */
-  reset = $state({ password: "", again: "", busy: false, error: "", done: false });
   /** Ticks every second while a code counts down (its minutes). */
   now = $state(Date.now());
   /** The apps open in this session, as the tray app last said (`null`: it said nothing). */
@@ -215,7 +212,7 @@ export class LauncherState {
   async refresh(): Promise<void> {
     await this.products.load(false);
     if (!this.ov) return;
-    if (this.view === "setup" || this.manageOpen || !this.machine || this.tab === "pc") await this.loadMachine();
+    if (this.view === "setup" || !this.machine || (this.tab !== "diag" && this.tab !== "logs")) await this.loadMachine();
     if (L.setupOpensItself(this.machine, this.ov) && this.view === "main" && !this.dismissed) this.openSetup();
   }
 
@@ -613,7 +610,7 @@ export class LauncherState {
     this.view = "main";
     this.wz = null;
     this.dismissed = true;
-    this.tab = "products";
+    this.tab = "home";
   }
 
   async openOriel(): Promise<void> {
@@ -678,7 +675,8 @@ export class LauncherState {
   async openTab(v: Tab): Promise<void> {
     this.tab = v;
     if (typeof history !== "undefined") history.replaceState(null, "", v === "diag" ? "#diagnostics" : location.pathname + location.search);
-    if (v === "pc" || v === "products") await this.loadMachine();
+    if (v !== "diag" && v !== "logs") await this.loadMachine();
+    if (v === "products") await this.loadCatalogue();
   }
 
   /** Start, Stop: through the shared machine state. */
@@ -774,11 +772,6 @@ export class LauncherState {
     this.diag.copied = true;
   }
 
-  async toggleManage(): Promise<void> {
-    this.manageOpen = !this.manageOpen;
-    if (this.manageOpen) await this.loadMachine();
-  }
-
   /** One product added or removed: the review first (no questions: the PC keeps its role and its
    *  site; the other products stay as they are). */
   manage(key: string, on: boolean): void {
@@ -787,42 +780,38 @@ export class LauncherState {
     this.wz!.over = L.manageOver(products, key, on);
   }
 
-  async showManage(): Promise<void> {
-    this.tab = "products";
-    this.manageOpen = true;
-    if (typeof history !== "undefined") history.replaceState(null, "", location.pathname + location.search);
+  /**
+   * Install on home: an app is installed at once, this PC's other products as they are. The
+   * server and a display change what the PC does, and a change that needs the person's word asks
+   * for it: those open the review first.
+   */
+  async installHere(key: string): Promise<void> {
     await this.loadMachine();
+    const m = this.machine;
+    if (!m?.role || key === "server" || key === "display") return this.manage(key, true);
+    const r = m.roles?.find((x) => x.id === m.role);
+    const products = Object.fromEntries((m.products ?? []).map((p) => [p.key, p.key === key || p.wanted]));
+    const defaults = new Set(r?.products ?? []);
+    const changed = Object.fromEntries(Object.entries(products).filter(([k, on]) => on !== defaults.has(k)));
+    try {
+      await this.api.call("PUT", "/machine", { role: m.role, products: changed, site: { ...(m.site ?? {}) } });
+    } catch (e) {
+      if (!(e instanceof LauncherError && e.code === "confirm")) throw e;
+      this.manage(key, true);
+    }
   }
 
-  /** More apps…: what can be added (the shared machine state's catalogue). */
-  async toggleAdd(): Promise<void> {
-    this.add.open = !this.add.open;
-    if (!this.add.open) return;
-    this.add.list = null;
-    this.add.error = "";
-    await this.loadCatalogue();
+  async showManage(): Promise<void> {
+    await this.openTab("products");
   }
 
+  /** What can be added to this PC, with its newest versions (the Programs table). */
   private async loadCatalogue(): Promise<void> {
     try {
       this.add.list = await this.products.source.catalogue(this.ov?.setup.machineId ?? "");
     } catch (e) {
       this.add.error = errText(e);
     }
-  }
-
-  async addInstall(product: string, version: string): Promise<void> {
-    this.add.busy = product;
-    try {
-      const o = await this.products.send({ type: "install", product, version });
-      if (o && o.result !== "installed") this.add.error = o.message;
-      else this.say(`Installed ${product} ${version}.`);
-    } catch (e) {
-      this.add.error = errText(e);
-    } finally {
-      this.add.busy = "";
-    }
-    await this.loadCatalogue();
   }
 
   async savePcNameEdit(): Promise<void> {
@@ -860,7 +849,7 @@ export class LauncherState {
         r.status === 429
           ? (v?.error?.message ?? "")
           : r.ok
-            ? L.checkWords(v, names).replace(" Open the Launcher to update.", " Update them on the Products tab.")
+            ? L.checkWords(v, names).replace(" Open the Launcher to update.", " Update them in Programs.")
             : (v?.error?.message ?? ""),
     };
   }
@@ -869,28 +858,6 @@ export class LauncherState {
     this.dialog = null;
     await this.api.call("DELETE", "/setup/join");
     this.say("This PC has left the site.");
-  }
-
-  /** Reset the admin password (This PC, on the server machine): asked twice, then passed to the
-   *  server on this PC by the Launcher. */
-  async resetAdminPassword(): Promise<boolean> {
-    const r = this.reset;
-    const bad = L.resetProblem(r.password, r.again);
-    r.error = bad;
-    r.done = false;
-    if (bad) return false;
-    r.busy = true;
-    try {
-      await this.api.call("POST", "/admin-password/reset", { password: r.password });
-      this.reset = { password: "", again: "", busy: false, error: "", done: true };
-      this.say("The admin password was reset.");
-      return true;
-    } catch (e) {
-      r.error = errText(e);
-      return false;
-    } finally {
-      r.busy = false;
-    }
   }
 
   /** Runs a window action, saying what went wrong (the setup shows it in its own alert). */

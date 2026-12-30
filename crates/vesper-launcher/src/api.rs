@@ -55,14 +55,13 @@
 //! | `PUT  /launcher/v1/machine` | `{role, products?, site?, source?, code?, confirm?}` → `MachineView`: saved and acted on (`409 confirm` when it removes the server without `confirm: true`). The first setup sends the role its questions gave; Add or remove products sends the PC's role and site again with the products ticked |
 //! | `GET  /launcher/v1/machine/run` | `RunView`: each product's install or removal (phase, bytes, percent, plain words, details), the steps |
 //! | `POST /launcher/v1/machine/run/retry`, `…/cancel` | carry on now (from where the downloads stopped; an app a server goes without is installed now, not at night) / stop (what was downloaded is kept) → `RunView` |
-//! | `POST /launcher/v1/admin-password/reset` | `{password}` → `204`: a new admin password for the site, set on the Vesper server on this PC (`PUT /api/v1/site/admin-password` without the current one, as its own machine; the same as `vesper-launcher admin-password reset`). `400 badRequest` too short (fewer than 8 characters) or refused by the server, `409 conflict` no Vesper server installed here or it doesn't take the reset from here, `503 unavailable` the server on this PC doesn't answer. A browser's request only from the Launcher's own page |
+//! | `GET  /launcher/v1/admin-password/reset` | `{serverId}`: the Vesper server on this PC, whose admin password can be reset here (`null`: none, or it doesn't answer). Programs only |
+//! | `POST /launcher/v1/admin-password/reset` | `{password}` → `204`: a new admin password for the site, set on the Vesper server on this PC (`PUT /api/v1/site/admin-password` without the current one, as its own machine; the same as `vesper-launcher admin-password reset`). `400 badRequest` too short (fewer than 8 characters) or refused by the server, `409 conflict` no Vesper server installed here or it doesn't take the reset from here, `503 unavailable` the server on this PC doesn't answer. Programs only (Vesper Site Manager on this PC) |
 //! | `GET  /launcher/v1/sites` | the sites found on the network (their servers, mDNS): `[{id, name, site, url, host, version, here}]` (`id`: the server's; `site`: the site's name, `null` from an older server or one in another server's site; `here`: it is the server on this PC) |
 //!
-//! The app key routes answer programs only (the apps' native sides): a request a browser makes
-//! (`Origin`, `Referer` or `Sec-Fetch-*`), even from the Launcher's own page, is refused. The
-//! admin password's reset answers programs and the Launcher's own page (a same-origin
-//! `fetch()`: `Origin` this API's own, or `Sec-Fetch-Site: same-origin`), no other browser
-//! request.
+//! The app key routes and the admin password's reset answer programs only (the apps' native
+//! sides): a request a browser makes (`Origin`, `Referer` or `Sec-Fetch-*`), even from the
+//! Launcher's own page, is refused.
 //! Uninstalling the Vesper server takes a request seen to come from this machine (its peer
 //! address known and loopback) that no proxy passed on (`Forwarded`, `X-Forwarded-For`,
 //! `X-Real-IP`): the site's server passes a remote admin's request on only for other products.
@@ -131,7 +130,7 @@ pub fn router(l: Arc<Launcher>) -> Router {
         )
         .route(
             "/launcher/v1/admin-password/reset",
-            post(reset_admin_password),
+            get(reset_server).post(reset_admin_password),
         )
         .route("/launcher/v1/app-key/{app}", get(app_key))
         .route("/launcher/v1/app-key/{app}/reissue", post(reissue_app_key))
@@ -750,19 +749,39 @@ struct ResetAdminPassword {
     password: String,
 }
 
-/// A new admin password for the site, set on the Vesper server on this PC (the Launcher
-/// window's reset; the command line's `admin-password reset` on a headless server).
+/// Why a browser's request about the reset is refused, or `None` for a program's.
+fn reset_refused(headers: &HeaderMap) -> Option<Response> {
+    from_a_browser(headers).then(|| {
+        error(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "the admin password is reset by a program on this PC only: Vesper Site Manager",
+        )
+    })
+}
+
+/// The Vesper server on this PC, whose admin password can be reset here.
+async fn reset_server(State(l): State<Arc<Launcher>>, headers: HeaderMap) -> Response {
+    if let Some(no) = reset_refused(&headers) {
+        return no;
+    }
+    let id = tokio::task::spawn_blocking(move || {
+        l.local_server().ok().and_then(|b| local_server_id(&b))
+    })
+    .await
+    .unwrap_or_default();
+    axum::Json(json!({ "serverId": id })).into_response()
+}
+
+/// A new admin password for the site, set on the Vesper server on this PC (Vesper Site Manager
+/// here; the command line's `admin-password reset` on a headless server).
 async fn reset_admin_password(
     State(l): State<Arc<Launcher>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if from_a_browser(&headers) && !from_own_page(&headers) {
-        return error(
-            StatusCode::FORBIDDEN,
-            "forbidden",
-            "the admin password is reset from the Launcher's window or a program on this PC only",
-        );
+    if let Some(no) = reset_refused(&headers) {
+        return no;
     }
     let b: ResetAdminPassword = match serde_json::from_slice(&body) {
         Ok(b) => b,

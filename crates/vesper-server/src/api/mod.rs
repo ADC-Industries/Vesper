@@ -450,7 +450,10 @@ pub(crate) fn request_access(
         peer.ip()
     };
     let mut access = app.shared.classify(ip, token.as_deref());
-    if let Access::Paired(c) = &mut access {
+    // (A sign-in with the admin password is its own session.)
+    if let Access::Paired(c) = &mut access
+        && c.session.is_none()
+    {
         c.session = req
             .headers()
             .get(protocol::SESSION_HEADER)
@@ -541,6 +544,9 @@ async fn authenticate(
         || req.method() == Method::OPTIONS
         || (req.method() == Method::GET && path == "/api/v1/server")
         || (req.method() == Method::POST && path == "/api/v1/pair")
+        // Signing in with the admin password, from a computer that isn't paired.
+        || (req.method() == Method::POST
+            && (path == "/api/v1/site/admin-login" || path.starts_with("/api/v1/site/admin-login/")))
         // A musician's phone: its pairing code, then its own credential (`crate::cantor::voice`).
         || (req.method() == Method::POST
             && (path == "/api/v1/cantor/voice/enrol" || path == "/api/v1/cantor/voice/session"))
@@ -573,6 +579,12 @@ async fn authenticate(
             "this client is not paired with the server: pair it first",
         )
         .into_response();
+    }
+    // A change made by one that signed in with the admin password starts its idle time again.
+    if let Access::Paired(c) = &access
+        && !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS)
+    {
+        app.shared.site.login_active(c);
     }
     req.extensions_mut().insert(KeyUnchecked(unchecked));
     if let Some(l) = launcher {

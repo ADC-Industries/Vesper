@@ -151,8 +151,12 @@ mosaic_smoke() {
     grep -q "root or the box service" /tmp/join4.err || fail "another user: $(cat /tmp/join4.err)"
     echo "-- another user: $(cat /tmp/join4.err)"
     if vesper-mosaic-display join 12345 2>/tmp/join3.err; then echo "a bad code was taken"; exit 1; fi
-    code="$(curl -sk -o /dev/null -w "%{http_code}" https://127.0.0.1:5557/api/v1/box)"
-    echo "-- HTTPS without a token: $code"; test "$code" = 401
+    # The HTTPS port opens after the loopback one (its certificate is made in between): asked
+    # until it answers.
+    for i in $(seq 60); do code="$(curl -sk -o /dev/null -w "%{http_code}" https://127.0.0.1:5557/api/v1/box)" && break; sleep 1; done
+    echo "-- HTTPS without a token: $code (try $i)"; test "$code" = 401 || {
+      journalctl -u vesper-mosaic-display --no-pager -o short-precise | tail -n 40; fail "the HTTPS port answers $code"; }
+    echo "-- ports: $(journalctl -u vesper-mosaic-display --no-pager -o cat | grep -oE "^[^ ]+ +INFO.*(loopback API|box API|self-signed)" | tr "\n" ";")"
     test -S /run/idn-node/node.sock || fail "no hosted Node socket"
     test -d /var/lib/vesper-mosaic-display/idn-node || fail "no hosted Node state folder"
     echo "-- the IDN Node is hosted in the program: $(stat -c "%U:%G %a %n" /run/idn-node/node.sock)"
