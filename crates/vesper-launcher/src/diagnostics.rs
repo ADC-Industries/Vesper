@@ -270,13 +270,41 @@ fn state_words(s: protocol::ProductState) -> &'static str {
     }
 }
 
+/// The PC's link to its site in a line, and whether it is a problem: what the apps reach the
+/// server through ([`Launcher::link_view`]).
+fn link_words(l: &protocol::LauncherLink) -> (String, bool) {
+    let at = l
+        .address
+        .as_deref()
+        .map(|a| format!(" to {a}"))
+        .unwrap_or_default();
+    let why = l
+        .error
+        .as_deref()
+        .map(|e| format!(": {e}"))
+        .unwrap_or_default();
+    match (&l.proxy, l.connected) {
+        (Some(p), true) => (format!("connected{at}, the apps use {p}"), false),
+        (Some(_), false) => (format!("not connected{at}{why}"), true),
+        (None, _) if l.pair_again => ("none: pair this PC again".into(), true),
+        (None, _) => (
+            if why.is_empty() {
+                "not started, and no reason noted".into()
+            } else {
+                format!("not started{why}")
+            },
+            true,
+        ),
+    }
+}
+
 /// The diagnostics: IDN's network checks and the Launcher's status.
 pub async fn run(l: &std::sync::Arc<Launcher>) -> Diagnostics {
     let doctor = doctor(l).await;
     let l2 = l.clone();
-    let o = tokio::task::spawn_blocking(move || l2.overview())
+    let (o, link) = tokio::task::spawn_blocking(move || (l2.overview(), l2.link_view()))
         .await
-        .ok();
+        .map_or_else(|_| (None, Default::default()), |(o, l)| (Some(o), l));
     let mut rows: Vec<(String, String, bool)> = Vec::new();
     rows.push((
         "Launcher".into(),
@@ -332,6 +360,10 @@ pub async fn run(l: &std::sync::Arc<Launcher>) -> Diagnostics {
             },
         };
         rows.push(("Site".into(), site, bad));
+        if matches!(o.setup.join, crate::setup::JoinState::Joined { .. }) {
+            let (v, bad) = link_words(&link);
+            rows.push(("Connection to the server".into(), v, bad));
+        }
         for p in &s.products {
             let mut v = format!(
                 "{}, {}",
@@ -385,6 +417,33 @@ pub async fn run(l: &std::sync::Arc<Launcher>) -> Diagnostics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_report_says_why_the_apps_cant_reach_the_server() {
+        let mut l = protocol::LauncherLink {
+            proxy: Some("http://127.0.0.1:5559".into()),
+            connected: true,
+            address: Some("127.0.0.1:5555".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            link_words(&l),
+            (
+                "connected to 127.0.0.1:5555, the apps use http://127.0.0.1:5559".into(),
+                false
+            )
+        );
+        l.connected = false;
+        l.error = Some("no answer".into());
+        assert_eq!(
+            link_words(&l),
+            ("not connected to 127.0.0.1:5555: no answer".into(), true)
+        );
+        l.proxy = None;
+        assert_eq!(link_words(&l), ("not started: no answer".into(), true));
+        l.pair_again = true;
+        assert_eq!(link_words(&l), ("none: pair this PC again".into(), true));
+    }
 
     /// The server's site status read as the Launcher's diagnostics read it (R10 B6-1).
     #[test]

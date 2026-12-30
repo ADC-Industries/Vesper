@@ -237,19 +237,30 @@ impl Launcher {
         }
     }
 
-    /// Whether the Vesper server on this PC runs `site`, the one this PC is in; `None` while it
-    /// doesn't say (it is starting, updating or stopped). Blocking.
+    /// Whether the Vesper server on this PC is the one of `site`, the site this PC is in: it was
+    /// paired with it at this PC's own address (whatever that server says of itself since: its
+    /// site restored, renamed or not up yet), or it runs that site. `None` while it doesn't say
+    /// (it is starting, updating or stopped). Blocking.
     fn own_server(&self, site: &vesper_client::SiteKeys) -> Option<bool> {
+        if paired_here(site) {
+            return Some(true);
+        }
         let base = self.local_server().ok()?;
         let who = vesper_client::Client::new(&base)
             .with_timeout(Duration::from_secs(3))
             .server()
             .ok()?;
-        if is_own(site, &who.id.to_string(), who.site_id.as_deref()) {
-            return Some(true);
-        }
-        // Paired with the server here, which names no site yet: its Site Manager is starting.
-        (who.site_id.is_some() || !paired_here(site)).then_some(false)
+        Some(is_own(site, &who.id.to_string(), who.site_id.as_deref()))
+    }
+
+    /// Where the server on this PC answers, for a PC in its site: the address it was paired at
+    /// when that is this PC's own, else the server's usual one.
+    fn own_server_at(&self) -> std::io::Result<vesper_link_client::here::Here> {
+        let base = match self.site().filter(paired_here) {
+            Some(s) => s.server,
+            None => self.local_server().map_err(std::io::Error::other)?,
+        };
+        vesper_link_client::here::Here::new(&base)
     }
 
     /// The site's server is on this PC: the apps' proxy goes straight to it.
@@ -258,9 +269,7 @@ impl Launcher {
         self.link_drop(true).await;
         let dir = self.link_dir();
         let started = async {
-            let server = vesper_link_client::here::Here::new(
-                &self.local_server().map_err(std::io::Error::other)?,
-            )?;
+            let server = self.own_server_at()?;
             std::fs::create_dir_all(&dir)?;
             std::fs::write(dir.join(HERE), b"")?;
             let node = LinkNode::here(server, &dir);
@@ -298,7 +307,8 @@ impl Launcher {
         };
         // A product installed or removed since: the link moves to the machine's one Node.
         // (Not an off-site join waiting to be paired: its pairing loop owns it.)
-        let server_here = self.product_installed(protocol::PRODUCT_ID);
+        let server_here =
+            self.product_installed(protocol::PRODUCT_ID) || site.as_ref().is_some_and(paired_here);
         let wrong = lock(&self.link.running).as_ref().is_some_and(|l| {
             !l.pairing_only
                 && if l.node.is_here() {
@@ -746,6 +756,64 @@ mod tests {
         k.site_id.clear();
         assert!(is_own(&k, "srv-1", Some("fedcba9876543210")));
         assert!(!is_own(&k, "srv-2", Some("fedcba9876543210")));
+    }
+
+    /// The PC paired at its own address, then the server's site changed its ID (restored, set up
+    /// again) or isn't up yet, and the Launcher doesn't know the server as a product: still
+    /// straight to that server, never "Connecting…" for good.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn paired_at_its_own_address_it_goes_straight_to_that_server() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = server.local_addr().unwrap();
+        let answers = Arc::new(Mutex::new("HTTP/1.1 101 Switching Protocols"));
+        let says = answers.clone();
+        std::thread::spawn(move || {
+            use std::io::{Read as _, Write as _};
+            for c in server.incoming() {
+                let mut c = c.unwrap();
+                let mut head = [0u8; 1024];
+                let _ = c.read(&mut head);
+                let _ = c.write_all(format!("{}\r\n\r\n", *lock(&says)).as_bytes());
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = serde_json::from_value(serde_json::json!({
+            "stateDir": dir.path().join("state"),
+            "keyDir": null,
+            "products": [],
+            "github": {"enabled": false},
+        }))
+        .unwrap();
+        let l = Launcher::open(cfg).unwrap();
+        let mut k = keys();
+        k.server = format!("http://{at}");
+        k.site_id = "fedcba9876543210".into();
+        k.site_name.clear();
+        k.link_token = Some("IDNJ1-example".into());
+        *lock(&l.site) = Some(k);
+        l.link_look().await;
+        let view = {
+            let l = l.clone();
+            move || {
+                let l = l.clone();
+                async move {
+                    tokio::task::spawn_blocking(move || l.link_view())
+                        .await
+                        .unwrap()
+                }
+            }
+        };
+        let v = view().await;
+        assert!(v.connected && v.proxy.is_some(), "{v:?}");
+        assert_eq!(v.address, Some(at.to_string()));
+        // The next looks keep it.
+        l.link_look().await;
+        assert_eq!(view().await.proxy, v.proxy);
+        // A server that doesn't let the apps in: the reason is said.
+        *lock(&answers) = "HTTP/1.1 404 Not Found";
+        let v = view().await;
+        assert!(!v.connected);
+        assert!(v.error.unwrap().contains("404 Not Found"));
     }
 
     #[test]
