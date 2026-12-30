@@ -628,7 +628,7 @@ pub(crate) struct KeyUnchecked(pub bool);
 
 /// Whether `req` (from `peer`) is one the server would take for its own machine if it trusted
 /// it: from loopback, addressed to a local host name, and not a web page from elsewhere.
-fn machine_request(peer: SocketAddr, req: &Request) -> bool {
+pub(crate) fn machine_request(peer: SocketAddr, req: &Request) -> bool {
     crate::auth::is_loopback(peer.ip())
         && request_host(req).is_some_and(crate::auth::local_host)
         && !browser_page(req, Pages::Local)

@@ -14,6 +14,7 @@
 //! [`LinkNode::state`] and [`LinkNode::stop`] wait; call them from `spawn_blocking` or a
 //! thread of their own.
 
+use crate::here::Here;
 use crate::local::LocalApi;
 use crate::proxy::{Classed, Duplex, Opener};
 use idn_node::host::{self, Config, Handle, Place};
@@ -68,6 +69,8 @@ enum Via {
     },
     /// The machine's Node, through its local API.
     Machine(LocalApi),
+    /// No Node: the site's server runs on this PC ([`crate::here`]).
+    Here(Here),
 }
 
 impl std::fmt::Debug for LinkNode {
@@ -146,11 +149,25 @@ impl LinkNode {
         }
     }
 
+    /// The site's server is on this PC: straight to it, no Node ([`crate::here`]). `state`: as
+    /// for [`LinkNode::machine`].
+    pub fn here(server: Here, state: &Path) -> LinkNode {
+        LinkNode {
+            via: Via::Here(server),
+            state: state.to_path_buf(),
+        }
+    }
+
+    /// The link is the way to the server on this PC ([`LinkNode::here`]).
+    pub fn is_here(&self) -> bool {
+        matches!(self.via, Via::Here(_))
+    }
+
     /// The machine's Node's local API when the link is that Node's ([`LinkNode::machine`]).
     pub fn machine_api(&self) -> Option<&LocalApi> {
         match &self.via {
             Via::Machine(api) => Some(api),
-            Via::Hosted { .. } => None,
+            Via::Hosted { .. } | Via::Here(_) => None,
         }
     }
 
@@ -161,7 +178,7 @@ impl LinkNode {
     pub fn node_endpoint(&self) -> Option<&str> {
         match &self.via {
             Via::Hosted { endpoint, .. } => Some(endpoint),
-            Via::Machine(_) => None,
+            Via::Machine(_) | Via::Here(_) => None,
         }
     }
 
@@ -181,6 +198,7 @@ impl LinkNode {
             let tried = match &self.via {
                 Via::Hosted { link, .. } => link.enrol(token).map(|_| ()),
                 Via::Machine(api) => api.enrol(token),
+                Via::Here(_) => Ok(()),
             };
             match tried {
                 Ok(()) => return Ok(self.state()),
@@ -200,7 +218,7 @@ impl LinkNode {
     pub fn leave(&self) -> io::Result<()> {
         match &self.via {
             Via::Hosted { link, .. } => link.leave(),
-            Via::Machine(_) => Ok(()),
+            Via::Machine(_) | Via::Here(_) => Ok(()),
         }
     }
 
@@ -217,6 +235,7 @@ impl LinkNode {
                 waiting_error: s.waiting_error,
             }),
             Via::Machine(api) => api.status(),
+            Via::Here(server) => Ok(server.state()),
         };
         got.unwrap_or_else(|e| LinkState {
             error: Some(e.to_string()),
@@ -257,6 +276,12 @@ impl LinkNode {
                     Box::pin(async move { api.open(service, class).await })
                 })
             }
+            Via::Here(server) => {
+                let server = *server;
+                Arc::new(move |_class| -> crate::proxy::Opening {
+                    Box::pin(async move { Ok(Box::new(server.open().await?) as Box<dyn Duplex>) })
+                })
+            }
         }
     }
 
@@ -266,7 +291,7 @@ impl LinkNode {
     pub fn library(&self, timeout: std::time::Duration) -> io::Result<idn_library::Library> {
         match &self.via {
             Via::Hosted { link, .. } => link.library(timeout),
-            Via::Machine(_) => Err(io::Error::new(
+            Via::Machine(_) | Via::Here(_) => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "the machine's Node is another program's",
             )),
@@ -284,6 +309,7 @@ impl LinkNode {
                 Ok(Box::new(Classed::new(s, |s, c| s.set_class(c))) as Box<dyn Duplex>)
             }
             Via::Machine(api) => api.open(service, idn_link::stream::Class::Bulk).await,
+            Via::Here(server) => Ok(Box::new(server.open().await?) as Box<dyn Duplex>),
         }
     }
 
@@ -300,7 +326,7 @@ impl LinkNode {
     ) -> io::Result<()> {
         match &self.via {
             Via::Hosted { link, .. } => link.serve_streams(service, class, handler),
-            Via::Machine(_) => Err(io::Error::new(
+            Via::Machine(_) | Via::Here(_) => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "the machine's Node is another program's: it offers its own services",
             )),
@@ -315,7 +341,7 @@ impl LinkNode {
                 Some(n) => n.stop(),
                 None => Ok(()),
             },
-            Via::Machine(_) => Ok(()),
+            Via::Machine(_) | Via::Here(_) => Ok(()),
         }
     }
 }

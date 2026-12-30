@@ -7552,7 +7552,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-launcher"
-version = "0.5.19"
+version = "0.5.20"
 dependencies = [
  "anyhow",
  "axum",
@@ -7720,7 +7720,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-server"
-version = "0.5.26"
+version = "0.5.27"
 dependencies = [
  "anyhow",
  "audio",

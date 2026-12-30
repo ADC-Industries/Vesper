@@ -360,7 +360,9 @@ for all of them). Each app is in `apps/<name>`; what they share is in `packages/
   included): for the site's server this PC's Vesper Launcher is linked to, `ServerLink` sends
   every request and socket to the Launcher's local proxy (`GET /launcher/v1/link`, the shell
   command `launcher_link`; `127.0.0.1:5559`), each connection a `vesper.api` stream over the
-  Launcher's one link per PC (`crates/vesper-link-client`). `ServerLink.address` is the
+  Launcher's one link per PC (`crates/vesper-link-client`). On the site's own server PC there is
+  no link: the proxy goes straight to that server on loopback (`vesper_link_client::here`,
+  `protocol::PC_DOOR_PATH`), with the apps' keys as over the link. `ServerLink.address` is the
   server's own address (shown, remembered), `baseUrl` where requests go. While the link isn't
   up the connect screen waits ("Waiting for the Launcher's connection to <site>"); a PC paired
   before the link existed is asked to pair again. Other servers, the browser build and dev

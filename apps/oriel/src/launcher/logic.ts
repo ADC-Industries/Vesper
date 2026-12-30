@@ -617,6 +617,9 @@ export const leaveCard = (ov: (OvJoin & { siteHere?: ErrorSite | null }) | null 
  *  yet or is down: the apps wait for it), `ok`; null outside a site. */
 export type LinkLine = { kind: "ok" | "waiting" | "again"; text: string } | null;
 
+/** How long the link may be down before the window says why, ms. */
+export const LINK_SLOW_MS = 20_000;
+
 export const linkLine = (ov: (OvJoin & { link?: LauncherLink | null }) | null | undefined): LinkLine => {
   if (ov?.setup?.join?.state !== "joined" || !ov.link) return null;
   const l = ov.link;

@@ -1494,6 +1494,8 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     }
     // The Codex runs show boxes' forwarded writes through these routes (write-through).
     shared.codex_link.set_router(router.clone(), addr);
+    // And the apps of this same PC, through its Launcher (no link to its own site).
+    let router = link_api::with_pc_door(router, &identity.id.to_string());
     let mut srx_serve = srx;
     let task = tokio::spawn(async move {
         // TCP_NODELAY: state + result are two small WebSocket frames written back to back;

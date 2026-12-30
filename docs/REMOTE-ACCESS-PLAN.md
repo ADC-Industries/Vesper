@@ -208,6 +208,13 @@ to the server, so the page knows only installed or not.
   unpaired) never takes the machine's Node out of its site: that is its program's. A server
   or display installed after the PC paired moves the link to the machine's Node at the
   Launcher's next look; that Node joins with the next pairing's token (beta: no migration).
+- **The site's own server PC has no link.** Its Node is told the Site Manager beside it is its
+  own (`set_own_site_manager`), so it is in the site without joining and refuses an enrolment
+  token. The Launcher asks the server on loopback whether it runs this PC's site, and then its
+  proxy goes straight there: each connection a loopback one upgraded at
+  `GET /api/v1/pc-door` (`Upgrade: vesper-pc`; `vesper_link_client::here`,
+  `link_api::with_pc_door`), served as over the link (a paired PC's, with its key; never the
+  server machine's own). It needs no network and no address.
 - **A PC row that goes because its keys were revoked elsewhere** (Vesper Site Manager ▸ Devices, the
   unused-key sweep, a pairing whose answer reached no one) revokes its link machine, as
   Remove does (`Site::prune_pcs`).

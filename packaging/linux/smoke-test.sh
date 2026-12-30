@@ -459,6 +459,31 @@ podman exec "$name" bash -euc '
   test -S /run/idn-node/node.sock || fail "no hosted Node socket"
   test -d /var/lib/vesper/idn-node || fail "no hosted Node state folder"
   echo "-- hosted Node socket: $(stat -c "%U:%G %a %n" /run/idn-node/node.sock)"
+  # The Launcher in the site of the server on its own PC: the apps reach that server through its
+  # proxy, as a paired PC (a call without a key is refused there), also after a restart.
+  for i in $(seq 60); do
+    code="$(curl -s http://127.0.0.1:5555/api/v1/site/pairing-code | grep -o "\"code\":\"[^\"]*\"" | cut -d"\"" -f4 || true)"
+    [ -n "$code" ] && curl -s -m 60 -X POST -H "Content-Type: application/json" -d "{\"server\":\"http://127.0.0.1:5555\",\"code\":\"$code\"}" \
+      http://127.0.0.1:5556/launcher/v1/setup/join | grep -q "\"join\":{\"state\":\"joined\"" && break
+    sleep 1
+  done
+  own_link() {
+    local l p i
+    for i in $(seq 60); do
+      l="$(curl -s -m 10 http://127.0.0.1:5556/launcher/v1/link || true)"
+      echo "$l" | grep -q "\"connected\":true" && break
+      sleep 1
+    done
+    echo "$l" | grep -q "\"connected\":true" || fail "$1: the Launcher does not reach the server on its own PC: $l"
+    p="$(echo "$l" | grep -o "\"proxy\":\"[^\"]*\"" | cut -d"\"" -f4)"
+    [ "$(curl -s -m 20 -o /dev/null -w "%{http_code}" "$p/api/v1/server")" = 200 ] || fail "$1: no answer through $p"
+    [ "$(curl -s -m 20 -o /dev/null -w "%{http_code}" "$p/api/v1/state")" = 401 ] || fail "$1: a call without a key is not refused through $p"
+    echo "-- $1: the Launcher reaches the server on its own PC (try $i)"
+  }
+  own_link "joined"
+  systemctl restart vesper.service
+  own_link "server restarted"
+  for i in $(seq 60); do curl -fsS http://127.0.0.1:5555/api/v1/site 2>/dev/null | grep -q "\"idnNode\":{\"mode\":\"hosted\"" && break; sleep 1; done
   # The node program killed: the service, the API and the control program go on, and it is back.
   pid_of() { curl -fsS http://127.0.0.1:5555/api/v1/server/programs | grep -o "\"role\":\"$1\",\"state\":\"running\",\"since\":\"[^\"]*\",\"pid\":[0-9]*" | grep -o "[0-9]*$" || true; }
   hosted() { curl -fsS http://127.0.0.1:5555/api/v1/site | grep -q "\"idnNode\":{\"mode\":\"hosted\""; }

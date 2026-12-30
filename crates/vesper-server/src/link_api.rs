@@ -15,6 +15,10 @@
 //! table the PC's proxy uses): the stream is moved to it as the request arrives, so on a kept
 //! connection a download goes bulk and the next call's answer normal again.
 //!
+//! **On the server's own PC** ([`with_pc_door`]) the Launcher reaches the same handler without a
+//! link: a connection to the API's port on loopback, upgraded at [`protocol::PC_DOOR_PATH`].
+//! The machine's Node is the site's own there and has no link to it.
+//!
 //! **The pairing routes alone** ([`pairing_handler`]): machines tagged `vesper-offsite-join`
 //! (joined with an off-site join token, not paired yet, [`protocol::LINK_OFFSITE_TAG`]) may open
 //! only [`protocol::LINK_PAIRING_SERVICE`] (IDN refuses them `vesper.api` by its tag). On it each
@@ -92,6 +96,77 @@ pub fn pairing_only(router: axum::Router) -> axum::Router {
             }
         },
     ))
+}
+
+/// `router` with the door for the apps of the server's own PC ([`protocol::PC_DOOR_PATH`]): its
+/// Launcher upgrades a loopback connection there, and what comes over it is served as over the
+/// link ([`serve`]): from machine `server_id`, never trusted as the server machine's own, with
+/// a paired client's key like any other. Only programs on this machine open it (loopback, a
+/// local host name, no web page), and only here, not over the link.
+pub fn with_pc_door(router: axum::Router, server_id: &str) -> axum::Router {
+    use axum::http::{HeaderValue, StatusCode, header};
+    use axum::response::IntoResponse as _;
+    let inner = router.clone();
+    let peer = LinkPeer {
+        machine: hex_of(server_id),
+        name: "this PC".to_string(),
+    };
+    let door = move |ConnectInfo(from): ConnectInfo<SocketAddr>,
+                     mut req: axum::extract::Request| {
+        let (router, peer) = (inner.clone(), peer.clone());
+        async move {
+            let asked = req
+                .headers()
+                .get(header::UPGRADE)
+                .is_some_and(|u| u == protocol::PC_DOOR_UPGRADE);
+            let passed_on = [
+                "forwarded",
+                "x-forwarded-for",
+                "x-real-ip",
+                "cf-connecting-ip",
+            ]
+            .iter()
+            .any(|h| req.headers().contains_key(*h));
+            if !asked || passed_on || !crate::api::machine_request(from, &req) {
+                let e = protocol::ApiError::new(
+                    protocol::ErrorCode::Forbidden,
+                    "only the Vesper Launcher on the server's own PC connects here",
+                );
+                return (
+                    StatusCode::FORBIDDEN,
+                    axum::Json(serde_json::json!({ "error": e })),
+                )
+                    .into_response();
+            }
+            let upgrade = hyper::upgrade::on(&mut req);
+            tokio::spawn(async move {
+                match upgrade.await {
+                    Ok(io) => serve(router, TokioIo::new(io), peer, |_, _| {}).await,
+                    Err(e) => tracing::debug!("this PC's apps: the connection: {e}"),
+                }
+            });
+            (
+                StatusCode::SWITCHING_PROTOCOLS,
+                [
+                    (header::CONNECTION, HeaderValue::from_static("upgrade")),
+                    (
+                        header::UPGRADE,
+                        HeaderValue::from_static(protocol::PC_DOOR_UPGRADE),
+                    ),
+                ],
+            )
+                .into_response()
+        }
+    };
+    axum::Router::new()
+        .route(protocol::PC_DOOR_PATH, axum::routing::get(door))
+        .fallback_service(router)
+}
+
+/// A machine's name for [`crate::site::remote::link_peer_address`] from a server's ID (a UUID):
+/// its hex digits.
+fn hex_of(id: &str) -> String {
+    id.chars().filter(char::is_ascii_hexdigit).collect()
 }
 
 /// The most written onto a link stream at a time: a large answer (a media file, a backup)

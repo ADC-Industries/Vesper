@@ -14,6 +14,15 @@
   let runTitle = $derived(run?.state === "applying" ? "Setting up this PC…" : run?.state === "cancelled" ? "Setting up this PC was stopped" : "Setting up this PC didn't finish");
   let runFailed = $derived((run?.products ?? []).find((p) => p.phase === "failed") ?? (run?.steps ?? []).find((s) => s.state === "failed"));
   let link = $derived(L.linkLine(ov));
+  // The link still down after a while: said here with why (normal for some seconds at a start).
+  let slow = $state(false);
+  let linkDown = $derived(link?.kind === "waiting" && !ov.channel.problem);
+  $effect(() => {
+    slow = false;
+    if (!linkDown) return;
+    const t = setTimeout(() => (slow = true), L.LINK_SLOW_MS);
+    return () => clearTimeout(t);
+  });
   let moved = $derived(!L.isServerRole(role));
   const run_ = (fn: () => Promise<unknown> | unknown) => void st.act(fn);
 </script>
@@ -105,5 +114,13 @@
   <section class="alert bad" role="alert" data-testid="pair-again">
     <span class="t">Pair this PC again</span><span class="b">{link.text}</span>
     <div class="row"><button type="button" class="btn sm" onclick={() => run_(() => st.openTab("pc"))}>Open This PC</button></div>
+  </section>
+{/if}
+{#if linkDown && slow}
+  <section class="alert warn" role="alert" data-testid="link-slow">
+    <span class="t" style="font-size:14px">Still connecting to {site}</span>
+    <span class="b" style="font-size:13px">Oriel, Transept and Cantor | Live reach the server through this connection. The Launcher keeps trying by itself.</span>
+    {#if ov.link?.error}<span class="details">{ov.link.error}</span>{/if}
+    <div class="row"><button type="button" class="btn sm" data-act="tab" data-v="diag" onclick={() => run_(() => st.openTab("diag"))}>Check this PC</button></div>
   </section>
 {/if}

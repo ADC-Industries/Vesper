@@ -19,6 +19,11 @@
 //!   update) the link waits for it (the token stays in the keys' file). A product installed
 //!   or removed later moves the link to the right Node at the next look; the Node it moves
 //!   to joins only with a new pairing's token (pair again).
+//! - **On the server's own PC** (the Vesper server installed here runs the site this PC is in)
+//!   there is no link: the machine's Node is the site's own, in it without one. The proxy goes
+//!   straight to that server on loopback ([`vesper_link_client::here`]), so neither the
+//!   machine's network nor its address matters. Which it is, is asked of the server here
+//!   (its site's ID) before anything else is started.
 //! - **Started again** with the Launcher while the machine is in its site and the Node's
 //!   folder (or, on the machine's Node, the mark that it joined) is there; **left and
 //!   removed** when the machine leaves its site (the machine's Node another program hosts
@@ -69,6 +74,8 @@ pub struct PcLink {
 
 /// In the link's folder: the PC joined through the machine's Node (no Node of its own).
 const ON_MACHINE_NODE: &str = "machine-node";
+/// In the link's folder: the site's server is on this PC, reached straight (no Node, no link).
+const HERE: &str = "own-server";
 /// In the link's folder: the PC joins the site with an off-site join token and isn't paired
 /// yet ([`crate::offsite`]; never the token): `asking <unix seconds>` while it asks to join
 /// (since when), empty once admitted. Removed once it is paired.
@@ -84,6 +91,9 @@ pub struct LinkSlot {
     pub(crate) asking: Mutex<Option<Arc<LinkNode>>>,
     /// Why it couldn't start, last.
     pub(crate) error: Mutex<Option<String>>,
+    /// The Vesper server on this PC hasn't said yet whether this PC's site is its own (it is
+    /// starting, updating or stopped): what the link goes through waits for that.
+    pub(crate) unsure: std::sync::atomic::AtomicBool,
     /// When it last failed to start, and the pairing's token it tried (`None`: none; another
     /// token is tried at once).
     pub(crate) failed: Mutex<Option<(std::time::Instant, Option<String>)>>,
@@ -213,9 +223,10 @@ impl Launcher {
             }
             None => protocol::LauncherLink {
                 error,
-                pair_again: site
-                    .as_ref()
-                    .is_some_and(|s| needs_pairing_again(s, &self.link_dir())),
+                pair_again: !self.link.unsure.load(Ordering::SeqCst)
+                    && site
+                        .as_ref()
+                        .is_some_and(|s| needs_pairing_again(s, &self.link_dir())),
                 ..Default::default()
             },
         };
@@ -223,6 +234,57 @@ impl Launcher {
             site: name,
             server_id,
             ..view
+        }
+    }
+
+    /// Whether the Vesper server on this PC runs `site`, the one this PC is in; `None` while it
+    /// doesn't say (it is starting, updating or stopped). Blocking.
+    fn own_server(&self, site: &vesper_client::SiteKeys) -> Option<bool> {
+        let base = self.local_server().ok()?;
+        let who = vesper_client::Client::new(&base)
+            .with_timeout(Duration::from_secs(3))
+            .server()
+            .ok()?;
+        if is_own(site, &who.id.to_string(), who.site_id.as_deref()) {
+            return Some(true);
+        }
+        // Paired with the server here, which names no site yet: its Site Manager is starting.
+        (who.site_id.is_some() || !paired_here(site)).then_some(false)
+    }
+
+    /// The site's server is on this PC: the apps' proxy goes straight to it.
+    async fn link_here(self: &Arc<Self>) {
+        // (A Node of the Launcher's own from before leaves the site's machines.)
+        self.link_drop(true).await;
+        let dir = self.link_dir();
+        let started = async {
+            let server = vesper_link_client::here::Here::new(
+                &self.local_server().map_err(std::io::Error::other)?,
+            )?;
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(dir.join(HERE), b"")?;
+            let node = LinkNode::here(server, &dir);
+            let proxy = start_proxy(&node).await?;
+            Ok::<_, std::io::Error>(PcLink {
+                node: Arc::new(node),
+                proxy,
+                pairing_only: false,
+            })
+        }
+        .await;
+        match started {
+            Ok(l) => {
+                tracing::info!("the site's server is on this PC: its apps reach it straight");
+                // The pairing's token is for a link: none is needed.
+                self.link_token_used();
+                *lock(&self.link.error) = None;
+                *lock(&self.link.failed) = None;
+                *lock(&self.link.running) = Some(l);
+            }
+            Err(e) => {
+                tracing::warn!("the way to the server on this PC didn't start: {e}");
+                *lock(&self.link.error) = Some(e.to_string());
+            }
         }
     }
 
@@ -236,8 +298,14 @@ impl Launcher {
         };
         // A product installed or removed since: the link moves to the machine's one Node.
         // (Not an off-site join waiting to be paired: its pairing loop owns it.)
+        let server_here = self.product_installed(protocol::PRODUCT_ID);
         let wrong = lock(&self.link.running).as_ref().is_some_and(|l| {
-            !l.pairing_only && l.node.machine_api().is_some() != machine.is_some()
+            !l.pairing_only
+                && if l.node.is_here() {
+                    !server_here
+                } else {
+                    l.node.machine_api().is_some() != machine.is_some()
+                }
         });
         if wrong {
             self.link_drop(false).await;
@@ -255,6 +323,33 @@ impl Launcher {
             return;
         }
         let asking = lock(&self.link.asking).is_some();
+        // The site's server may be on this PC: straight to it then, whatever ran before.
+        let here = lock(&self.link.running)
+            .as_ref()
+            .is_some_and(|l| l.node.is_here());
+        let mut unsure = false;
+        if let Some(s) = site.clone()
+            && server_here
+            && !here
+            && !pairing_only
+            && !asking
+        {
+            let me = self.clone();
+            let own = tokio::task::spawn_blocking(move || me.own_server(&s))
+                .await
+                .unwrap_or(None);
+            if own == Some(true) {
+                self.link.unsure.store(false, Ordering::SeqCst);
+                return self.link_here().await;
+            }
+            unsure = own.is_none();
+        }
+        self.link.unsure.store(unsure, Ordering::SeqCst);
+        if unsure && !running {
+            *lock(&self.link.error) =
+                Some("the Vesper server on this PC isn't running (yet)".to_string());
+            return;
+        }
         match site {
             // An off-site join waiting to be paired: its pairing loop owns the link.
             None if pairing_only => {}
@@ -386,16 +481,7 @@ impl Launcher {
                         return;
                     }
                 };
-                let at = |port: u16| std::net::SocketAddr::from(([127, 0, 0, 1], port));
-                let p =
-                    match Proxy::start(at(protocol::LINK_PROXY_PORT), node.opener(), proxy::WAIT)
-                        .await
-                    {
-                        Ok(p) => Ok(p),
-                        // Taken (another program, or another user's Launcher): any free port.
-                        Err(_) => Proxy::start(at(0), node.opener(), proxy::WAIT).await,
-                    };
-                match p {
+                match start_proxy(&node).await {
                     Ok(p) => {
                         *lock(&self.link.error) = None;
                         if site.via_link {
@@ -467,6 +553,32 @@ impl Launcher {
     }
 }
 
+/// The apps' proxy onto `node`, on its usual port when that is free, else on any.
+async fn start_proxy(node: &LinkNode) -> std::io::Result<Proxy> {
+    let at = |port: u16| std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    match Proxy::start(at(protocol::LINK_PROXY_PORT), node.opener(), proxy::WAIT).await {
+        Ok(p) => Ok(p),
+        // Taken (another program, or another user's Launcher).
+        Err(_) => Proxy::start(at(0), node.opener(), proxy::WAIT).await,
+    }
+}
+
+/// The server with ID `server_id`, in the site `site_id`, runs the site of `s`: it is the one
+/// this PC joined through, or that site's (paired by another of its servers' addresses).
+fn is_own(s: &vesper_client::SiteKeys, server_id: &str, site_id: Option<&str>) -> bool {
+    match site_id {
+        Some(id) if !s.site_id.is_empty() => id == s.site_id,
+        Some(_) => s.server_id == server_id,
+        None => false,
+    }
+}
+
+/// This PC was paired with its own server (its loopback address). A PC joined off site has the
+/// proxy's address there instead.
+fn paired_here(s: &vesper_client::SiteKeys) -> bool {
+    !s.via_link && vesper_link_client::here::Here::new(&s.server).is_ok()
+}
+
 /// The site refused a pairing's token with this answer: trying it again can't help (refused,
 /// unknown, or not a token at all). Anything else (the network, the link not up yet, a
 /// timeout) is tried again after [`RETRY_AFTER`].
@@ -516,7 +628,9 @@ pub fn needs_pairing_again(s: &vesper_client::SiteKeys, dir: &std::path::Path) -
 /// The PC joined its site over the link before (`dir`, the link's folder): its own Node's
 /// state, or the mark that it joined through the machine's Node.
 fn joined_before(dir: &std::path::Path) -> bool {
-    dir.join("node.toml").exists() || dir.join(ON_MACHINE_NODE).exists()
+    ["node.toml", ON_MACHINE_NODE, HERE]
+        .iter()
+        .any(|f| dir.join(f).exists())
 }
 
 /// The pairing's link token, given at `joined_at` (RFC 3339), is past its life at `now` (the
@@ -616,6 +730,22 @@ mod tests {
             !needs_pairing_again(&display, &dir.path().join("none")),
             "a display box has no apps to carry"
         );
+    }
+
+    #[test]
+    fn the_server_on_this_pc_is_told_from_another_sites() {
+        let mut k = keys();
+        assert!(is_own(&k, "srv-2", Some("0123456789abcdef")), "its site");
+        assert!(!is_own(&k, "srv-1", Some("fedcba9876543210")), "another's");
+        assert!(!is_own(&k, "srv-1", None), "in no site of its own");
+        assert!(!paired_here(&k), "paired at a network address");
+        k.server = "http://127.0.0.1:5555".into();
+        assert!(paired_here(&k));
+        k.via_link = true;
+        assert!(!paired_here(&k), "the proxy of a PC joined off site");
+        k.site_id.clear();
+        assert!(is_own(&k, "srv-1", Some("fedcba9876543210")));
+        assert!(!is_own(&k, "srv-2", Some("fedcba9876543210")));
     }
 
     #[test]

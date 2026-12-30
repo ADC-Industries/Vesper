@@ -157,6 +157,12 @@ pub const LINK_QUIC_PORT: u16 = 29206;
 /// `127.0.0.1` when it is free (any free one otherwise): the same address after a Launcher
 /// restart, so an app's connection through it comes back by itself.
 pub const LINK_PROXY_PORT: u16 = 5559;
+/// Where the Launcher on the server's own PC upgrades a connection to the server's port on
+/// loopback into one for its PC's apps (`Upgrade:` [`PC_DOOR_UPGRADE`], then HTTP/1.1): what
+/// comes through it is a paired PC's, as over the link, never the server machine's own.
+pub const PC_DOOR_PATH: &str = "/api/v1/pc-door";
+/// The protocol a connection is upgraded to at [`PC_DOOR_PATH`].
+pub const PC_DOOR_UPGRADE: &str = "vesper-pc";
 /// The DDNS updater's check interval: default and bounds (seconds; IDN's).
 pub const DDNS_CHECK_DEFAULT: u32 = 300;
 /// The DDNS check interval's least (seconds).

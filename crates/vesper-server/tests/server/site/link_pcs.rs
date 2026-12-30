@@ -753,3 +753,78 @@ async fn a_pcs_machine_is_named_by_its_row_through_its_node() {
         .ok();
     server.shutdown().await.unwrap();
 }
+
+/// A PC whose site's server runs on it: its apps reach that server through the Launcher's proxy
+/// straight over loopback, with no link (`vesper_link_client::here`), as a paired PC and never as
+/// the server machine; only a program on the machine that asks for it opens that way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_apps_on_the_servers_own_pc_reach_it_straight_with_their_keys() {
+    let fx = fixture("own-pc");
+    let (server, _) = linked_site(&fx).await;
+    let addr = server.addr;
+    let machine = "6d6f636b-0000-4000-8000-0000000000e1";
+    let got = launcher_pairs(&server, machine, "Server PC").await;
+    let oriel = got["appKeys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["app"] == "oriel")
+        .unwrap()["key"]["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let here = vesper_link_client::here::Here::new(&format!("http://{addr}")).unwrap();
+    let pc = Arc::new(LinkNode::here(here, &fx.dir.join("pc-link")));
+    let p = pc.clone();
+    let st = tokio::task::spawn_blocking(move || p.state())
+        .await
+        .unwrap();
+    assert!(st.enrolled && st.connected, "{st:?}");
+    let proxy = Proxy::start(
+        ([127, 0, 0, 1], 0).into(),
+        pc.opener(),
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    let paddr = proxy.addr();
+    let r = http(paddr, "GET", "/api/v1/server", &[], None).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    // The server machine itself needs no key; the same machine's apps through the proxy do.
+    assert_eq!(http(addr, "GET", RA, &[], None).await.status, 200);
+    let r = http(paddr, "GET", RA, &[], None).await;
+    assert_eq!(r.status, 401, "never the server machine through the proxy");
+    let r = call(paddr, "GET", "/api/v1/state", Some(&oriel), None).await;
+    assert_eq!(r.status, 200, "the PC's Oriel key");
+    let ws = Client::connect(paddr, &format!("protocolVersion=1&token={oriel}")).await;
+    assert!(ws.revision > 0, "a WebSocket through the proxy");
+    drop(ws);
+
+    // Not without asking for it, not for a web page, not for what a proxy passed on; and what
+    // comes through it can't open it again.
+    let door = protocol::PC_DOOR_PATH;
+    let up = ("Upgrade", protocol::PC_DOOR_UPGRADE);
+    for (headers, what) in [
+        (vec![], "a plain request"),
+        (vec![up, ("Origin", "http://example.org")], "a web page"),
+        (vec![up, ("X-Forwarded-For", "192.0.2.7")], "passed on"),
+        (
+            vec![up, ("Host", "vesper.example.org")],
+            "another host name",
+        ),
+    ] {
+        let r = http(addr, "GET", door, &headers, None).await;
+        assert_eq!(r.status, 403, "{what}");
+    }
+    let r = http(paddr, "GET", door, &[up], None).await;
+    assert_eq!(r.status, 401, "not through itself");
+
+    server.shutdown().await.unwrap();
+    let p = pc.clone();
+    let st = tokio::task::spawn_blocking(move || p.state())
+        .await
+        .unwrap();
+    assert!(!st.connected, "the server stopped: {st:?}");
+    assert!(st.error.unwrap().contains("isn't running"));
+}

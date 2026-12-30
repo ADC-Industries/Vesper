@@ -23,6 +23,7 @@
 //!   ([`node::LinkNode::machine`]): the Launcher starts no Node of its own there.
 
 pub mod class;
+pub mod here;
 pub mod local;
 pub mod node;
 pub mod proxy;
