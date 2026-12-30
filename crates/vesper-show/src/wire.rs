@@ -109,7 +109,7 @@ pub enum Ask {
     CaptionGpus,
     /// The playback devices. `Vec<`[`protocol::AudioDeviceInfo`]`>`
     AudioDevices,
-    /// The network sources. `Vec<`[`LiveSource`]`>`
+    /// The network sources. [`Sources`]
     Sources,
     /// A source's newest picture, a JPEG so wide at most. `Option<`[`Jpeg`]`>`
     SourcePicture {
@@ -132,6 +132,15 @@ pub enum Ask {
     Numbers,
     /// A display shows its name for a moment. `()`
     IdentifyDisplay(String),
+}
+
+/// The network sources.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Sources {
+    /// Those known now.
+    pub list: Vec<LiveSource>,
+    /// The list only just started to fill: a source missing from it may still turn up.
+    pub settling: bool,
 }
 
 /// A picture as JPEG (base64 in JSON).
@@ -289,6 +298,9 @@ pub struct Status {
     pub inputs: BTreeMap<AudioInputId, (AudioInputDeviceState, Option<String>)>,
     /// The captions.
     pub captions: CaptionsState,
+    /// Their speech engine is on: whisper is at work already.
+    #[serde(default)]
+    pub captions_listen: bool,
 }
 
 /// The sound card.

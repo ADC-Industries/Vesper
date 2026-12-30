@@ -19,8 +19,10 @@
   import Play from "lucide-svelte/icons/play";
   import Cloud from "lucide-svelte/icons/cloud";
   import CloudDownload from "lucide-svelte/icons/cloud-download";
+  import HardDriveDownload from "lucide-svelte/icons/hard-drive-download";
   import HardDrive from "lucide-svelte/icons/hard-drive";
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
+  import ClipboardCheck from "lucide-svelte/icons/clipboard-check";
   import Search from "lucide-svelte/icons/search";
   import X from "lucide-svelte/icons/x";
   import type { PlaylistItemDetail, PlaylistTreeNode, PresentationSummary } from "$protocol";
@@ -37,8 +39,9 @@
   import Chip from "@vesper/ui/Chip.svelte";
   import Splitter from "@vesper/ui/Splitter.svelte";
   import { withoutAudioPlaylists } from "./audio";
+  import { findTreeNode as findNode } from "../../deletes";
   import { KIND_DOT, nodePlace, summaryMeta, treeMove } from "./sections";
-  import { moveNode } from "./slideActions";
+  import { moveNode, selectItem } from "./slideActions";
   import { editTarget, type EditTarget } from "../../shell/editTargets.svelte";
   import { itemCopy, itemsFromClip, listClipboard } from "../../edit/listClipboard.svelte";
   import { uuid } from "../../edit/ids";
@@ -48,6 +51,7 @@
   import { liveUses } from "../../state/liveUses.svelte";
   import { listSorts } from "../../state/listSorts.svelte";
   import { playlistMedia } from "../../state/playlistMedia.svelte";
+  import { dateNote, dateText, keepText } from "../../playlistDates";
   import { arrivalLine, arrivalMarks } from "./arrivals";
 
   const live = useLive();
@@ -113,15 +117,6 @@
     return n.children.reduce((c, x) => c + (x.kind === "folder" ? countPlaylists(x) : 1), 0);
   }
 
-  function findNode(nodes: PlaylistTreeNode[], id: string): PlaylistTreeNode | null {
-    for (const n of nodes) {
-      if (n.id === id) return n;
-      const f = n.kind === "folder" ? findNode(n.children, id) : null;
-      if (f) return f;
-    }
-    return null;
-  }
-
   /** A folder in the tree: the first click shows its playlists (and opens it), the next one
    * closes it. */
   function clickFolder(id: string) {
@@ -142,21 +137,8 @@
     return KIND_DOT[it.presentation?.kind ?? "text"];
   }
 
-  function scrollToSection(itemId: string) {
-    // After the centre switched to the playlist (when it showed a library item).
-    setTimeout(() => document.querySelector(`[data-section="item:${CSS.escape(itemId)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" }));
-  }
-
   function clickItem(it: PlaylistItemDetail) {
-    if (drag.consumeClick()) return;
-    const pl = session.playlist;
-    if (!pl) return;
-    showView.listSource = "playlist";
-    showView.selectedItemId = it.id;
-    showView.selectedPresentationId = null;
-    if (it.kind.type === "presentation" && it.presentation) void session.openPresentation(it.presentation.id, { playlist: pl.id, item: it.id });
-    else if (it.kind.type !== "header") session.open = null;
-    scrollToSection(it.id);
+    if (!drag.consumeClick()) selectItem(it);
   }
 
   function goLive(it: PlaylistItemDetail) {
@@ -323,12 +305,18 @@
     ]);
   }
 
+  /** The "Check Ready" check of a playlist. */
+  function readyCheck(p: { id: string; name: string }) {
+    if (shell.closeDialogs()) shell.readyCheck = { id: p.id, name: p.name };
+  }
+
   function playlistMenu(e: MouseEvent, n: PlaylistTreeNode) {
     const folder = n.kind === "folder";
     if (!folder) void session.selectPlaylist(n.id);
     openMenu(e, [
       item("rename", "Rename", () => rename("playlist", n.id)),
-      ...(folder ? [] : [item("duplicate", "Duplicate", () => void session.duplicatePlaylist(n.id)), item("send-to", "Send to…", () => sendTo.open(n.id, n.name))]),
+      ...(folder ? [] : [item("duplicate", "Duplicate", () => void session.duplicatePlaylist(n.id)), item("date-downloads", "Date and Downloads…", () => (shell.playlistSettings = n)), item("send-to", "Send to…", () => sendTo.open(n.id, n.name))]),
+      ...(folder || !siteState.has("readyCheck") ? [] : [item("ready-check", "Check Ready", () => readyCheck(n))]),
       item("delete", "Delete…", () => void session.deletePlaylist(n.id, n.name, folder)),
       sep,
       item("new-playlist", "New Playlist", () => void session.newPlaylist(false, folder ? n.id : null)),
@@ -435,6 +423,19 @@
   <input class="rename" aria-label="New name" spellcheck="false" {@attach (n: HTMLInputElement) => renameField(n, from)} />
 {/snippet}
 
+<!-- A row's name, its playlist's date (and the time the list is sorted by) under it so neither
+     cuts the name short, then the "keep downloaded" mark. -->
+{#snippet nameAndDate(n: PlaylistTreeNode, sorted: string | null)}
+  {@const date = dateNote(n.serviceDate)}
+  {@const kept = keepText(n.keep)}
+  <span class="label" class:two={!!date || !!sorted}
+    >{n.name}{#if date || sorted}<small
+        >{#if date}<span title={dateText(n.serviceDate)} data-testid="playlist-date">{date}</span>{/if}{date && sorted ? " · " : ""}{sorted ?? ""}</small
+      >{/if}</span
+  >
+  {#if kept}<span class="kept" role="img" aria-label={kept} title={kept} data-testid="playlist-kept"><HardDriveDownload size={12} /></span>{/if}
+{/snippet}
+
 {#snippet tree(nodes: PlaylistTreeNode[], depth: number)}
   {#each nodes as n (n.id)}
     {@const folder = n.kind === "folder"}
@@ -476,7 +477,7 @@
             <span class="tw"></span>
             <ListMusic size={15} />
           {/if}
-          <span class="label">{n.name}</span>
+          {@render nameAndDate(n, null)}
           <span class="n">{folder ? countPlaylists(n) : n.itemCount}</span>
         </button>
       {/if}
@@ -546,6 +547,9 @@
         <SortControl kind="presentations" compact />
         <button class="ibtn" onclick={() => session.newPresentation()} title="New presentation (Ctrl+N)" aria-label="New presentation"><Plus size={15} /></button>
       {:else}
+        {#if siteState.has("readyCheck")}
+          <button class="ibtn" onclick={() => session.playlist && readyCheck(session.playlist)} disabled={!session.playlist} title="Check Ready: look for problems in this playlist" aria-label="Check Ready: look for problems in this playlist" data-testid="ready-check"><ClipboardCheck size={15} /></button>
+        {/if}
         <button class="hdr-btn" onclick={() => session.playlist && session.addHeader(session.playlist.id)} disabled={!session.playlist} title="Add a header to this playlist">+ Header</button>
       {/if}
     </div>
@@ -570,7 +574,7 @@
           {#each folderRows as n (n.id)}
             {@const sub = n.kind === "folder"}
             <!-- The time the list is sorted by (a folder is never "used"). -->
-            {@const when = sub && listSorts.get("playlists").field === "lastUsed" ? null : timeNote(listSorts.get("playlists"), { added: n.createdAt, changed: n.modifiedAt, lastUsed: liveUses.at(n.id, n.lastUsedAt) })}
+            {@const sorted = sub && listSorts.get("playlists").field === "lastUsed" ? null : timeNote(listSorts.get("playlists"), { added: n.createdAt, changed: n.modifiedAt, lastUsed: liveUses.at(n.id, n.lastUsedAt) })}
             <li>
               <button
                 class="row item"
@@ -584,7 +588,7 @@
                 data-folder-row={n.id}
               >
                 {#if sub}<Folder size={15} />{:else}<ListMusic size={15} />{/if}
-                <span class="label" class:two={!!when}>{n.name}{#if when}<small>{when}</small>{/if}</span>
+                {@render nameAndDate(n, sorted)}
                 <span class="n">{sub ? countPlaylists(n) : n.itemCount}</span>
               </button>
             </li>
@@ -817,11 +821,10 @@
     white-space: nowrap;
   }
   .label.two {
-    display: flex;
-    flex-direction: column;
     line-height: 1.25;
   }
   .label small {
+    display: block;
     overflow: hidden;
     text-overflow: ellipsis;
     color: var(--text-meta);
@@ -832,6 +835,11 @@
     color: var(--text-meta);
     font-size: 11px;
     font-weight: 400;
+  }
+  .kept {
+    flex: none;
+    display: grid;
+    color: var(--text-meta);
   }
   .row.selected .n {
     color: var(--accent-link);
@@ -876,6 +884,13 @@
     align-items: center;
     gap: 8px;
     padding: 8px 8px 6px 12px;
+    container-type: inline-size;
+  }
+  /* (In a narrow panel the playlist's name goes first: its count is also over the slides.) */
+  @container (max-width: 270px) {
+    h2:has(~ .hdr-btn) + .n {
+      display: none;
+    }
   }
   .chdr h2 {
     font-size: 12px;

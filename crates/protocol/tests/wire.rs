@@ -282,6 +282,8 @@ fn edit_ops_round_trip_and_match_typescript() {
             name: None,
             parent: Some(None),
             after: Some(Some(PlaylistId::new())),
+            service_date: Some(None),
+            keep: Some(model::KeepDownloaded::Everywhere),
         },
     );
     agree(
@@ -1249,6 +1251,8 @@ fn json_field_names_match_typescript() {
         created_at: Some("2026-09-01T08:00:00Z".into()),
         modified_at: None,
         last_used_at: None,
+        service_date: None,
+        keep: None,
         children: vec![PlaylistTreeNode {
             id: PlaylistId::new(),
             name: "Sunday".into(),
@@ -1258,6 +1262,16 @@ fn json_field_names_match_typescript() {
             created_at: Some("2026-09-01T08:00:00Z".into()),
             modified_at: Some("2026-12-10T19:30:00Z".into()),
             last_used_at: Some("2026-12-13T10:05:00Z".into()),
+            service_date: Some(model::ServiceDate {
+                date: "2026-12-27".into(),
+                time: Some("10:00".into()),
+            }),
+            keep: Some(model::KeepDownloaded::Servers {
+                servers: vec![model::KeepServer {
+                    id: "server-1".into(),
+                    name: "Chapel".into(),
+                }],
+            }),
             children: vec![],
         }],
     };

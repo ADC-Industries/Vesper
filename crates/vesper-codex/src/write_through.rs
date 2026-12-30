@@ -211,6 +211,14 @@ pub const CODEX_BOX: &[(&str, &str)] = &[
     // (a show box serves a copy itself, fetched from the library: `GET …/library/*/preview`).
     ("*", "/codex/media-prep"),
     ("*", "/codex/previews"),
+    // Transcripts are made and kept where the library is.
+    ("*", "/transcripts"),
+    ("*", "/transcripts/items/*"),
+    ("*", "/transcripts/items/*/transcript"),
+    ("*", "/transcripts/items/*/sound"),
+    ("*", "/transcripts/items/*/sound/*"),
+    ("*", "/transcripts/jobs/*"),
+    ("*", "/transcripts/models/*"),
     // PowerPoint import (the server's `codex::pptx`), and an imported presentation's original
     // file (downloaded from, and removed on, the box hosting the library).
     ("*", "/codex/imports/pptx"),
@@ -731,8 +739,12 @@ mod tests {
             ("PUT", "/api/v1/screens/x", Local),
             ("POST", "/api/v1/commands", Local),
             ("PUT", "/api/v1/codex/assignment", Local),
+            ("PUT", "/api/v1/codex/keep", Local),
             ("GET", "/api/v1/codex/search", Local),
             ("GET", "/api/v1/codex/library", CodexBox),
+            ("GET", "/api/v1/transcripts", CodexBox),
+            ("POST", "/api/v1/transcripts/items/i/transcript", CodexBox),
+            ("GET", "/api/v1/transcripts/items/i/sound/3", CodexBox),
             ("GET", "/api/v1/codex/previews", CodexBox),
             ("PUT", "/api/v1/codex/previews", CodexBox),
             ("GET", "/api/v1/codex/library/i/preview", Local),

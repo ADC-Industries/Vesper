@@ -23,6 +23,7 @@
 //! | `GET  /api/v1/playlists` | folder / playlist tree |
 //! | `GET  /api/v1/playlists/{id}` | a playlist with its items resolved |
 //! | `GET  /api/v1/playlists/{id}/order-of-service`, `….pdf` | the playlist as an order of service (words, CCLI lines, notes as asked), JSON or PDF ([`crate::exports`]) |
+//! | `POST /api/v1/playlists/{id}/ready-check` | what would go wrong with the playlist in a service ([`crate::ready`]) |
 //! | `GET  /api/v1/looks` | documents |
 //! | `GET/POST /api/v1/clear-groups`, `GET/PUT/DELETE /api/v1/clear-groups/{id}` | clear groups of the active collection, with revisions (`If-Match`; [`crate::showdocs`]) |
 //! | `POST /api/v1/looks/import`, `…/import/apply` | looks, masks and audio inputs from another program, compared with this server's (the package-import role; [`crate::look_import`]) |
@@ -44,6 +45,7 @@
 //! | `GET  /api/v1/diagnostics` | render and load issues |
 //! | `GET  /api/v1/diagnostics/idn` | IDN's network checks on this machine (operator) |
 //! | `GET/PUT /api/v1/captions/config`, `POST /api/v1/captions/lines`, `GET /api/v1/captions/models` | live captions ([`crate::captions`]) |
+//! | `/api/v1/transcripts…` | transcripts of recordings, made when a person asks ([`transcripts`]) |
 //! | `GET  /api/v1/server/details` | this Vesper's version, OS, CPU, GPU, uptime and products (G9) |
 //! | `GET  /api/v1/server/programs` | the server's programs and how each does ([`crate::programs`]) |
 //! | `GET  /api/v1/server/stats` | health counters: frame pacing per screen, video decoders, process memory, threads, files (soak) |
@@ -91,6 +93,7 @@ mod exports;
 pub(crate) use exports::download_headers;
 mod inputs;
 mod library;
+pub(crate) use library::item_name;
 mod looks;
 mod machine;
 mod media;
@@ -110,6 +113,7 @@ mod sources;
 mod stage;
 mod themes;
 mod thumbnails;
+mod transcripts;
 mod transept;
 mod translate;
 mod updates;
@@ -247,6 +251,8 @@ pub const CAPABILITIES: &[&str] = &[
     "transeptThumbs",
     "cantor",
     "cantorIdnHeadphones",
+    "transcripts",
+    "readyCheck",
 ];
 
 /// Builds the router.
@@ -304,6 +310,7 @@ pub fn router(app: AppState) -> Router {
         .merge(remote::routes())
         .merge(scripture::routes())
         .merge(captions::routes())
+        .merge(transcripts::routes())
         .merge(vesper_scripture::api::routes::<AppState>())
         .merge(crate::site::api::routes::<AppState>())
         .merge(crate::codex::api::routes())

@@ -1,6 +1,6 @@
 [package]
 name = "vesper-server"
-version = "0.5.23"
+version = "0.5.24"
 edition.workspace = true
 license.workspace = true
 description = "Vesper, the headless render/playout server: show state, render loops, outputs, control API (REST + WebSocket), pairing, mDNS"
@@ -62,6 +62,7 @@ idn-web = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "
 # `vesper` binary). On the GPU through Vulkan with the crate's `gpu` feature: on Linux always
 # (below), elsewhere with this crate's `gpu-captions` feature (building it needs the Vulkan
 # headers and glslc). whisper's Vulkan instance lives in the worker, never in the server.
+# The same whisper is the media library's transcriber (`transcripts`).
 idn-captions = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92", default-features = false }
 # IDN's FFmpeg side (`idn_doctor`, `media_worker`; the system FFmpeg the media
 # crate links anyway; also the live-source tests' H.264 test source).

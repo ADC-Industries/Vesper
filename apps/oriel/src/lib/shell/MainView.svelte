@@ -20,10 +20,14 @@
   import AboutDialog from "../components/AboutDialog.svelte";
   import SlidesImportDialog from "../components/SlidesImportDialog.svelte";
   import PackageDialog from "../components/PackageDialog.svelte";
+  import PlaylistSettingsDialog from "../components/PlaylistSettingsDialog.svelte";
+  import ReadyCheckDialog from "../components/ReadyCheckDialog.svelte";
   import SendToDialog from "../components/SendToDialog.svelte";
   import OpenFromDialog from "../components/OpenFromDialog.svelte";
   import PpImportDialog from "../components/PpImportDialog.svelte";
   import VersionHistoryDialog from "../components/VersionHistoryDialog.svelte";
+  import TranscriptDialog from "@vesper/ui/TranscriptDialog.svelte";
+  import { transcripts } from "../state/transcripts.svelte";
   import ExportDialog from "../components/ExportDialog.svelte";
   import UnlockDialog from "@vesper/ui/UnlockDialog.svelte";
   import { sitePage } from "../state/site.svelte";
@@ -152,10 +156,16 @@
   {#if shell.showAbout}<AboutDialog />{/if}
   {#if shell.showSlidesImport}<SlidesImportDialog />{/if}
   {#if shell.showPackages}<PackageDialog />{/if}
+  {#if shell.playlistSettings}<PlaylistSettingsDialog />{/if}
+  {#if shell.readyCheck}{#key shell.readyCheck}<ReadyCheckDialog {conn} playlist={shell.readyCheck} />{/key}{/if}
   {#if shell.showSendTo}<SendToDialog />{/if}
   {#if shell.showOpenFrom}<OpenFromDialog />{/if}
   {#if shell.showPpImport}<PpImportDialog />{/if}
   {#if shell.showVersions}<VersionHistoryDialog />{/if}
+  {#if shell.showTranscript && transcripts.sound}
+    {@const s = transcripts.sound}
+    <TranscriptDialog item={s.item} title={s.name} src={s.src} watch={transcripts.watch} onclose={() => (shell.showTranscript = false)} />
+  {/if}
   {#if shell.exportDialog}{#key shell.exportDialog}<ExportDialog kind={shell.exportDialog} />{/key}{/if}
   {#if sitePage.ask}<UnlockDialog ask={sitePage.ask} onreply={(v) => sitePage.reply(v)} />{/if}
   {#if shell.messageEditor}{#key shell.messageEditor}<MessageDialog />{/key}{/if}

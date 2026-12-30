@@ -49,6 +49,8 @@ pub struct DeskStatus {
     pub version: u64,
     /// A show cue may give a marker now ([`Cantor::auto_markers_wanted`]).
     pub auto_markers: bool,
+    /// The desk is recording.
+    pub recording: bool,
     /// It wants looking at again ([`Cantor::looks_again`]).
     pub looks_again: bool,
     /// The phones' port while it serves.
@@ -62,6 +64,7 @@ impl DeskStatus {
             running: c.running(),
             version: c.desk_version(),
             auto_markers: c.auto_markers_wanted(),
+            recording: c.is_recording(),
             looks_again: c.looks_again(),
             phones_port: c.phones_port(),
         }

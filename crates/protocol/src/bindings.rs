@@ -46,6 +46,7 @@ pub fn export_all(out_dir: &Path) -> Result<Vec<String>, ExportError> {
         crate::PlaylistTreeNode,
         crate::PlaylistDetail,
         crate::PlaylistMedia,
+        crate::ReadyCheck,
         crate::ThemeSummary,
         crate::ThemeEntry,
         crate::MediaAssetInfo,
@@ -175,6 +176,12 @@ pub fn export_all(out_dir: &Path) -> Result<Vec<String>, ExportError> {
         crate::StreamingStatus,
         crate::StartGateway,
         crate::TakeLock,
+        // Transcripts of recordings (`/api/v1/transcripts`)
+        crate::TranscriptsStatus,
+        crate::TranscriptItem,
+        crate::MakeTranscript,
+        crate::RecordingTranscript,
+        crate::TranscriptSound,
         // Cantor (`/api/v1/cantor`)
         crate::CantorStatus,
         crate::CantorState,
@@ -362,6 +369,7 @@ pub fn export_all(out_dir: &Path) -> Result<Vec<String>, ExportError> {
         crate::LinkLibrarySet,
         crate::BoxCodex,
         crate::SetBoxCodex,
+        crate::SetCodexKeep,
         crate::CollectionItems,
         crate::CollectionItem,
         crate::CollectionBoxes,

@@ -178,7 +178,12 @@ impl Host for DeskHost {
                 .item(&id)
                 .map(|i| i.title)
                 .filter(|t| !t.trim().is_empty());
-            Some(LibraryItem { id, title })
+            let transcripts = crate::transcripts::languages_kept(&lib, &id);
+            Some(LibraryItem {
+                id,
+                title,
+                transcripts,
+            })
         };
         Some(paths.iter().map(item).collect())
     }

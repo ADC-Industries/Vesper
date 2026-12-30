@@ -151,6 +151,13 @@ export default function packagesRoutes(ctx) {
             { serverId: "c0c1c2c3-1111-4222-8333-944455566677", name: "Chapel", addresses: ["http://192.0.2.10:5555"], siteServer: false, thisServer: false, online: false, lastSeen: "2026-12-03T18:20:00Z" },
           ],
           shown: self.id,
+          // Every Vesper server of the site (a playlist's "Keep downloaded" on chosen servers).
+          servers: [
+            { serverId: self.id, name: self.name, shows: self.id },
+            { serverId: "c0c1c2c3-3333-4222-8333-944455566677", name: "Chapel Booth", shows: self.id },
+            { serverId: HALL, name: "Hall (stub)", shows: HALL },
+            { serverId: "c0c1c2c3-4444-4222-8333-944455566677", name: "Youth Room" },
+          ],
         }),
         true
       );

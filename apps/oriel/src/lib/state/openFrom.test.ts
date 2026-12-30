@@ -20,6 +20,7 @@ const preview = (items: PackagePreview["items"]): PackagePreview => ({ id: "u1",
 
 const site: SiteCodexes = {
   shown: "church",
+  servers: [],
   codexes: [
     { serverId: "church", name: "Church", addresses: ["http://church:5555"], siteServer: true, thisServer: true, online: true },
     { serverId: "laptop", name: "Laptop", addresses: ["http://laptop:5555"], siteServer: false, thisServer: false, online: true },

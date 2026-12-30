@@ -20,6 +20,7 @@ pub mod sound;
 pub mod switcher;
 pub(crate) mod told;
 
+pub use machine::MachineNode;
 pub use own::{NodeState, OwnNode};
 pub use remote::RemoteNode;
 

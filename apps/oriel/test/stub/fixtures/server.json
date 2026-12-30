@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "protocolVersion": 1,
   "capabilities": [
+    "readyCheck",
     "ws",
     "commands",
     "thumbnails",

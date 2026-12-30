@@ -334,6 +334,11 @@ impl DisplayLink {
         lock(&self.status).clone()
     }
 
+    /// The display is there. (While it is away [`DisplayLink::status`] is what it said last.)
+    pub fn is_there(&self) -> bool {
+        lock(&self.out).to.is_some()
+    }
+
     /// The screen runs.
     pub fn has_screen(&self, id: ScreenId) -> bool {
         self.status().screens.iter().any(|s| s.id == id)

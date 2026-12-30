@@ -84,6 +84,22 @@ impl Server for Shared {
     fn live_items(&self) -> Vec<String> {
         live_items(self)
     }
+    fn in_use(&self) -> super::InUse {
+        in_use(self)
+    }
+    fn playlist_uses(&self) -> Vec<(model::PlaylistId, chrono::NaiveDate)> {
+        // (When they were last live, noted since before `playlist_use` was; as local days.)
+        let live = self.last_used.times().into_iter().filter_map(|(id, at)| {
+            let at = chrono::DateTime::parse_from_rfc3339(&at).ok()?;
+            Some((id, at.with_timezone(&chrono::Local).date_naive()))
+        });
+        self.playlist_use
+            .days()
+            .into_iter()
+            .chain(live)
+            .map(|(id, day)| (id.into(), day))
+            .collect()
+    }
     fn forwarded_collection(&self) -> Option<CollectionId> {
         crate::api::forwarded_collection()
     }
@@ -199,6 +215,75 @@ pub fn live_items(sh: &Shared) -> Vec<String> {
         out.push(format!("the message “{name}”"));
     }
     out
+}
+
+/// Notes the playlists used now ([`crate::playlist_use`]).
+pub fn note_playlist_use(sh: &Shared) {
+    let (state, active) = (sh.state(), sh.codex().active);
+    let live: Vec<uuid::Uuid> = [&state.slide, &state.announcements]
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.playlist)
+        .chain(state.audio_playlist)
+        .map(|p| p.playlist.0)
+        .collect();
+    let open: Vec<uuid::Uuid> = sh
+        .presence
+        .own_clients()
+        .into_iter()
+        .flat_map(|c| c.open)
+        .filter(|d| {
+            d.kind == DocumentKind::PlaylistNode
+                && d.place == protocol::PresencePlace::Show
+                && d.collection.is_none_or(|c| c == active)
+        })
+        .filter_map(|d| d.id.parse().ok())
+        .collect();
+    sh.playlist_use.look(
+        &live,
+        &open,
+        std::time::Instant::now(),
+        chrono::Local::now().date_naive(),
+    );
+}
+
+/// What is live on this box, last triggered, or open in one of its clients
+/// ([`Server::in_use`]).
+fn in_use(sh: &Shared) -> super::InUse {
+    let (state, active) = (sh.state(), sh.codex().active);
+    let mut used = super::InUse {
+        assets: [&state.media, &state.slide_media, &state.audio]
+            .into_iter()
+            .flatten()
+            .map(|m| m.asset)
+            .collect(),
+        props: state.props.clone(),
+        ..Default::default()
+    };
+    // (The position: the slide `next` goes on from, kept across clears.)
+    for s in [&state.slide, &state.announcements, &state.position]
+        .into_iter()
+        .flatten()
+    {
+        used.presentations.push(s.presentation);
+        used.playlists.extend(s.playlist.map(|p| p.playlist));
+    }
+    used.playlists
+        .extend(state.audio_playlist.map(|p| p.playlist));
+    for d in sh.presence.own_clients().into_iter().flat_map(|c| c.open) {
+        if d.collection.is_some_and(|c| c != active) {
+            continue;
+        }
+        let Ok(id) = d.id.parse::<uuid::Uuid>() else {
+            continue;
+        };
+        match d.kind {
+            DocumentKind::Presentation => used.presentations.push(id.into()),
+            DocumentKind::PlaylistNode => used.playlists.push(id.into()),
+            _ => {}
+        }
+    }
+    used
 }
 
 /// Plans re-adding one content document as it was stored ([`Server::recreate`]): a create

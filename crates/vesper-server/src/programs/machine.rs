@@ -1,5 +1,6 @@
-//! The machine's IDN Node as the desk and the switcher programs use it: each connects to it
-//! itself, where the node program says it is, and anew after that one started again.
+//! The machine's IDN Node as the desk, the display and the switcher programs use it: each
+//! connects to it itself, where the node program says it is, and anew after that one started
+//! again.
 
 use super::node::Numbered;
 use super::remote::wait;
@@ -13,9 +14,11 @@ use vesper_programs::local::Client;
 
 /// How long the node program may take to say how the Node is.
 const ASK: Duration = Duration::from_secs(2);
+/// How often [`MachineNode::keep`] looks whether the Node is another one.
+const LOOK: Duration = Duration::from_secs(2);
 
 /// The way to it.
-pub(super) struct MachineNode {
+pub struct MachineNode {
     program: Client,
     /// This program's name at it.
     name: &'static str,
@@ -71,6 +74,19 @@ impl MachineNode {
             m.node.as_ref().map(|(_, n)| n.clone()),
             m.awaited.unwrap_or(true),
         )
+    }
+
+    /// Stays connected to it for as long as this program runs, for one that does nothing with it
+    /// itself: IDN tells a connected program the site's time, which then goes with every picture
+    /// and sound it sends. (Without it a switcher can't line up the pictures with its own, and
+    /// shows some twice and others not at all.)
+    pub async fn keep(self: Arc<Self>) -> ! {
+        loop {
+            let me = self.clone();
+            // (Its answer is kept in there. Away: the next look.)
+            let _ = tokio::task::spawn_blocking(move || me.get().0.is_some()).await;
+            tokio::time::sleep(LOOK).await;
+        }
     }
 
     /// Waits for it, `limit` at most, unless there is to be none.

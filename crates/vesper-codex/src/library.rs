@@ -36,6 +36,9 @@
 //!   box hosting the Codex they are the library's own files, followed with its changes; on a
 //!   show box the cache keeps every font of the library (`pin_kinds` for [`HOLDER`],
 //!   [`super::mirror`]), and a font not copied yet is simply not there yet.
+//! - **Transcripts** of its sound and the desk's recordings are the library's own (kept beside
+//!   what they are of), made by the transcriber the server gives it
+//!   ([`MediaLibrary::set_transcriber`]), only when a person asks.
 //! - **Originals** (an imported PowerPoint deck's own file, kept beside what it became): an
 //!   item of kind `document` in the [`ORIGINALS_FOLDER`] folder, attached to the import's first
 //!   new picture with the role [`ORIGINAL_ROLE`] (IDN's `attach`: it goes into the trash and
@@ -307,8 +310,8 @@ pub struct MediaLibrary {
     state: RwLock<State>,
     /// Item ID → its file, as last looked at.
     items: RwLock<HashMap<String, ItemFile>>,
-    /// The items a restore brings back first, as asked ([`MediaLibrary::bring_first`]).
-    first: std::sync::Mutex<Vec<String>>,
+    /// The items to come first ([`MediaLibrary::bring_first`], [`MediaLibrary::bring_next`]).
+    turns: std::sync::Mutex<Turns>,
     /// Merged ID → the ID of the item it was merged into (IDN's merge: a dropped copy's ID
     /// answers as the kept item for ever), as last looked at.
     aliases: RwLock<HashMap<String, String>>,
@@ -339,6 +342,43 @@ pub struct MediaLibrary {
     fonts: RwLock<Vec<FontItem>>,
     /// Where their files on this box go when they change.
     font_sink: OnceLock<FontSink>,
+    /// What writes the library's sound out ([`MediaLibrary::set_transcriber`]).
+    transcriber: OnceLock<Arc<dyn idn_library::Transcriber>>,
+}
+
+/// A show box asks IDN's cache for this many of the planned items at a time: it copies the items
+/// asked for before the pinned ones, but says no order among them. One on its way and one
+/// waiting; a cue's item then waits for at most these.
+const PLANNED_AT_ONCE: usize = 2;
+
+/// Whose turn it is to be copied here.
+#[derive(Default)]
+struct Turns {
+    /// Asked for by people (an opened playlist, a cue), the newest first, until they are here.
+    asked: Vec<String>,
+    /// The upcoming, marked and recently used playlists', in order (a restore; a show box is told anew every
+    /// second).
+    planned: Vec<String>,
+    /// The order IDN was last given for a restore.
+    sent: Vec<String>,
+    /// The planned items a show box's cache was asked for.
+    wanted: Vec<String>,
+}
+
+impl Turns {
+    /// People asked for `ids`: before what was asked for earlier.
+    fn ask(&mut self, ids: &[String]) {
+        self.asked.retain(|a| !ids.contains(a));
+        self.asked.splice(0..0, ids.iter().cloned());
+    }
+}
+
+/// The item is on its way, or waits for its turn.
+fn pending(cache: &Cache, id: &str) -> bool {
+    matches!(
+        cache.state(id),
+        ItemState::Fetching { .. } | ItemState::Waiting
+    )
 }
 
 /// Sets and items' data the library's feed told changed ([`MediaLibrary::take_changed`]).
@@ -393,7 +433,7 @@ impl MediaLibrary {
         Arc::new(MediaLibrary {
             state: RwLock::new(State::Closed),
             items: RwLock::new(HashMap::new()),
-            first: std::sync::Mutex::new(Vec::new()),
+            turns: std::sync::Mutex::default(),
             aliases: RwLock::new(HashMap::new()),
             used: RwLock::new(HashMap::new()),
             stop: Arc::new(AtomicBool::new(false)),
@@ -409,6 +449,7 @@ impl MediaLibrary {
             sets_in_use: std::sync::atomic::AtomicUsize::new(0),
             fonts: RwLock::new(Vec::new()),
             font_sink: OnceLock::new(),
+            transcriber: OnceLock::new(),
         })
     }
 
@@ -420,6 +461,15 @@ impl MediaLibrary {
             && let Some(s) = self.font_sink.get()
         {
             s(files);
+        }
+    }
+
+    /// What makes the transcripts of the library's sound when a person asks for one (the
+    /// server's, once): given to the library open now and at every later opening.
+    pub fn set_transcriber(&self, t: Arc<dyn idn_library::Transcriber>) {
+        let _ = self.transcriber.set(t.clone());
+        if let Some(server) = self.server() {
+            server.set_transcriber(Some(t));
         }
     }
 
@@ -494,6 +544,9 @@ impl MediaLibrary {
                 *write(&self.items) = items;
                 *write(&self.aliases) = aliases;
                 *write(&self.state) = State::Open(server.clone());
+                if let Some(t) = self.transcriber.get() {
+                    server.set_transcriber(Some(t.clone()));
+                }
                 self.refresh_fonts(&server);
                 let (me, weak) = (Arc::downgrade(self), Arc::downgrade(&server));
                 let spawned = std::thread::Builder::new()
@@ -1018,6 +1071,8 @@ impl MediaLibrary {
         }
         let was_remote = self.is_remote();
         *write(&self.state) = State::Remote(cache);
+        // (Another cache: nothing is asked of it yet.)
+        *crate::lock(&self.turns) = Turns::default();
         // (A show box's fonts come from its mirror; another Codex's are another list.)
         if !was_remote {
             self.set_fonts(Vec::new());
@@ -1047,6 +1102,7 @@ impl MediaLibrary {
             return true;
         }
         cache.want(id);
+        crate::lock(&self.turns).ask(&[id.to_string()]);
         false
     }
 
@@ -1060,19 +1116,64 @@ impl MediaLibrary {
                     cache.want(id);
                 }
             }
+            crate::lock(&self.turns).ask(ids);
             return;
         }
-        let Some(server) = self.server() else { return };
-        // IDN forgets the earlier list with each new one: it is kept here.
-        let mut first = crate::lock(&self.first);
-        let mut now: Vec<String> = Vec::new();
-        for id in ids.iter().chain(first.iter()) {
-            let id = self.canonical(id);
-            if !now.contains(&id) && self.item(&id).is_some_and(|f| f.coming) {
-                now.push(id);
+        if !self.is_open() {
+            return;
+        }
+        let mut t = crate::lock(&self.turns);
+        t.ask(ids);
+        self.send_turns(&mut t);
+    }
+
+    /// The files of items `ids` (the upcoming, marked and recently used playlists', [`super::keep`]) come in
+    /// this order right after those people asked for ([`MediaLibrary::bring_first`]), before the
+    /// others. Call it again as they arrive: a show box's cache is asked for a few at a time.
+    pub fn bring_next(&self, ids: &[String]) {
+        let mut t = crate::lock(&self.turns);
+        let Some(cache) = self.cache() else {
+            t.planned = ids.to_vec();
+            self.send_turns(&mut t);
+            return;
+        };
+        t.asked.retain(|id| pending(&cache, id));
+        t.wanted.retain(|id| pending(&cache, id));
+        if !t.asked.is_empty() {
+            return;
+        }
+        let next = ids
+            .iter()
+            .filter(|id| pending(&cache, id) || cache.state(id) == ItemState::NotLocal)
+            .take(PLANNED_AT_ONCE);
+        for id in next {
+            if !t.wanted.contains(id) {
+                cache.want(id);
+                t.wanted.push(id.clone());
             }
         }
-        if *first == now {
+    }
+
+    /// Tells IDN the order of a restore's items: those asked for, then the planned ones. (IDN
+    /// forgets the earlier list with each new one: it is kept here.)
+    fn send_turns(&self, t: &mut Turns) {
+        let Some(server) = self.server() else { return };
+        let coming = |ids: &[String]| -> Vec<String> {
+            ids.iter()
+                .map(|id| self.canonical(id))
+                .filter(|id| self.item(id).is_some_and(|f| f.coming))
+                .collect()
+        };
+        let mut seen = HashSet::new();
+        t.asked = coming(&t.asked);
+        t.asked.retain(|id| seen.insert(id.clone()));
+        let mut now = t.asked.clone();
+        now.extend(
+            coming(&t.planned)
+                .into_iter()
+                .filter(|id| seen.insert(id.clone())),
+        );
+        if t.sent == now {
             return;
         }
         if !now.is_empty()
@@ -1081,7 +1182,7 @@ impl MediaLibrary {
             // The restore ended meanwhile.
             tracing::debug!("media first: {e}");
         }
-        *first = now;
+        t.sent = now;
     }
 
     /// A restore from a backup is bringing items' files back.
@@ -1759,6 +1860,11 @@ mod tests {
             turns.is_sorted_by(|a, b| a < b),
             "newest asked first: {turns:?}"
         );
+        // The planned ones come after those asked for, whichever was said first.
+        lib.bring_first(std::slice::from_ref(one));
+        lib.bring_next(&[two.clone(), three.clone()]);
+        let turns = ["one.png", "three.png", "two.png"].map(|p| srv.coming_turn(p));
+        assert!(turns.is_sorted_by(|a, b| a < b), "asked first: {turns:?}");
 
         for (path, time, _) in &expected.times {
             let part = to.join(format!(".{path}.part"));

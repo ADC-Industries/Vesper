@@ -12,7 +12,7 @@ const codex = (serverId: string, name: string, extra: Partial<SiteCodex> = {}): 
   ...extra,
 });
 
-const site = (shown: string | null, ...codexes: SiteCodex[]): SiteCodexes => ({ codexes, ...(shown ? { shown } : {}) });
+const site = (shown: string | null, ...codexes: SiteCodex[]): SiteCodexes => ({ codexes, servers: [], ...(shown ? { shown } : {}) });
 
 describe("site Codexes", () => {
   it("knows the Codex the library is on: the one the server shows, else its own", () => {

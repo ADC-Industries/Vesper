@@ -1,7 +1,7 @@
 //! Live network video sources (see [`crate::live_sources`]): the list and bin thumbnails.
 
 use super::*;
-use crate::wire::{Ask, Jpeg};
+use crate::wire::{Ask, Jpeg, Sources};
 use protocol::LiveSourceList;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -11,8 +11,8 @@ pub(super) fn routes() -> Router<AppState> {
 }
 
 async fn sources(State(app): State<AppState>) -> ApiResult<LiveSourceList> {
-    let sources = app.shared.display.ask(Ask::Sources).await?;
-    ok(LiveSourceList { sources })
+    let now: Sources = app.shared.display.ask(Ask::Sources).await?;
+    ok(LiveSourceList { sources: now.list })
 }
 
 #[derive(serde::Deserialize)]

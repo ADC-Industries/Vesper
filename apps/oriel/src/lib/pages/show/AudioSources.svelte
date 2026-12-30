@@ -1,6 +1,6 @@
 <script lang="ts">
   // The bottom bin's Audio tab, left side: audio bins and audio playlists (the one playing is
-  // marked). Right-click a playlist for New / Rename / Delete; audio files dragged from a bin
+  // marked). Right-click a playlist for New / Rename / Date and Downloads / Delete; audio files dragged from a bin
   // drop onto a playlist here.
   import ListMusic from "lucide-svelte/icons/list-music";
   import Music from "lucide-svelte/icons/music";
@@ -11,6 +11,7 @@
   import { useLive } from "../../live";
   import { drag } from "../../dnd.svelte";
   import { audioPlaylists, type AudioSource } from "./audio";
+  import { findTreeNode } from "../../deletes";
 
   const live = useLive();
   const audio = live.audio;
@@ -44,6 +45,7 @@
         { type: "item", id: "new", label: "New Audio Playlist…", run: () => void mediaState.newAudioPlaylist() },
         { type: "separator" },
         { type: "item", id: "rename", label: "Rename…", run: () => void mediaState.renameAudioPlaylist(p.id, p.name) },
+        { type: "item", id: "date-downloads", label: "Date and Downloads…", run: () => (shell.playlistSettings = findTreeNode(session.playlistTree, p.id)) },
         { type: "item", id: "delete", label: "Delete", run: () => void session.deletePlaylist(p.id, p.name, false) },
       ],
     };

@@ -702,7 +702,8 @@ impl Link {
     }
 
     /// A box said hello: noted (Oriels are told when it is new or what it shows changed).
-    fn note_seen(&self, from: &Peer, req: &HelloRequest) {
+    /// Whether it is news.
+    fn note_seen(&self, from: &Peer, req: &HelloRequest) -> bool {
         let mut m = crate::lock(&self.seen);
         m.retain(|_, b| b.at.elapsed() < LISTED_FOR);
         let news = m.get(&from.fingerprint).is_none_or(|o| {
@@ -722,6 +723,7 @@ impl Link {
         if news {
             self.boxes_changed.store(true, Ordering::Relaxed);
         }
+        news
     }
 
     /// The server stops: no more serving or pushing.
@@ -1049,7 +1051,11 @@ impl CodexHandler {
         // (Only the site's server keeps the boxes' choices; another box serving its own Codex
         // to a box that shows it answers `site`, which that box doesn't read.)
         let follow = if super::site_codexes::is_site_server(sh) {
-            link.note_seen(from, &req);
+            if link.note_seen(from, &req)
+                && let Some(own) = &req.own
+            {
+                super::site_codexes::remember(sh, &from.fingerprint, own);
+            }
             super::site_codexes::follow_of(sh, &from.fingerprint)
         } else {
             (model::CodexFollow::Site, None)

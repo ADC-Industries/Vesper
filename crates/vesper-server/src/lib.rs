@@ -131,9 +131,11 @@ pub mod machine;
 pub mod media_worker;
 pub mod mosaic;
 pub mod own_address;
+pub mod playlist_use;
 pub mod presence;
 pub mod preview;
 pub mod programs;
+pub mod ready;
 pub mod releases;
 pub mod remote_compat;
 pub mod service_on;
@@ -142,6 +144,7 @@ pub mod signage;
 pub mod switcher_link;
 pub mod themes;
 pub mod thumbs;
+pub mod transcripts;
 mod transept_host;
 pub mod translate;
 pub mod updates;
@@ -258,6 +261,8 @@ pub struct ServerConfig {
     /// How live captions' speech engine runs: the program whisper runs in (see
     /// [`captions::CaptionsOptions`]; the `vesper` binary passes itself).
     pub captions: captions::CaptionsOptions,
+    /// How transcripts of recordings are made (see [`transcripts`]).
+    pub transcripts: transcripts::TranscriptsOptions,
     /// What makes the IDN doctor report of `GET /api/v1/diagnostics/idn` (`None`: IDN's checks
     /// on this machine, [`idn_doctor::run_checks`]; tests pass a synthetic report).
     pub idn_doctor: Option<idn_doctor::DoctorRun>,
@@ -308,6 +313,7 @@ impl ServerConfig {
             slide_pictures: pptx_import::render::Renderer::Auto,
             translation: translate::TranslateOptions::default(),
             captions: captions::CaptionsOptions::default(),
+            transcripts: transcripts::TranscriptsOptions::default(),
             idn_doctor: None,
             launcher_api: format!("http://{}", vesper_launcher::config::DEFAULT_LISTEN),
             cantor_phone_port: protocol::CANTOR_PHONE_PORT,
@@ -407,10 +413,14 @@ pub struct Shared {
     pub video_durations: Mutex<std::collections::HashMap<PathBuf, Option<f64>>>,
     /// Who has what open, and the edit locks (see [`presence`]).
     pub presence: presence::Presence,
+    /// Transcripts of recordings (see [`transcripts`]).
+    pub transcripts: transcripts::Hub,
     /// CCLI song usage (see [`ccli`]).
     pub ccli: ccli::CcliLog,
     /// When this server last showed each presentation and playlist live (see [`last_used`]).
     pub last_used: last_used::LastUsed,
+    /// The days each playlist was used here (see [`playlist_use`]).
+    pub playlist_use: playlist_use::PlaylistUse,
     /// When a client last put something live ([`service_on`]).
     pub cues: service_on::Cues,
     /// The site's update channel and its Launchers (see [`updates`]).
@@ -943,6 +953,7 @@ impl RunningServer {
             sh.codex_link.stop();
             sh.site.shutdown();
             sh.codex_member.stop();
+            sh.transcripts.stop();
             sh.library.stop();
             sh.cantor.stop();
         })
@@ -992,6 +1003,7 @@ impl Drop for RunningServer {
             side.finish();
             sh.mirror.stop();
             sh.codex_link.stop();
+            sh.transcripts.stop();
             sh.library.stop();
             if let Some(ad) = mdns {
                 ad.stop();
@@ -1238,8 +1250,10 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         shadow: Default::default(),
         video_thumbs: Mutex::new(thumbs::BytesLru::new(32 << 20)),
         video_durations: Mutex::new(Default::default()),
+        transcripts: transcripts::Hub::new(&data.root, &config.transcripts, &config.captions),
         ccli: ccli::CcliLog::new(&config.data_dir),
         last_used: last_used::LastUsed::new(&config.data_dir),
+        playlist_use: playlist_use::PlaylistUse::new(&config.data_dir),
         cues: service_on::Cues::default(),
         cloud_restore: cloud_restore::CloudRestore::load(&config.data_dir),
         translate: translate::Translation::new(&data.root, &config.translation),
@@ -1283,6 +1297,7 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         }
         desk_link::DeskLink::There(d) => d.bind(&shared),
     }
+    shared.transcripts.bind(&shared);
     if let Some(look) = initial
         .look
         .and_then(|id| data.looks.iter().find(|l| l.id == id))
@@ -1726,7 +1741,8 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     // A lost server restored here: its media, once the server started as it.
     tokio::spawn(cloud_restore::run(shared.clone(), stx.subscribe()));
 
-    // The site's transfers to and from storage are paused while a service is on.
+    // The site's transfers to and from storage are paused while a service is on; the playlists
+    // used are noted.
     let sh = shared.clone();
     let mut stop_service = stx.subscribe();
     tokio::spawn(async move {
@@ -1737,7 +1753,13 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
             }
             let sh = sh.clone();
             let told = tokio::task::spawn_blocking(move || {
+                codex::server::note_playlist_use(&sh);
                 let restoring = sh.library.restoring();
+                // (A restore started on the Site page too: its order, looked at again as
+                // playlists change and days pass.)
+                if restoring {
+                    codex::keep::restore_order(&*sh);
+                }
                 sh.site.service_on(service_on::on(&sh), restoring);
             });
             if let Err(e) = told.await {

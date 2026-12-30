@@ -545,6 +545,18 @@ impl Site {
         Ok(b)
     }
 
+    /// How the site's scheduled backups and cloud copies stand, for the "Check Ready"
+    /// check: `None` when this server doesn't run the site. Not for answers as it is (its
+    /// texts are the admins'), and without the backup program's check, which may read the
+    /// whole program. Blocking.
+    pub fn backups_stand(&self) -> Option<CloudBackup> {
+        let h = self.cloud_handle().ok()?;
+        let st = h.backups_status().ok()?;
+        let mut b = backup_from_idn(&st["cloud"], &self.machine_names(), CloudProgram::default());
+        b.site_backups = site_backups_from_idn(&st["backups"]);
+        Some(b)
+    }
+
     /// Whether the storage location `id` is reached through rclone (IDN's own code reaches a
     /// folder and S3 storage).
     fn needs_program(&self, id: &str) -> bool {

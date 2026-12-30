@@ -48,6 +48,15 @@ impl DeskLink {
         }
     }
 
+    /// The desk records (as last heard while its program is away: one that crashed records on
+    /// as it starts again).
+    pub fn is_recording(&self) -> bool {
+        match self {
+            DeskLink::Here(c) => c.is_recording(),
+            DeskLink::There(d) => (lock(&d.known).told.as_ref()).is_some_and(|t| t.desk.recording),
+        }
+    }
+
     /// The show's cue, which happened at `at`.
     pub fn show_cue(&self, cue: &ShowCue, at: Instant) {
         match self {

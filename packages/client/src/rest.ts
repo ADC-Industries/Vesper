@@ -79,6 +79,7 @@ import type {
   PlaylistDetail,
   PlaylistMedia,
   PlaylistTreeNode,
+  ReadyCheck,
   Presentation,
   PresentationSummary,
   Screen,
@@ -356,6 +357,8 @@ export class RestClient {
   playlistMedia = (id: string) => this.get<PlaylistMedia>(`/playlists/${id}/media`);
   /** The same, after asking for them before the rest of what is still to be copied there. */
   playlistMediaFirst = (id: string) => this.request<PlaylistMedia>("POST", `/playlists/${id}/media/first`);
+  /** The "Check Ready" check: what would go wrong with the playlist in a service. */
+  readyCheck = (id: string) => this.request<ReadyCheck>("POST", `/playlists/${id}/ready-check`);
   looks = () => this.get<Look[]>("/looks");
   // Looks (crates/protocol/README.md "Looks"): documents with revisions; edits send If-Match.
   look = (id: string) => this.get<LookEntry>(`/looks/${id}`);

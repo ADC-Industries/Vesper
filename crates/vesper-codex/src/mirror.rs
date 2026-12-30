@@ -33,8 +33,10 @@
 //! collection). The Codex down: the box keeps showing what it has and says so in its status.
 //!
 //! **Media** through IDN's library cache (`library::cache::Cache`): every library item the
-//! box's playlists and media bins use is pinned (recomputed after changes); anything else is
-//! wanted when a cue that uses it is triggered. An item not here yet is `copying`: the cue
+//! box's playlists and media bins use is pinned (looked at every second; with the box's setting
+//! [`model::CodexKeep::Upcoming`] only the upcoming, marked and recently used playlists', the
+//! bins' and what is live or open), the former copied first ([`super::keep`]); anything
+//! else is wanted when a cue that uses it is triggered. An item not here yet is `copying`: the cue
 //! behaves like missing media (the render never blocks). IDN evicts unpinned copies over the
 //! cap ([`super::CodexOptions::cache_bytes`]).
 //!
@@ -1433,31 +1435,95 @@ pub fn playlist_item_assets(
     }
 }
 
-/// The library items the box's playlists and media bins use: the media they trigger, and the
-/// media of the presentations they hold.
-pub fn scheduled_items(c: &crate::data::CollectionContent) -> BTreeSet<String> {
-    let mut assets = HashSet::new();
-    let mut presentations = HashSet::new();
-    for node in c.playlists.values() {
-        if let PlaylistNodeKind::Playlist { items, .. } = &node.kind {
-            for it in items {
-                // (Each presentation once, however many playlists hold it.)
-                if let PlaylistItemKind::Presentation { presentation, .. } = &it.kind
-                    && !presentations.insert(presentation.id)
-                {
-                    continue;
-                }
-                assets.extend(playlist_item_assets(c, it));
+/// Library items gathered in order, each once.
+#[derive(Default)]
+struct Gathered {
+    items: Vec<String>,
+    seen: HashSet<String>,
+    /// (Each presentation once, however many playlists hold it.)
+    presentations: HashSet<model::PresentationId>,
+}
+
+impl Gathered {
+    fn assets(
+        &mut self,
+        c: &crate::data::CollectionContent,
+        assets: impl IntoIterator<Item = model::MediaAssetId>,
+    ) {
+        let mut assets: Vec<_> = assets.into_iter().collect();
+        assets.sort_by_key(|a| a.0);
+        for id in assets.into_iter().filter_map(|a| library_item(c, a)) {
+            if self.seen.insert(id.clone()) {
+                self.items.push(id);
             }
         }
     }
-    for b in c.media_bins.iter() {
-        assets.extend(named_assets(&b));
+
+    fn playlist_items<'a>(
+        &mut self,
+        c: &crate::data::CollectionContent,
+        items: impl IntoIterator<Item = &'a model::PlaylistItem>,
+    ) {
+        for it in items {
+            if let PlaylistItemKind::Presentation { presentation, .. } = &it.kind
+                && !self.presentations.insert(presentation.id)
+            {
+                continue;
+            }
+            self.assets(c, playlist_item_assets(c, it));
+        }
     }
-    assets
-        .into_iter()
-        .filter_map(|a| library_item(c, a))
-        .collect()
+
+    fn playlists(&mut self, c: &crate::data::CollectionContent, ids: &[model::PlaylistId]) {
+        for id in ids {
+            if let Some(PlaylistNodeKind::Playlist { items, .. }) =
+                c.playlists.get(id).map(|n| &n.kind)
+            {
+                self.playlist_items(c, items);
+            }
+        }
+    }
+}
+
+/// The library items the playlists `ids` use, in their order: the media they trigger, and the
+/// media of the presentations they hold.
+pub fn playlist_items(
+    c: &crate::data::CollectionContent,
+    ids: &[model::PlaylistId],
+) -> Vec<String> {
+    let mut g = Gathered::default();
+    g.playlists(c, ids);
+    g.items
+}
+
+/// The library items of the playlists `kept`, those to come first in front (how many), and of
+/// the media bins.
+fn scheduled_items(
+    c: &crate::data::CollectionContent,
+    kept: &super::keep::Kept,
+) -> (Vec<String>, usize) {
+    let mut g = Gathered::default();
+    g.playlists(c, &kept.first);
+    let first = g.items.len();
+    g.playlists(c, &kept.rest);
+    for b in c.media_bins.iter() {
+        g.assets(c, named_assets(&b));
+    }
+    (g.items, first)
+}
+
+/// The library items of what is live or open on this box.
+fn items_in_use(c: &crate::data::CollectionContent, used: &super::InUse) -> Vec<String> {
+    let mut g = Gathered::default();
+    g.assets(c, used.assets.iter().copied());
+    for p in used.presentations.iter().filter_map(|p| c.presentation(*p)) {
+        g.assets(c, c.presentation_assets(p));
+    }
+    for p in c.props.iter().filter(|p| used.props.contains(&p.id)) {
+        g.assets(c, named_assets(p));
+    }
+    g.playlists(c, &used.playlists);
+    g.items
 }
 
 /// The library item of asset `a`, when that is where it is.
@@ -1518,13 +1584,9 @@ pub fn playlist_media(
 /// Brings the media of playlist items `items` to this box before the rest, in their order.
 /// Blocking.
 pub fn playlist_media_first(c: &crate::data::CollectionContent, items: &[model::PlaylistItem]) {
-    let mut ids = Vec::new();
-    for it in items.iter().filter(|i| i.enabled) {
-        let mut assets: Vec<_> = playlist_item_assets(c, it).into_iter().collect();
-        assets.sort_by_key(|a| a.0);
-        ids.extend(assets.into_iter().filter_map(|a| library_item(c, a)));
-    }
-    c.library.bring_first(&ids);
+    let mut g = Gathered::default();
+    g.playlist_items(c, items.iter().filter(|i| i.enabled));
+    c.library.bring_first(&g.items);
 }
 
 /// The mirror's loop (see the module docs).
@@ -2611,9 +2673,11 @@ impl Mirror {
         });
     }
 
-    /// Pins the items the shown collection's playlists and bins use (when they changed), as
-    /// holder `vesper-codex` ([`super::library::HOLDER`]). (Pins of the holder `""` an
-    /// earlier release made are let go of.)
+    /// Pins the items the shown collection's kept playlists and its bins use (when they
+    /// changed), as holder `vesper-codex` ([`super::library::HOLDER`]), and has those of the
+    /// upcoming, marked and recently used playlists copied first ([`super::keep`]). A box that doesn't keep
+    /// every playlist also pins what is live or open on it, so that never goes to make room.
+    /// (Pins of the holder `""` an earlier release made are let go of.)
     fn pin(&self, sh: &Shared) {
         let config = sh.codex().config.clone();
         if config.role != CodexRole::Client {
@@ -2622,20 +2686,30 @@ impl Mirror {
         let Some(cache) = crate::lock(&self.linked).cache.clone() else {
             return;
         };
-        let items = scheduled_items(&sh.data().content);
-        let mut l = crate::lock(&self.linked);
-        if l.pins == items && l.pins_set {
-            return;
+        let data = sh.data();
+        let kept = super::keep::now(sh, &data.content, config.keep);
+        let (scheduled, first) = scheduled_items(&data.content, &kept);
+        let mut items: BTreeSet<String> = scheduled.iter().cloned().collect();
+        if config.keep == model::CodexKeep::Upcoming {
+            items.extend(items_in_use(&data.content, &sh.in_use()));
         }
-        let ids: Vec<String> = items.iter().cloned().collect();
-        if let Err(e) = cache.pins(super::library::HOLDER, "set", &ids) {
-            tracing::warn!("Codex mirror: the scheduled media aren't pinned: {e}");
-            return;
+        let changed = {
+            let l = crate::lock(&self.linked);
+            l.pins != items || !l.pins_set
+        };
+        if changed {
+            let ids: Vec<String> = items.iter().cloned().collect();
+            if let Err(e) = cache.pins(super::library::HOLDER, "set", &ids) {
+                tracing::warn!("Codex mirror: the scheduled media aren't pinned: {e}");
+                return;
+            }
+            let _ = cache.pins("", "set", &[]);
+            tracing::debug!(items = ids.len(), "Codex mirror: scheduled media pinned");
+            let mut l = crate::lock(&self.linked);
+            l.pins = items;
+            l.pins_set = true;
         }
-        let _ = cache.pins("", "set", &[]);
-        tracing::debug!(items = ids.len(), "Codex mirror: scheduled media pinned");
-        l.pins = items;
-        l.pins_set = true;
+        sh.library().bring_next(&scheduled[..first]);
     }
 
     /// `codexChanged` (status) when the status changed meaningfully (not on every byte).

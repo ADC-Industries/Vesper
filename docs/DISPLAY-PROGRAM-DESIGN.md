@@ -524,7 +524,7 @@ its IDN Node. Median (range) in ms since the kill:
 | **receiver: first picture, already the right one** | **2,363 (2,297–2,503)** | **2,331 (2,268–2,443)** |
 
 - **The program itself is far below the 1.5 s target**: 0.33 to 0.42 s, with no black or wrong picture first. FFmpeg's
-  probe, GPU device and fonts, feared to take a second, take about 120 ms together (84, 30, 4). The display program needs neither the Node nor the library and its
+  probe, GPU device and fonts, feared to take a second, take about 120 ms together (84, 30, 4). To start, the display program needs neither the Node nor the library and its
   documents, about 100 ms of this; opening the video takes about 125 ms.
 - **What an IDN receiver sees is not**: about 2.3 s. It reports the source lost only after about 1.2 s, though the name is
   back by then, and connects again about 1.1 s after that. No start-up work changes this. It is the receiver's

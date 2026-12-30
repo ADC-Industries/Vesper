@@ -44,6 +44,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/playlists/{id}/edits", post(edit_playlist))
         .route("/playlists/{id}/media", get(playlist_media))
         .route("/playlists/{id}/media/first", post(playlist_media_first))
+        .route("/playlists/{id}/ready-check", post(ready_check))
         .route("/playlists/{id}/duplicate", post(duplicate_playlist))
         .route("/looks", get(looks))
 }
@@ -272,6 +273,9 @@ fn tree(d: &ShowData, used: &Used) -> Vec<PlaylistTreeNode> {
                 created_at: times.created,
                 modified_at: times.modified,
                 last_used_at: purpose.and_then(|_| used.get(&n.id.0).cloned()),
+                service_date: n.service_date.clone().filter(|_| purpose.is_some()),
+                keep: Some(n.keep.clone())
+                    .filter(|k| purpose.is_some() && *k != model::KeepDownloaded::Off),
                 children: build(d, used, Some(n.id), children, seen),
             });
         }
@@ -282,6 +286,29 @@ fn tree(d: &ShowData, used: &Used) -> Vec<PlaylistTreeNode> {
 
 async fn playlists(State(app): State<AppState>) -> ApiResult<Vec<PlaylistTreeNode>> {
     ok(tree(&app.shared.data(), &app.shared.last_used.times()))
+}
+
+/// What a playlist's item is called in lists: its own name, else what it refers to.
+pub(crate) fn item_name(d: &ShowData, it: &model::PlaylistItem) -> String {
+    if let Some(n) = it.name.as_ref().filter(|n| !n.is_empty()) {
+        return n.clone();
+    }
+    match &it.kind {
+        PlaylistItemKind::Presentation {
+            presentation: l, ..
+        } => d
+            .content
+            .presentation(l.id)
+            .map(|p| p.name.clone())
+            .or_else(|| l.name.clone())
+            .unwrap_or_else(|| "Missing presentation".into()),
+        PlaylistItemKind::Media(t) => d.content.asset_name(t.asset),
+        PlaylistItemKind::Header { name, .. } => name.clone(),
+        PlaylistItemKind::VideoInput(_) => "Video input".into(),
+        PlaylistItemKind::Placeholder => "Placeholder".into(),
+        PlaylistItemKind::Unsupported { source_type, .. } => source_type.clone(),
+        PlaylistItemKind::Unknown => "Unknown item".into(),
+    }
 }
 
 async fn playlist(
@@ -309,28 +336,9 @@ async fn playlist(
                     .map(|p| summary(&d, p, &used)),
                 _ => None,
             };
-            let fallback = match &it.kind {
-                PlaylistItemKind::Presentation {
-                    presentation: l, ..
-                } => presentation
-                    .as_ref()
-                    .map(|p| p.name.clone())
-                    .or_else(|| l.name.clone())
-                    .unwrap_or_else(|| "Missing presentation".into()),
-                PlaylistItemKind::Media(t) => d.content.asset_name(t.asset),
-                PlaylistItemKind::Header { name, .. } => name.clone(),
-                PlaylistItemKind::VideoInput(_) => "Video input".into(),
-                PlaylistItemKind::Placeholder => "Placeholder".into(),
-                PlaylistItemKind::Unsupported { source_type, .. } => source_type.clone(),
-                PlaylistItemKind::Unknown => "Unknown item".into(),
-            };
             PlaylistItemDetail {
                 id: it.id,
-                display_name: it
-                    .name
-                    .clone()
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or(fallback),
+                display_name: item_name(&d, it),
                 name: it.name.clone(),
                 enabled: it.enabled,
                 kind: it.kind.clone(),
@@ -385,6 +393,15 @@ async fn playlist_media_now(
             format!("playlist {} not found", id.0),
         )),
     }
+}
+
+/// The "Check Ready" check ([`crate::ready`]).
+async fn ready_check(
+    State(app): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<protocol::ReadyCheck> {
+    let id: PlaylistId = parse_id(&id, "playlist id")?;
+    ok(crate::ready::check(&app, id).await?)
 }
 
 async fn looks(State(app): State<AppState>) -> ApiResult<Vec<model::Look>> {

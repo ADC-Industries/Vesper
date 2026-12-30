@@ -658,6 +658,9 @@ pub struct CantorRecording {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub library_id: Option<String>,
+    /// The languages it has a transcript in, of the whole or of a track (`/transcripts`).
+    #[serde(default)]
+    pub transcripts: Vec<String>,
     /// Its markers, in order of their place.
     #[serde(default)]
     pub markers: Vec<CantorMarker>,

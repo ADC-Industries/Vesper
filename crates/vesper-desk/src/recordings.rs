@@ -59,6 +59,12 @@ impl Cantor {
         lock(&self.library).clone()
     }
 
+    /// The desk is recording now.
+    pub fn is_recording(&self) -> bool {
+        let desk = lock(&self.inner).desk.clone();
+        desk.is_some_and(|d| is_recording(&d.console.state()))
+    }
+
     /// The desk's recordings, newest first, the one being made first (`problem` while the desk
     /// doesn't run), with the media library's titles and ids.
     pub fn recordings(&self) -> CantorRecordings {
@@ -163,6 +169,7 @@ impl Cantor {
                 r.title = t;
             }
             r.library_id = Some(item.id);
+            r.transcripts = item.transcripts;
         }
         true
     }
@@ -409,6 +416,7 @@ fn from_facts(
         growing: facts["growing"].as_bool().unwrap_or(false),
         peaks: false,
         library_id: None,
+        transcripts: Vec::new(),
         markers: Vec::new(),
     }
 }

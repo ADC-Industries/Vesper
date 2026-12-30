@@ -23,7 +23,8 @@
 //   an operator's, nothing set up yet), Recordings (Cantor Live: the list with waveforms, the
 //   desk recording with the time running, a soundcheck playing with a section looped at 0.75×
 //   and a channel kept live, its banner on the Console, the soundcheck's and "Load the desk"'s
-//   confirmations, a server without the media library) and
+//   confirmations, a server without the media library; a transcript asked for, being made, on
+//   its row, read beside the sound) and
 //   Config (each section; layers edited; the block size applied; an operator's), the Snapshot
 //   menu open (an admin's and an
 //   operator's; the delete confirmation), Routing for an
@@ -52,6 +53,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { picturesOf, splitRun } from "../../oriel/scripts/shotsRun.mjs";
 import { startStub } from "../../oriel/test/stub/server.mjs";
+import { transcriptsStub } from "../../oriel/test/stub/routes/transcripts.mjs";
 import { cantorControl, cantorRoutes, newRecordings, newVoice } from "../test/stub/cantor.mjs";
 import { meterFrame } from "../test/stub/cantorDesk.mjs";
 
@@ -88,7 +90,7 @@ const stub = await startStub({
   addRoutes: [(ctx) => {
     const h = routes(ctx);
     return (req, res, info) => (!withCantor && info.path === "/server" ? false : h(req, res, info));
-  }],
+  }, transcriptsStub({ recordings: { a1: "Sunday 13 December", a2: "Band rehearsal" } })],
 });
 // A fake microphone, allowed without asking, so Talk can be held in the shots.
 const browser = await chromium.launch({
@@ -306,6 +308,34 @@ await shot("recordings-load-desk-recall");
 await open({ library: false, recordings: [newRecordings()[2]] }, "#recordings", 1200);
 await step("recordings: no library", () => page.getByTestId("recordings-list").waitFor({ timeout: 3000 }));
 await shot("recordings-folder");
+// A recording's transcript: asked for, under way (also on its row), read.
+const transcripts = (body) => fetch(`${stub.url}/api/v1/__stub/transcripts`, { method: "POST", body: JSON.stringify(body) });
+await open({}, "#recordings", 1200);
+await step("recordings: transcript", async () => {
+  const row = page.getByTestId("recording-2026-12-13 09.58");
+  const dialog = page.getByTestId("transcript");
+  await transcripts({ progress: 0.43 });
+  await row.getByTestId("transcript-open").click();
+  await page.getByTestId("transcript-make").waitFor({ timeout: 3000 });
+  await dialog.getByLabel("Listen to").selectOption({ label: "Pastor" });
+  await sleep(200);
+  await shot("recordings-transcript-ask");
+  await page.getByTestId("transcript-make").click();
+  await dialog.getByText("43 %").waitFor({ timeout: 3000 });
+  await shot("recordings-transcript-making");
+  await page.keyboard.press("Escape");
+  await row.getByText("Transcript being made: 43 %").waitFor({ timeout: 3000 });
+  await shot("recordings-transcript-row");
+  await row.getByTestId("transcript-open").click();
+  await transcripts({ progress: 1 });
+  await dialog.getByText("They did not make a plan").click({ timeout: 4000 });
+  await dialog.locator(".line.here").waitFor({ timeout: 3000 });
+  await sleep(700);
+  await shot("recordings-transcript-read");
+  await dialog.getByRole("button", { name: "Pause" }).click({ timeout: 3000 });
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached", timeout: 2000 });
+});
 
 // Config ▸ Control surfaces (Cantor Live 3): off; on with a Mackie surface connected and OSC
 // listening to two tablets; an operator's.

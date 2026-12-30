@@ -280,6 +280,14 @@ pub struct PlaylistTreeNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub last_used_at: Option<String>,
+    /// The day it is used (playlists only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub service_date: Option<model::ServiceDate>,
+    /// The servers that keep its media on their disk (playlists only; absent: none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub keep: Option<model::KeepDownloaded>,
     /// Child nodes in order (folders only).
     pub children: Vec<PlaylistTreeNode>,
 }

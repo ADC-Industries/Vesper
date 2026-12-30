@@ -346,8 +346,9 @@ async fn linked_site(fx: &Fixture) -> (RunningServer, u16) {
     let server = start_with(fx, true, site).await;
     let ra = get_json_auth(server.addr, RA, None).await;
     assert_eq!(ra["status"]["running"], true, "the link runs: {ra}");
-    let port = ra["status"]["httpPort"].as_u64().expect("its port") as u16;
-    (server, port)
+    let port = ra["status"]["httpPort"].as_u64();
+    let port = port.unwrap_or_else(|| panic!("the link has no port: {ra}"));
+    (server, port as u16)
 }
 
 /// A Launcher's pairing as machine `machine`: the answer (its `linkToken`, keys).

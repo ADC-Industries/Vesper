@@ -2,7 +2,7 @@
 // slide menu, a song item's arrangement and moving playlists in the tree. Edits go through the
 // session's editor (undo), and the changed document is refetched for the sections at once.
 
-import type { PlaylistItemRef, PresentationOp, Slide } from "$protocol";
+import type { PlaylistItemDetail, PlaylistItemRef, PresentationOp, Slide } from "$protocol";
 import type { EditTarget } from "../../shell/editTargets.svelte";
 import { listClipboard, slideCopy } from "../../edit/listClipboard.svelte";
 import type { GridSlide } from "../../model";
@@ -43,6 +43,19 @@ export function activate(sec: PresSection) {
     return;
   }
   void session.openPresentation(sec.presentationId, ref);
+}
+
+/** Selects an item of the open playlist, opens its presentation and scrolls the centre to it. */
+export function selectItem(it: PlaylistItemDetail) {
+  const pl = session.playlist;
+  if (!pl) return;
+  showView.listSource = "playlist";
+  showView.selectedItemId = it.id;
+  showView.selectedPresentationId = null;
+  if (it.kind.type === "presentation" && it.presentation) void session.openPresentation(it.presentation.id, { playlist: pl.id, item: it.id });
+  else if (it.kind.type !== "header") session.open = null;
+  // After the centre switched to the playlist (when it showed a library item).
+  setTimeout(() => document.querySelector(`[data-section="item:${CSS.escape(it.id)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" }));
 }
 
 /** A click on a slide (at `step` in the play order: that occurrence of a repeated slide):

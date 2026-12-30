@@ -109,6 +109,9 @@ The server is authoritative. It holds what is live on each layer of each screen,
 - **Control and the display** (`docs/DISPLAY-PROGRAM-DESIGN.md`): the show actor decides what is live and sends each show state over one ordered connection (JSON lines on a private socket, although both still run in one process); the display side opens the players, plays, draws and says when a state is on, what plays and how the screens are. The actor waits for nothing, so a video that opens slowly holds up no other command.
 - **The bundle** (`vesper-show`, `bundle`): the show state with the documents it refers to and their resolved media paths, which is all the display gets. In debug builds and tests the **shadow check** (`shadow`) plans every screen from the full data and from the bundle and reports any difference; a test server fails when it stops with one. A new document kind that a plan reads must be added to the bundle.
 
+### Check Ready
+`POST /api/v1/playlists/{id}/ready-check` (`vesper-server/src/ready.rs`) says in plain sentences what would go wrong with a playlist in a service: its items, media, fonts and live inputs, this server's outputs, the site's display boxes, the free disk space and the backups. It reads state the server keeps already, opens no video source and shows nothing on a screen; each part is given at most 1.5 s. It runs in the control program and asks the display program only for the network sources it sees; while the display program is away, that is said in place of its outputs.
+
 ### Outputs (per screen, many-to-many)
 - **IDN Open Protocol sender (compatible with NDI®).** The only network video transport. Frames are read back from the GPU as premultiplied RGBA and handed to IDN Open Protocol, a separate, open-source (MIT/Apache-2.0) Rust library compiled into the server: there is no runtime to install. An output binding with transport `idn` (`{ "type": "idn", "sourceName", "groups" }`) appears to compatible receivers as `"HOST (sourceName)"`, with embedded program audio. Each screen can have several. Source names are unique among the server's IDN outputs. Details: `crates/output/README.md`; manual checks against third-party gear: `docs/INTEROP-CHECKLIST.md`. NDI® is a registered trademark of Vizrt NDI AB; neither this project nor the library is affiliated with or endorsed by Vizrt.
   - **Capacity today:** the library encodes in software, about **1.8 CPU cores per 1080p30 stream**. Plan on about **2 outputs per mini PC** until the library's encoder improvements land; measure with `cargo run --release -p output --example idn_soak`.
@@ -160,6 +163,15 @@ socket. Vesper's program sound is fed into the desk in process (the pair "Vesper
 the disk for recordings getting full, its files not saved, a failed plugin) is in Cantor's status, which Cantor | Live shows on every
 page; a stopped recording is also a notice to every client. Plugins run in IDN's plugin host, a process of its own that is `vesper` itself (`vesper --idn-helper idn-plugin-host`, `docs/PACKAGING.md`). The plan:
 `docs/CANTOR-PLAN.md`.
+
+### Transcripts of recordings
+A sound or desk recording in the media library is written out as text when a person asks
+(`vesper-server/src/transcripts.rs`, `/api/v1/transcripts`): IDN's library keeps the jobs and the
+transcripts, IDN's transcriber runs whisper in the captions worker (a child of the control program,
+lowest priority, CPU only: never in the desk program), and Vesper holds its sound back while a
+service is on, the desk or a screen records, or live captions listen (what the other programs said
+last, also while one is away). The apps share `TranscriptDialog` (`packages/ui`) and its data
+(`packages/client`).
 
 ### Storage
 Everything lives in one data folder on the server. To back up a church, copy that folder.
@@ -220,6 +232,8 @@ data/
     collections/<id>/history/<kind>/<id>/   earlier versions of presentations and playlists;
                                             a theme's, macro's or library's last 20 copies
                                             (themes' and libraries' restorable as versions)
+    site-servers.json         on the site's server: the site's Vesper servers it has heard from
+                              (ID and name), to choose from for "Keep downloaded"
     bin-sets.json             the bins' record: each collection's, folder's and bin's set
     trash/ trash.jsonl        deleted documents (30 days), with what a delete moved out
     library/                  the Codex's media library: IDN's site media library (items with
@@ -235,6 +249,8 @@ data/
                               state.json {codexId, seq})
     media/                    IDN's library cache: the media its playlists and bins use, and
                               what was triggered (size-capped, 32 GiB by default)
+  reports/                    CCLI song usage; when things were last live here (last-used.jsonl);
+                              the days each playlist was used here (playlist-use.jsonl)
   codex-import/               uploaded Codex exports waiting for their import (an hour)
   codex-packages/             Vesper packages made for download and uploaded for import (an
                               hour), and their staging while one is applied
@@ -280,7 +296,13 @@ contents records what moved where with its trash entry; the restore can put thos
 Codex puts its own Codex to sleep (kept intact; leaving the site wakes it) and shows a copy of one
 of the site's collections, kept in step over IDN's `channel/1` (the Codex pushes changes; the box
 also polls; a resync compares SHA-256s). Media the box's playlists and bins use are copied to it
-ahead of time through IDN's library cache; others when triggered. Live output plays only from local
+ahead of time through IDN's library cache; others when triggered. One rule (`codex::keep`) says
+which come first: playlists dated from today to 14 days ahead (soonest first) and yesterday's, then
+those marked "Keep downloaded" for this server, then those used on it in the last 14 days
+(`playlist_use`), then the rest. A box with a small disk can keep only the first three and the bins
+(`CodexConfig.keep: upcoming`; `all` by default); what is live or open on it stays too. A restore
+brings files back in the same order, after an open playlist's. A server that hosts its Codex has
+every file and removes none. Live output plays only from local
 disk: a file not copied yet behaves like missing media. Content edits on a show box are written
 through to the Codex (forwarded over the link as the client sent them, run there as a local REST
 write; the box's copy takes the change before it answers); while the Codex can't be reached they

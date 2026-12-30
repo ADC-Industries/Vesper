@@ -24,7 +24,7 @@ use crate::show::{Continue, LiveMedia, ShowState};
 use crate::sound::{LiveAudio, PlaySource, params_of};
 use crate::timers::Clock;
 use crate::wire::{
-    Ask, FromDisplay, Jpeg, Meters, Numbers, PlayNow, Show, Status, ToDisplay, TransportOp,
+    Ask, FromDisplay, Jpeg, Meters, Numbers, PlayNow, Show, Sources, Status, ToDisplay, TransportOp,
 };
 use crate::{element_video, engine, live_sound, lock};
 use model::Layer;
@@ -1102,6 +1102,7 @@ fn status(d: &DisplaySide) -> Status {
         sound: d.sound.now(),
         inputs: d.sound.inputs.devices_now(),
         captions: d.captions.state(),
+        captions_listen: d.captions.listens(),
     }
 }
 
@@ -1136,7 +1137,10 @@ fn reply(d: &Arc<DisplaySide>, ask: Ask) -> Result<Value, ApiError> {
                 .collect::<Vec<_>>();
             json(list)
         }
-        Ask::Sources => json(d.live_sources.list()),
+        Ask::Sources => json(Sources {
+            list: d.live_sources.list(),
+            settling: d.live_sources.settling(),
+        }),
         Ask::SourcePicture { source, width } => {
             let Some(f) = d.live_sources.thumbnail(&source) else {
                 return json(None::<Jpeg>);

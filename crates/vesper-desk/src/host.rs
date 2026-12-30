@@ -66,6 +66,9 @@ pub struct LibraryItem {
     pub id: String,
     /// Its title there (`None`: the library has no more than its id yet).
     pub title: Option<String>,
+    /// The languages it has a transcript in, of the whole or of a track.
+    #[serde(default)]
+    pub transcripts: Vec<String>,
 }
 
 /// What the desk needs of its server (see the module docs).

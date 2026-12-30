@@ -25,7 +25,7 @@
 
 use crate::Shared;
 use model::{CodexFollow, CodexLink};
-use protocol::{ApiError, BoxCodex, ErrorCode, SiteCodex, SiteCodexes};
+use protocol::{ApiError, BoxCodex, ErrorCode, SiteCodex, SiteCodexes, SiteServer};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -272,6 +272,97 @@ pub fn own_offer(sh: &Shared) -> super::link::OwnCodex {
     }
 }
 
+/// This server in the list of the site's.
+fn own_server(sh: &Shared, own: &SiteCodex) -> SiteServer {
+    let config = &sh.codex().config;
+    SiteServer {
+        server_id: own.server_id.clone(),
+        name: own.name.clone(),
+        shows: (config.role == model::CodexRole::Host).then(|| own.server_id.clone()),
+    }
+}
+
+/// `codex/site-servers.json` on the site's server: the Vesper servers that ever said hello to
+/// its Codex, by fingerprint, so one that is switched off is still known.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+struct KnownServers(BTreeMap<String, KnownServer>);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KnownServer {
+    server_id: String,
+    name: String,
+}
+
+fn known_path(sh: &Shared) -> PathBuf {
+    sh.codex().layout.codex().join("site-servers.json")
+}
+
+fn known(sh: &Shared) -> KnownServers {
+    std::fs::read(known_path(sh))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// The box `fingerprint` said hello, its own Codex `own` new or changed: noted.
+pub fn remember(sh: &Shared, fingerprint: &str, own: &super::link::OwnCodex) {
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _g = crate::lock(&WRITING);
+    let mut k = known(sh);
+    let now = KnownServer {
+        server_id: own.server_id.clone(),
+        name: own.name.clone(),
+    };
+    if now.server_id.is_empty() || k.0.get(fingerprint) == Some(&now) {
+        return;
+    }
+    // (A server reinstalled as itself joins with a new fingerprint.)
+    k.0.retain(|_, s| s.server_id != now.server_id);
+    k.0.insert(fingerprint.to_string(), now);
+    let saved = serde_json::to_vec_pretty(&k)
+        .map_err(anyhow::Error::from)
+        .and_then(|b| crate::store::write_atomic(&known_path(sh), &b));
+    if let Err(e) = saved {
+        tracing::warn!("Codex: noting the site's servers: {e:#}");
+    }
+}
+
+/// The site's Vesper servers, as its server knows them: `own` (its own), then the machines of
+/// the site that said hello, by name.
+fn servers(sh: &Shared, own: &SiteCodex) -> Vec<SiteServer> {
+    let in_site: std::collections::HashSet<String> = sh
+        .site()
+        .handle()
+        .map(|h| {
+            h.authority()
+                .devices()
+                .iter()
+                .filter(|d| !d.revoked)
+                .map(|d| d.fingerprint.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let seen = sh.codex_link().seen_boxes();
+    let mut out: Vec<SiteServer> = known(sh)
+        .0
+        .into_iter()
+        .filter(|(f, s)| in_site.contains(f) && s.server_id != own.server_id)
+        .map(|(f, s)| SiteServer {
+            shows: seen
+                .iter()
+                .find(|(x, _)| *x == f)
+                .and_then(|(_, b)| b.shows.clone()),
+            server_id: s.server_id,
+            name: s.name,
+        })
+        .collect();
+    out.sort_by_key(|s| (s.name.to_lowercase(), s.server_id.clone()));
+    out.insert(0, own_server(sh, own));
+    out
+}
+
 /// The site's Codexes as the site's server knows them (its own first, then the boxes showing
 /// theirs, by name, then those a box is set to show that are away).
 pub fn of_site(sh: &Shared) -> SiteCodexes {
@@ -323,6 +414,7 @@ pub fn of_site(sh: &Shared) -> SiteCodexes {
     }
     let shown = Some(codexes[0].server_id.clone());
     SiteCodexes {
+        servers: servers(sh, &codexes[0]),
         codexes,
         shown,
         problem: None,
@@ -338,6 +430,7 @@ pub fn list(sh: &Shared) -> SiteCodexes {
     if !sh.site().has_member() {
         return SiteCodexes {
             shown: Some(own.server_id.clone()),
+            servers: vec![own_server(sh, &own)],
             codexes: vec![own],
             problem: None,
         };
@@ -348,11 +441,15 @@ pub fn list(sh: &Shared) -> SiteCodexes {
         Err(e) => SiteCodexes {
             codexes: Vec::new(),
             shown: None,
+            servers: Vec::new(),
             problem: Some(e.message),
         },
     };
     for c in &mut out.codexes {
         c.this_server = c.server_id == own.server_id;
+    }
+    if !out.servers.iter().any(|s| s.server_id == own.server_id) {
+        out.servers.push(own_server(sh, &own));
     }
     let site_server = out
         .codexes

@@ -547,8 +547,8 @@ fn finish_steps(sh: &Arc<Shared>, l: &mut Left) -> Result<(), String> {
         sh.cloud_restore.forget_sign_in();
     }
     let jobs = site.restore_jobs_of(&l.from).map_err(say)?;
-    // The library first: a service needs it. (An open playlist's items go before the others:
-    // the media library asks for them.)
+    // The library first: a service needs it. (An open playlist's items go before the others,
+    // then those of the upcoming, marked and recently used playlists: the media library asks for them.)
     let mut mine: Vec<String> = jobs
         .into_iter()
         .filter(|j| (j == "library" || j.starts_with("recordings-")) && !l.done.contains(j))
@@ -566,6 +566,8 @@ fn finish_steps(sh: &Arc<Shared>, l: &mut Left) -> Result<(), String> {
             }
         };
         let end = loop {
+            // The upcoming, marked and recently used playlists' media before the rest.
+            crate::codex::keep::restore_order(sh);
             std::thread::sleep(LOOK);
             match site.restore_state(&job, since).map_err(say)? {
                 Some(r) if r.running => sh.cloud_restore.progress(&job, &r),

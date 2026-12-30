@@ -1137,6 +1137,12 @@ impl Actor {
         let effects = std::mem::take(&mut self.state.effects);
         self.perform(effects);
         r?;
+        // (The show state remembers a slide's and a track's playlist, not a video's.)
+        if let Command::TriggerPlaylistItem { playlist, .. } = &command {
+            self.shared
+                .playlist_use
+                .used(&[playlist.0], chrono::Local::now().date_naive());
+        }
         Ok(self.settle(&before).or(asked))
     }
 

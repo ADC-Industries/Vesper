@@ -673,6 +673,9 @@ async fn display(a: Args, duty: Duty) -> anyhow::Result<()> {
     vesper_server::heap::start_trimmer();
     let at = display.serve_on(listener)?;
     duty.ready(Some(at));
+    // For the site's time on what it sends.
+    let node = programs::MachineNode::new(duty.client(Role::Node), "Vesper screens");
+    tokio::spawn(node.keep());
     let mut look = tokio::time::interval(Duration::from_secs(1));
     let hangs = async {
         loop {
@@ -837,6 +840,8 @@ async fn control(a: Args, duty: Option<Duty>) -> anyhow::Result<()> {
         },
         // whisper in a worker process of this program (`vesper --idn-captions-worker`).
         captions: vesper_server::captions::CaptionsOptions::this_program(),
+        // Transcripts of recordings: whisper in the same worker.
+        transcripts: Default::default(),
         codex: vesper_server::codex::CodexOptions {
             max_upload_bytes: a.max_upload_gib.saturating_mul(1 << 30),
             media_workers: a.media_workers.clamp(1, 8),

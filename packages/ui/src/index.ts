@@ -27,6 +27,7 @@ export { default as StatusDot } from "./StatusDot.svelte";
 export { default as Switch } from "./Switch.svelte";
 export { default as Tabs } from "./Tabs.svelte";
 export { default as Toast } from "./Toast.svelte";
+export { default as TranscriptDialog } from "./TranscriptDialog.svelte";
 export { default as UnlockDialog } from "./UnlockDialog.svelte";
 export type { Tone as IdnTone } from "./idnDoctor";
 export * from "./logic";

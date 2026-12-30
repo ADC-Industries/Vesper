@@ -167,8 +167,8 @@ function recordingsList(c) {
     ? [{ name: c.record.folder, title: c.record.folder, place: c.library ? "library" : "folder", started: "2026-12-16 10.30", seconds: c.record.seconds, bytes: c.record.bytes,
         tracks: c.record.channels.map((n) => track(n, c.desk.channels[n - 1].name || `Ch ${n}`)), growing: true, peaks: true, markers: c.record.markers ?? [] }]
     : [];
-  // Every recording carries its markers (none: `[]`), as the server sends them.
-  return { recordings: [...now, ...c.recordings.map((r) => ({ markers: [], ...r }))], library: c.library };
+  // Every recording carries its markers and transcripts (none: `[]`), as the server sends them.
+  return { recordings: [...now, ...c.recordings.map((r) => ({ markers: [], transcripts: [], ...r }))], library: c.library };
 }
 
 function recordingsRoute(c, ctx, req, res, path, query) {

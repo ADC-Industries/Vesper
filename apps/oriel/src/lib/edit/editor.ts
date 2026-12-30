@@ -14,6 +14,7 @@ import type {
   TrashRestored,
 } from "$protocol";
 import type { DeleteParams, RestClient } from "@vesper/client";
+import type { PlaylistSettings } from "../playlistDates";
 import { movedCount, putBackLine } from "../deletes";
 import { uuid } from "./ids";
 import { UndoStack, type UndoEntry } from "./undo";
@@ -244,6 +245,22 @@ export class Editor {
   async renamePlaylist(id: string, from: string, to: string): Promise<void> {
     await this.rest.updatePlaylist(id, { name: to });
     this.undo.push(this.renameEntry("Rename", (n) => this.rest.updatePlaylist(id, { name: n }), from, to));
+  }
+
+  /** A playlist's date and the servers that keep it (`from`: as they were, for undo). */
+  async setPlaylistSettings(id: string, from: PlaylistSettings, to: PlaylistSettings): Promise<void> {
+    await this.rest.updatePlaylist(id, to);
+    this.undo.push(this.playlistSettingsEntry(id, from, to));
+  }
+
+  private playlistSettingsEntry(id: string, from: PlaylistSettings, to: PlaylistSettings): UndoEntry {
+    return {
+      label: "Date and Downloads",
+      run: async () => {
+        await this.rest.updatePlaylist(id, from);
+        return this.playlistSettingsEntry(id, to, from);
+      },
+    };
   }
 
   async duplicatePlaylist(id: string): Promise<DocumentRevision> {

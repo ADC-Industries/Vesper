@@ -184,6 +184,27 @@ pub struct CodexConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub follow_codex: Option<CodexLink>,
+    /// On a show box: which playlists' media it keeps on its disk.
+    #[serde(default, skip_serializing_if = "crate::common::is_default")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<CodexKeep>", optional))]
+    pub keep: CodexKeep,
+}
+
+/// Which playlists' media a show box keeps on its disk ([`CodexConfig::keep`]). Its media bins'
+/// are always kept; everything else is copied when it is triggered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum CodexKeep {
+    /// Every playlist's (the default).
+    #[default]
+    All,
+    /// Only those of playlists marked for this server, dated from yesterday to 14 days ahead, or
+    /// used on it in the last 14 days, for a small disk.
+    Upcoming,
+    /// Value from a newer schema (read as `all`).
+    #[serde(other)]
+    Unknown,
 }
 
 fn is_site(f: &CodexFollow) -> bool {
@@ -421,6 +442,7 @@ impl Default for CodexConfig {
             own_collection: None,
             follow: CodexFollow::Site,
             follow_codex: None,
+            keep: CodexKeep::All,
         }
     }
 }

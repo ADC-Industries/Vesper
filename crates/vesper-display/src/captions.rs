@@ -226,6 +226,11 @@ impl Hub {
         lock(&self.config).clone()
     }
 
+    /// A speech engine of the captions is on (so whisper is at work already).
+    pub fn listens(&self) -> bool {
+        lock(&self.worker).is_some()
+    }
+
     /// Checks a configuration from the API (`Err`: why it is refused).
     pub fn validate(cfg: &CaptionsConfig) -> Result<(), String> {
         if !(1..=4).contains(&cfg.max_lines) {
@@ -1038,7 +1043,7 @@ fn reader(
 /// fills every core while the screens render; on the GPU at most 4 (the CPU's share of a
 /// pass is small there; IDN starts a worker that ended on the GPU again on the CPU, with
 /// these).
-fn whisper_threads(gpu: bool) -> usize {
+pub fn whisper_threads(gpu: bool) -> usize {
     let half = std::thread::available_parallelism()
         .map(|n| (n.get() / 2).clamp(1, 8))
         .unwrap_or(2);

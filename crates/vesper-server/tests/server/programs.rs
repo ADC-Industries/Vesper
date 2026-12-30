@@ -381,6 +381,9 @@ async fn the_node_program_killed_the_rest_goes_on_and_uses_the_new_one() {
         "a new output is received: {}",
         later.len()
     );
+    // The screens' program has the site's time from each of the two.
+    let connected = v.log().matches("program connected: Vesper screens").count();
+    assert_eq!(connected, 2, "{}", v.log());
     let before: Vec<_> = pictures.iter().copied().filter(|t| *t < killed).collect();
     let after: Vec<_> = (pictures.iter().copied())
         .filter(|t| *t + Duration::from_millis(500) >= killed)

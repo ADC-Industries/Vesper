@@ -9,7 +9,8 @@
   // Live 3): drawn on each waveform; while recording the latest ones under Record (the header's
   // Marker button or M drops one); in the soundcheck a list to rename, recolour, delete, add at
   // the playhead and go to (also by a click on a marker's flag on the scrub bar). Admins turn
-  // the markers Vesper drops by itself on or off. Sound operators and admins alike.
+  // the markers Vesper drops by itself on or off. Transcript opens a recording's transcript
+  // (made when asked, TranscriptDialog). Sound operators and admins alike.
   import type { CantorRecording } from "$protocol";
   import Play from "lucide-svelte/icons/play";
   import Pause from "lucide-svelte/icons/pause";
@@ -21,15 +22,18 @@
   import History from "lucide-svelte/icons/history";
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
   import Flag from "lucide-svelte/icons/flag";
+  import FileText from "lucide-svelte/icons/file-text";
   import SkipBack from "lucide-svelte/icons/skip-back";
   import SkipForward from "lucide-svelte/icons/skip-forward";
   import Button from "@vesper/ui/Button.svelte";
   import Dialog from "@vesper/ui/Dialog.svelte";
+  import TranscriptDialog from "@vesper/ui/TranscriptDialog.svelte";
   import { session } from "../session.svelte";
   import { toasts } from "../toasts.svelte";
   import RecordButton from "./RecordButton.svelte";
   import Waveform from "./Waveform.svelte";
   import { recorder } from "./recorder.svelte";
+  import { hasTranscripts, transcriptBadge, transcriptBlocked, transcripts } from "./transcripts";
   import {
     LOOP_SPEEDS,
     MARKER_SWATCHES,
@@ -116,6 +120,16 @@
     if (!section) editSection();
     if (section) await cmd(sectionLoop(section));
   }
+
+  // ---- Transcripts ----
+  let reading = $state<CantorRecording | null>(null);
+  const withTranscripts = $derived(hasTranscripts());
+  $effect(() => (withTranscripts ? transcripts.follow() : undefined));
+  // One made meanwhile: the list says so.
+  let made = $derived(transcripts.status?.jobs.filter((j) => j.state === "done").length ?? 0);
+  $effect(() => {
+    if (made) void recorder.refresh();
+  });
 
   // ---- Rename, delete, load the desk ----
   let renaming = $state<CantorRecording | null>(null);
@@ -358,6 +372,11 @@
                       <Flag size={11} aria-hidden="true" /> {r.markers.length} {r.markers.length === 1 ? "marker" : "markers"}
                     </div>
                   {/if}
+                  {#if withTranscripts && transcriptBadge(r.transcripts, transcripts.jobFor(r.libraryId ?? null), transcripts.status)}
+                    <div class="meta" data-testid="transcript-badge">
+                      <FileText size={11} aria-hidden="true" /> {transcriptBadge(r.transcripts, transcripts.jobFor(r.libraryId ?? null), transcripts.status)}
+                    </div>
+                  {/if}
                 </td>
                 <td>{startedText(r.started)}</td>
                 <td class="r clock">{clockText(r.growing && rec?.name === r.name ? elapsed : r.seconds)}</td>
@@ -374,6 +393,9 @@
                     data-testid="soundcheck-start">Soundcheck</Button
                   >
                   <Button size="sm" icon={History} disabled={r.growing} title="Save the desk as it was when this recording started, as a snapshot" onclick={() => openLoad(r)}>Load the desk…</Button>
+                  {#if withTranscripts}
+                    <Button size="sm" icon={FileText} disabled={!!transcriptBlocked(r)} title={transcriptBlocked(r) ?? "What was said, as text"} onclick={() => (reading = r)} data-testid="transcript-open">Transcript…</Button>
+                  {/if}
                   <Button size="sm" variant="ghost" icon={Pencil} iconOnly aria-label={`Rename ${r.title}`} title={blocked ?? "Rename"} disabled={!!blocked} onclick={() => openRename(r)} />
                   <Button size="sm" variant="ghost" icon={Trash} iconOnly aria-label={`Delete ${r.title}`} title={blocked ?? "Delete"} disabled={!!blocked} onclick={() => (deleting = r)} />
                 </td>
@@ -397,6 +419,10 @@
       <Button variant="danger" onclick={() => startSoundcheck(starting!)} data-testid="soundcheck-confirm">Start soundcheck</Button>
     {/snippet}
   </Dialog>
+{/if}
+
+{#if reading?.libraryId}
+  <TranscriptDialog item={reading.libraryId} title={reading.title} watch={transcripts} escape onclose={() => (reading = null)} onchange={() => recorder.refresh()} />
 {/if}
 
 {#if renaming}

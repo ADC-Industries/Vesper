@@ -1208,6 +1208,10 @@ impl Writer {
                 p.id = cur.id;
                 p.parent = cur.parent;
                 p.sort_key = cur.sort_key.clone();
+                // (An older version brings back what is in the playlist, not the day it was
+                // for then.)
+                p.service_date = cur.service_date.clone();
+                p.keep = cur.keep.clone();
                 let rev = revision(&p);
                 let write =
                     DocWrite::put(&p).map_err(|e| err(ErrorCode::Internal, format!("{e:#}")))?;
@@ -2105,6 +2109,40 @@ impl Writer {
 }
 
 impl Writer {
+    /// `PUT /codex/keep`: which playlists' media this box keeps as a show box (its mirror
+    /// looks every second).
+    pub async fn set_keep(
+        &self,
+        sh: &Shared,
+        keep: model::CodexKeep,
+    ) -> Result<CodexStatus, ConfigError> {
+        if keep == model::CodexKeep::Unknown {
+            return Err(ApiError::invalid("keep", "all or upcoming").into());
+        }
+        let _w = self.hold().await?;
+        let codex = sh.codex();
+        if codex.config.keep != keep {
+            let mut s = (*codex).clone();
+            s.config.keep = keep;
+            s.config.schema_version = model::SCHEMA_VERSION;
+            let (path, config) = (codex.layout.config_json(), s.config.clone());
+            tokio::task::spawn_blocking(move || {
+                crate::store::check_writable(&path).map_err(store_error)?;
+                write_doc(&path, &config).map_err(|e| {
+                    ApiError::new(
+                        ErrorCode::Internal,
+                        format!("saving the setting failed: {e:#}"),
+                    )
+                })
+            })
+            .await
+            .map_err(|e| err(ErrorCode::Internal, e.to_string()))??;
+            sh.set_codex(Arc::new(s));
+            codex_changed(sh, &[CodexPart::Status], None);
+        }
+        Ok(status(sh))
+    }
+
     /// `PUT /codex/assignment` on a show box: the site's Codex's collection `id` is copied
     /// here, then shown (as after a reload). Holds the writer (the caller's lock).
     async fn assign_client(
@@ -2362,6 +2400,7 @@ pub fn status(sh: &Shared) -> CodexStatus {
         } else {
             model::CodexFollow::Site
         },
+        keep: codex.config.keep,
     }
 }
 
@@ -2634,7 +2673,8 @@ fn put_change<T: Document + serde::de::DeserializeOwned>(
 }
 
 /// A package's document as it replaces the collection's own one with its ID (`v` itself when
-/// `c` has none): a playlist node keeps its current folder and place, a presentation its
+/// `c` has none): a playlist node keeps its current folder and place, the servers that keep it
+/// and, unless the package's has one, its date; a presentation its
 /// library and place, as [`Writer::restore_version`] does. (A playlist package holds its
 /// playlist at the top level; a collection's folders and libraries are its own.) The
 /// preview compares this with the current document.
@@ -2649,6 +2689,8 @@ pub fn as_replacement(c: &CollectionContent, kind: DocumentKind, v: &Value) -> V
             let mut p: model::PlaylistNode = serde_json::from_value(v.clone()).ok()?;
             p.parent = cur.parent;
             p.sort_key = cur.sort_key.clone();
+            p.service_date = p.service_date.or_else(|| cur.service_date.clone());
+            p.keep = cur.keep.clone();
             serde_json::to_value(&p).ok()
         }),
         DocumentKind::Presentation => c.presentation(model::PresentationId(id)).and_then(|cur| {

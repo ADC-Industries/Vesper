@@ -29,7 +29,7 @@ const RATE: usize = 48_000;
 /// The tone's step a sample (1 kHz).
 const STEP: f64 = 2.0 * std::f64::consts::PI * 1000.0 / RATE as f64;
 
-async fn commands(v: &Vesper, commands: Value) -> Value {
+pub(crate) async fn commands(v: &Vesper, commands: Value) -> Value {
     let body = Some(json!({ "commands": commands }));
     let r = http(v.addr, "PATCH", CANTOR, &[], body).await;
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
@@ -37,7 +37,12 @@ async fn commands(v: &Vesper, commands: Value) -> Value {
 }
 
 /// The state until `ok`, within `secs`; nothing answered counts as not yet.
-async fn cantor_until(v: &Vesper, what: &str, secs: u64, ok: impl Fn(&Value) -> bool) -> Value {
+pub(crate) async fn cantor_until(
+    v: &Vesper,
+    what: &str,
+    secs: u64,
+    ok: impl Fn(&Value) -> bool,
+) -> Value {
     let end = Instant::now() + Duration::from_secs(secs);
     loop {
         let now = ask(v.addr, CANTOR).await.unwrap_or_default();
@@ -49,7 +54,7 @@ async fn cantor_until(v: &Vesper, what: &str, secs: u64, ok: impl Fn(&Value) -> 
     }
 }
 
-async fn turned_on(v: &Vesper) {
+pub(crate) async fn turned_on(v: &Vesper) {
     let on = Some(json!({"enabled": true}));
     let r = http(v.addr, "PUT", CANTOR, &[], on).await;
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));

@@ -8,6 +8,7 @@ import type {
   AssetLocation,
   CodexBox,
   CollectionItems,
+  CodexKeep,
   CodexStatus,
   CollectionMedia,
   CreateUpload,
@@ -78,6 +79,9 @@ export class CodexClient extends CodexCollections {
     const body: SetAssignment = confirm ? { collection, confirm: true } : { collection };
     return this.rest.request<CodexStatus>("PUT", "/codex/assignment", body);
   };
+
+  /** Which playlists' media this box keeps as a show box (admins). */
+  setKeep = (keep: CodexKeep) => this.rest.request<CodexStatus>("PUT", "/codex/keep", { keep });
 
   // A show box's own, dormant collection (G15): the offer and progress, upload it to the
   // site's Codex (admins), cancel.
