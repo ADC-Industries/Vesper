@@ -5,7 +5,7 @@
 //! [`package`]), rolls an update back automatically when the new version doesn't come up
 //! healthy ([`launcher`], [`health`]), restarts what it runs after a crash ([`install`]),
 //! answers a local API for the tray app ([`api`]) and reports to the site's update channel on
-//! the site's Vesper server, where Vesper Site Manager ▸ Updates shows every machine ([`channel`]).
+//! the site's Vesper server, where Vesper Site Manager ▸ Devices shows every machine ([`channel`]).
 //!
 //! - [`config`]: the configuration file (products, install kind, keys, channel).
 //! - [`sign`]: Ed25519 signatures in minisign's format; the compiled-in release keys.

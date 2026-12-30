@@ -11,7 +11,7 @@
   import type { IconComponent } from "@vesper/ui";
   import { unsaved } from "./unsaved.svelte";
   import { session } from "./session.svelte";
-  import { CONFIG_SECTIONS, formatText, type ConfigSection } from "./logic";
+  import { CONFIG_SECTIONS, cantSwitch, formatText, type ConfigSection } from "./logic";
   import { cameraStatus } from "./switcher";
   import ConfigCameras from "./ConfigCameras.svelte";
   import ConfigCaptions from "./ConfigCaptions.svelte";
@@ -53,7 +53,7 @@
 
   let glance = $derived([
     { k: "Format", v: t ? formatText(t.runningFormat ?? t.format) : "…", dot: "var(--accent-ring)" },
-    { k: "Engine", v: t?.running ? "running" : "stopped", dot: t?.running ? "var(--ok)" : "var(--danger)" },
+    { k: "Engine", v: t?.running ? "running" : cantSwitch(t) === "The switcher is starting" ? "starting" : "stopped", dot: t?.running ? "var(--ok)" : "var(--danger)" },
     ...(streams.status
       ? [
           { k: "Stream", v: liveIds(streams.status).size ? "live" : "off air", dot: liveIds(streams.status).size ? "#e5484d" : "var(--off)" },

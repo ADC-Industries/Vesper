@@ -1,7 +1,7 @@
 <script lang="ts">
-  // Pairing codes ▸ Off-site join (admins): an IDN join token (`IDNJ1-…`) with which a
+  // Add a device ▸ Other ways ▸ Off-site join (admins): an IDN join token (`IDNJ1-…`) with which a
   // machine outside the site's network asks to join, over the site's link: it joins only once
-  // someone approves it under PCs. It needs remote access (a public address): without one the
+  // someone approves it on this page. It needs remote access (a public address): without one the
   // card says so. A new token is shown once (copy, QR code, its end; one machine may ask with
   // it); the list never shows a token, only its state; an unused one can be taken back, and
   // taking back one a machine asks with refuses that machine.
@@ -46,7 +46,7 @@
 
 <section class="st-card" aria-labelledby="offsite-h" data-testid="offsite-join">
   <h2 id="offsite-h">Off-site join</h2>
-  <span class="st-meta">For a machine that can't come to the site's network first (another campus, a home office): with this token it asks to join over the internet, and it shows up under PCs. It is not on the site at all until someone approves it there; a PC with Vesper Launcher is then paired with the role chosen. One machine may ask with a token, until it ends.</span>
+  <span class="st-meta">For a machine that can't come to the site's network first (another campus, a home office): with this token it asks to join over the internet and shows up under Waiting to be let in. It is not on the site at all until someone approves it; a PC with Vesper Launcher is then paired with the role chosen. One machine may ask with a token, until it ends.</span>
   {#if blocked}
     <p class="st-note" data-testid="offsite-blocked">{blocked}</p>
   {:else}
@@ -64,7 +64,7 @@
       <div class="st-two grow">
         <span class="st-strong">Shown only now: copy it or scan it before you close this.</span>
         <code class="token" data-testid="offsite-token">{made.token}</code>
-        <span class="st-meta">One machine may ask with it{made.join.name ? `, as “${made.join.name}”` : ""}; ends {formatWhen(made.join.expiresAt)}. On the machine: Vesper Launcher's join step, or <span class="st-mono">idn-node join --token …</span> on an IDN machine; then approve it under PCs. Anyone with the token can ask in one machine's name: send it privately.</span>
+        <span class="st-meta">One machine may ask with it{made.join.name ? `, as “${made.join.name}”` : ""}; ends {formatWhen(made.join.expiresAt)}. On the machine: Vesper Launcher's join step, or <span class="st-mono">idn-node join --token …</span> on an IDN machine; then approve it on this page. Anyone with the token can ask in one machine's name: send it privately.</span>
         <span class="st-row">
           <Button size="sm" onclick={copy}>{copied ? "Copied" : "Copy"}</Button>
           <Button size="sm" onclick={() => (sitePage.madeOffSite = null)}>Done</Button>

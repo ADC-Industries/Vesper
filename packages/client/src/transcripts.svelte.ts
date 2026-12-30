@@ -102,57 +102,7 @@ export interface TranscriptPlayer {
   close(): void;
 }
 
-/** A sound file at `src`. */
-export class FilePlayer implements TranscriptPlayer {
-  playing = $state(false);
-  at = $state(0);
-  seconds = $state(0);
-  problem = $state<string | null>(null);
-  private el: HTMLAudioElement;
-
-  constructor(src: string, seconds: number | null) {
-    this.seconds = seconds ?? 0;
-    const el = new Audio();
-    el.preload = "metadata";
-    el.ontimeupdate = () => (this.at = el.currentTime);
-    el.onplay = () => (this.playing = true);
-    el.onpause = () => (this.playing = false);
-    el.onended = () => (this.playing = false);
-    el.onloadedmetadata = () => {
-      if (Number.isFinite(el.duration)) this.seconds = el.duration;
-    };
-    el.onerror = () => {
-      this.playing = false;
-      this.problem = "This computer can't play this sound.";
-    };
-    el.src = src;
-    this.el = el;
-  }
-
-  play() {
-    this.el.play().catch(() => {
-      if (!this.problem) this.problem = "This computer can't play this sound.";
-    });
-  }
-
-  pause() {
-    this.el.pause();
-  }
-
-  seek(seconds: number) {
-    this.at = Math.max(0, seconds);
-    this.el.currentTime = this.at;
-  }
-
-  close() {
-    this.el.onerror = null;
-    this.el.pause();
-    this.el.removeAttribute("src");
-    this.el.load();
-  }
-}
-
-/** A desk recording from its pieces, put end to end. */
+/** A sound from its pieces, put end to end. */
 export class PiecePlayer implements TranscriptPlayer {
   playing = $state(false);
   at = $state(0);
@@ -164,7 +114,7 @@ export class PiecePlayer implements TranscriptPlayer {
   /** Each start, pause and jump: what an older one still loads is dropped. */
   private turn = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
-  /** The recording's second at the audio clock's zero, and up to where it is lined up. */
+  /** The sound's second at the audio clock's zero, and up to where it is lined up. */
   private zero = 0;
   private lined = 0;
 

@@ -174,7 +174,7 @@ impl Site {
             }
             let tags = BTreeMap::from([(LINK_OFFSITE_TAG.to_string(), "admin".to_string())]);
             // A token that waits: the machine that uses it only asks, and joins once a
-            // person approves it in Vesper Site Manager ▸ PCs. Never a plain token here.
+            // person approves it in Vesper Site Manager ▸ Devices. Never a plain token here.
             let (token, rec) = link
                 .mint_token_waiting(name, tags, Duration::from_secs(u64::from(hours) * 3600))
                 .map_err(|e| api_err(ErrorCode::BadRequest, e.to_string()))?;
@@ -365,7 +365,7 @@ fn offsite_verdict(listed: Option<(bool, &BTreeMap<String, String>)>) -> Result<
 pub struct OffSiteMachine {
     /// Its fingerprint.
     pub fingerprint: String,
-    /// The token's name (its id when it has none), as Vesper Site Manager ▸ PCs marks the request.
+    /// The token's name (its id when it has none), as Vesper Site Manager ▸ Devices marks the request.
     pub token: String,
 }
 

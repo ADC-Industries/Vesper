@@ -22,6 +22,7 @@
   import { session } from "../../state/session.svelte";
   import { binMove, mediaPlaylists } from "./bins";
   import { formatDuration, matchesFilter } from "./logic";
+  import Cloud from "lucide-svelte/icons/cloud";
   import { itemBadge, type ItemBadge } from "./libraryItems";
 
   let { conn, readOnly }: { conn: Connection; readOnly: boolean } = $props();
@@ -127,7 +128,7 @@
           {#if t.asset && !t.missing}<img src={conn.rest.mediaThumbnailUrl(t.asset, 320)} alt="" loading="lazy" draggable="false" />{/if}
           {#if badgeOf(t)}
             {@const st = badgeOf(t)!}
-            <span class="badge" class:warn={st.warn} title={st.long}>{st.text}</span>
+            <span class="badge" class:warn={st.warn} title={st.long}>{#if st.cloud}<Cloud size={11} aria-hidden="true" />{/if}{st.text}</span>
           {:else if t.duration}<span class="badge">{formatDuration(t.duration)}</span>{/if}
         </span>
         <span class="tname" title={t.name}>{t.name}</span>
@@ -254,6 +255,10 @@
     background: rgba(0, 0, 0, 0.65);
     font-size: 10px;
     font-weight: 800;
+  }
+  .badge :global(svg) {
+    margin-right: 4px;
+    vertical-align: -1px;
   }
   .badge.warn {
     background: var(--live);

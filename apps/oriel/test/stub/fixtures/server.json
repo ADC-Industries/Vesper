@@ -34,7 +34,9 @@
     "updates",
     "mosaic",
     "signage",
-    "exports"
+    "exports",
+    "cantor",
+    "transept"
   ],
   "auth": "local"
 }

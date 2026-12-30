@@ -52,6 +52,7 @@
 
 mod adopt;
 mod backups;
+mod cloud_library;
 mod export;
 mod history;
 mod media_prep;
@@ -164,6 +165,7 @@ pub fn routes() -> Router<AppState> {
         .merge(originals::routes())
         .merge(previews::routes())
         .merge(site_codexes::routes())
+        .merge(cloud_library::routes())
 }
 
 /// A change of a library item refused, as an answer: `409` with [`protocol::LibraryConflict`]
@@ -1071,8 +1073,19 @@ async fn blob_thumbnail(
     let f = file.clone();
     let path = match tokio::task::spawn_blocking(move || super::blobs::find_blob(&sh, &f)).await {
         Ok(Some(p)) => p,
+        // (In the cloud: the picture kept of it.)
         Ok(None) => {
-            return err(ErrorCode::NotFound, format!("no media file {file}")).into_response();
+            let dir = app.shared.codex().layout.codex();
+            let kept = super::blobs::thumb_path(&dir, &sha, super::blobs::THUMB_WIDTH);
+            return match tokio::fs::read(kept).await {
+                Ok(jpeg) => (
+                    cache_headers(&etag),
+                    [(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"))],
+                    axum::body::Body::from(jpeg),
+                )
+                    .into_response(),
+                Err(_) => err(ErrorCode::NotFound, format!("no media file {file}")).into_response(),
+            };
         }
         Err(e) => return err(ErrorCode::Internal, e.to_string()).into_response(),
     };

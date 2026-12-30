@@ -1133,6 +1133,7 @@ fn json_field_names_match_typescript() {
             capabilities: vec!["ws".into()],
             auth: AuthStatus::Local,
             site_id: Some("00112233aabbccdd".into()),
+            in_use: true,
         },
     );
     agree(
@@ -1430,6 +1431,7 @@ fn json_field_names_match_typescript() {
                 kind: MediaKind::Image,
                 asset: MediaAssetId::new(),
                 availability: MediaAvailability::Missing,
+                percent: None,
                 enabled: true,
                 duration: Some(12.5),
                 added_at: Some("2026-01-04T10:00:00Z".into()),
@@ -1920,6 +1922,7 @@ fn site_wire_shapes() {
             relay: true,
             connections: vec![DeviceConnection::Lan, DeviceConnection::Link],
             idn_compat: Some(IdnCompat::TooOld),
+            pc: Some("6d6f636b-0000-4000-8000-000000000001".into()),
             link: Some(DeviceLink {
                 machine: "cd".repeat(32),
                 transport: "quic".into(),

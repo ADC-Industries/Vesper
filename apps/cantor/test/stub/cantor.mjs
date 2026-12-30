@@ -125,7 +125,7 @@ const BAND = [track(1, "Kick"), track(2, "Snare"), track(5, "Bass DI"), track(7,
 export function newRecordings() {
   return [
     { name: "2026-12-13 09.58", title: "Sunday 13 December", place: "library", started: "2026-12-13 09.58", seconds: 4512.4, bytes: 6_930_000_000, tracks: BAND, growing: false, peaks: true, libraryId: "a1", markers: serviceMarkers() },
-    { name: "Band rehearsal", title: "Band rehearsal", place: "library", started: "2026-12-10 19.31", seconds: 2710.8, bytes: 4_160_000_000, tracks: BAND.slice(0, 6), growing: false, peaks: true, libraryId: "a2" },
+    { name: "Band rehearsal", title: "Band rehearsal", place: "library", started: "2026-12-10 19.31", seconds: 2710.8, bytes: 4_160_000_000, tracks: BAND.slice(0, 6), growing: false, peaks: true, libraryId: "a2", inCloud: true },
     { name: "Spoken word test", title: "Spoken word test", place: "folder", started: "2026-12-02 14.05", seconds: 312.0, bytes: 59_900_000, tracks: [track(16, "Pastor headset")], growing: false, peaks: true },
   ];
 }
@@ -165,10 +165,10 @@ function peaksOf(name, points, seconds) {
 function recordingsList(c) {
   const now = c.record
     ? [{ name: c.record.folder, title: c.record.folder, place: c.library ? "library" : "folder", started: "2026-12-16 10.30", seconds: c.record.seconds, bytes: c.record.bytes,
-        tracks: c.record.channels.map((n) => track(n, c.desk.channels[n - 1].name || `Ch ${n}`)), growing: true, peaks: true, markers: c.record.markers ?? [] }]
+        tracks: c.record.channels.map((n) => track(n, c.desk.channels[n - 1].name || `Ch ${n}`)), growing: true, peaks: true, markers: c.record.markers ?? [], inCloud: false }]
     : [];
   // Every recording carries its markers and transcripts (none: `[]`), as the server sends them.
-  return { recordings: [...now, ...c.recordings.map((r) => ({ markers: [], transcripts: [], ...r }))], library: c.library };
+  return { recordings: [...now, ...c.recordings.map((r) => ({ markers: [], transcripts: [], inCloud: false, ...r }))], library: c.library };
 }
 
 function recordingsRoute(c, ctx, req, res, path, query) {
@@ -436,7 +436,7 @@ export const cantorRoutes = (c) => (ctx) => (req, res, { path, query }) => {
   if ((path.startsWith("/cantor/recordings") || path === "/cantor/peaks") && recordingsRoute(c, ctx, req, res, path, query)) return true;
   if (path === "/server" && req.method === "GET") {
     const server = ctx.fx.get("server");
-    ctx.json(res, 200, { ...server, name: "Booth A", capabilities: [...server.capabilities, "cantor"] });
+    ctx.json(res, 200, { ...server, name: "Booth A", capabilities: [...new Set([...server.capabilities, "cantor"])] });
     return true;
   }
   if (path === "/site/session" && req.method === "GET") {

@@ -23,11 +23,11 @@ export type TranseptStatus = {
  */
 enabled: boolean, 
 /**
- * The engine runs.
+ * The engine runs and can be operated. Not while it starts: its scenes aren't on it yet.
  */
 running: boolean, 
 /**
- * Why the engine doesn't run while enabled.
+ * Why the engine doesn't run while enabled (absent: it is starting).
  */
 problem?: string, 
 /**

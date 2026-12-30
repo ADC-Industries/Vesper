@@ -2,7 +2,7 @@
 // Launcher opens them ("Site settings"). Plain TypeScript, unit tested.
 //
 //   vesper-site-manager://open                     to the front, on the page it shows
-//   vesper-site-manager://pcs                      a page (any page of nav.ts)
+//   vesper-site-manager://devices                  a page (any page of nav.ts)
 //   vesper-site-manager://open?server=<address>    the same, at that server (e.g. 127.0.0.1:5555)
 
 import { isTauri } from "@vesper/client";

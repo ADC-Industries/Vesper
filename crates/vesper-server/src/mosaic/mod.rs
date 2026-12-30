@@ -3748,6 +3748,7 @@ mod tests {
             relay: false,
             connections: vec![],
             idn_compat: None,
+            pc: None,
             link: None,
         }
     }

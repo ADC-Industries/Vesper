@@ -176,16 +176,6 @@ export function canRestartService(s: Pick<DeviceService, "id" | "state">, restar
   return s.state !== "unsupported" && s.state !== "restarting" && !restarting.includes(s.id);
 }
 
-/** "4 devices · 3 online · 1 needs attention" (removed ones left out). */
-export function deviceSummary(all: Pick<SiteDevice, "health" | "builtIn">[]): string {
-  const devices = all.filter((d) => !d.builtIn);
-  const list = devices.filter((d) => d.health !== "removed");
-  const online = list.filter((d) => d.health !== "offline").length;
-  const attention = list.filter((d) => d.health === "needsAttention").length;
-  const n = list.length;
-  return `${n} device${n === 1 ? "" : "s"} · ${online} online${attention ? ` · ${attention} need${attention === 1 ? "s" : ""} attention` : ""}`;
-}
-
 export const JOIN_MODES = [
   { value: "code_or_approval" as const, name: "Site code or approval", desc: "A device that types the site code joins at once; one without a code waits for approval here." },
   { value: "code_and_approval" as const, name: "Site code, then approval", desc: "A device types the site code, then waits for approval here." },
@@ -245,11 +235,6 @@ export function withSiteEvent(events: SiteEvent[], e: SiteEvent, max = RECENT_EV
   const same = (x: SiteEvent) => x.name === e.name && x.at === e.at && x.text === e.text;
   if (events.some(same)) return events;
   return [e, ...events].slice(0, max);
-}
-
-/** Events worth listing under Join requests (joins, codes, pairings, devices coming and going). */
-export function isJoinEvent(e: Pick<SiteEvent, "name">): boolean {
-  return /^(join_|device_|key_request)/.test(e.name);
 }
 
 // ---------------------------------------------------------------- export and import

@@ -7417,6 +7417,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "getrandom 0.4.3",
+ "idn-common",
  "idn-library",
  "idn-link",
  "idn-open-protocol",
@@ -7551,7 +7552,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-launcher"
-version = "0.5.17"
+version = "0.5.18"
 dependencies = [
  "anyhow",
  "axum",
@@ -7709,7 +7710,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-server"
-version = "0.5.24"
+version = "0.5.25"
 dependencies = [
  "anyhow",
  "audio",

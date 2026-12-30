@@ -26,7 +26,7 @@ use vesper_server::codex::CodexOptions;
 use vesper_server::site::SiteConfig;
 
 /// Waits until `f` holds (checked every 100 ms), up to `secs`.
-pub(super) async fn until<F, Fut>(what: &str, secs: u64, mut f: F)
+pub(crate) async fn until<F, Fut>(what: &str, secs: u64, mut f: F)
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = bool>,
@@ -57,7 +57,7 @@ pub(super) async fn event(c: &mut Client, what: &str, pred: impl Fn(&Value) -> b
         .unwrap_or_else(|_| panic!("{what}: no such event in 30 s"))
 }
 
-pub(super) async fn codex_status(addr: SocketAddr, key: &str) -> Value {
+pub(crate) async fn codex_status(addr: SocketAddr, key: &str) -> Value {
     ok(
         &call(addr, "GET", "/api/v1/codex", Some(key), None).await,
         200,
@@ -66,7 +66,7 @@ pub(super) async fn codex_status(addr: SocketAddr, key: &str) -> Value {
 }
 
 /// B shows A's collection (its own Codex dormant).
-pub(super) async fn wait_client(t: &TwoBoxes) -> Value {
+pub(crate) async fn wait_client(t: &TwoBoxes) -> Value {
     let (b, key) = (t.b.addr, t.key_a.clone());
     until("B becomes a show box of A's Codex", 60, || {
         let key = key.clone();
@@ -123,7 +123,7 @@ pub(super) fn solid_png(c: [u8; 3]) -> Vec<u8> {
 }
 
 /// Uploads `bytes` as `name` into `collection` on `addr` (into `bin` when given); the asset.
-pub(super) async fn upload(
+pub(crate) async fn upload(
     addr: SocketAddr,
     key: &str,
     collection: &str,
@@ -164,7 +164,7 @@ pub(super) async fn upload(
 }
 
 /// An asset's availability on `addr` (`GET /codex/collections/{id}/media`).
-pub(super) async fn availability(
+pub(crate) async fn availability(
     addr: SocketAddr,
     key: &str,
     collection: &str,

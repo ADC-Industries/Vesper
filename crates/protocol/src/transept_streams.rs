@@ -154,9 +154,18 @@ pub struct TranseptRecordingSettings {
     pub split_minutes: u32,
     /// A new file every this many MB (`0`: never).
     pub split_mb: u32,
-    /// Each camera recorded on its own beside the program (ISO), lined up with it:
-    /// `… - Cam 1.mp4`.
+    /// Cameras (and the inputs of `isoInputs`) recorded on their own beside the program (ISO),
+    /// lined up with it: `… - Cam 1.mp4`.
     pub iso: bool,
+    /// The cameras left out of it, by ID: every other one is recorded, one added later too.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub iso_without: Vec<String>,
+    /// The other video inputs recorded too, by ID: Vesper screens and network sources
+    /// ([`crate::TranseptInputSource::is_video`]). None by default.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub iso_inputs: Vec<String>,
     /// Going live starts the recording when none runs.
     pub auto_record: bool,
     /// A recording doesn't start with less free space than this (GB) or than 15 minutes of
@@ -177,6 +186,8 @@ impl Default for TranseptRecordingSettings {
             split_minutes: 0,
             split_mb: 0,
             iso: false,
+            iso_without: Vec::new(),
+            iso_inputs: Vec::new(),
             auto_record: false,
             min_free_gb: 5.0,
             vertical: false,
@@ -290,12 +301,16 @@ pub struct TranseptStreamStatus {
     pub mix: crate::StreamMix,
 }
 
-/// A camera recorded on its own (ISO).
+/// A camera or another input recorded on its own (ISO).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TranseptIsoStatus {
-    /// The camera's ID.
+    /// The camera's ID (empty: not a camera).
     pub camera: String,
+    /// The input's ID, when it isn't a camera.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub input: Option<String>,
     /// Its name.
     pub name: String,
     /// The file's name (in the recording's folder).
@@ -308,6 +323,25 @@ pub struct TranseptIsoStatus {
     pub error: Option<String>,
     /// Bytes written (sent).
     pub bytes: u64,
+    /// Pictures left out of it: so that the stream keeps up ([`TranseptIsoPictures`]), or
+    /// because it couldn't keep up itself. Its sound and its timing go on.
+    #[serde(default)]
+    pub skipped_pictures: u64,
+}
+
+/// How many pictures the files of cameras and inputs on their own (ISO) take now. The stream
+/// comes first: while the machine can't keep up with the program's streams and recording, they
+/// take fewer, a step at a time, and more again once it can.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum TranseptIsoPictures {
+    /// Every one.
+    #[default]
+    All,
+    /// Every second one.
+    Half,
+    /// None: their sound alone.
+    None,
 }
 
 /// The recording in progress.
@@ -344,9 +378,12 @@ pub struct TranseptRecordingStatus {
     pub skipped_pictures: u64,
     /// What encodes it ("VA-API", "OpenH264 (CPU)").
     pub encoder: String,
-    /// The cameras recorded on their own.
+    /// The cameras and inputs recorded on their own.
     #[serde(default)]
     pub isos: Vec<TranseptIsoStatus>,
+    /// How many pictures those take now.
+    #[serde(default)]
+    pub iso_pictures: TranseptIsoPictures,
     /// The vertical version's file, when it is recorded (its `camera` is empty).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -363,8 +400,8 @@ pub struct TranseptDiskStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub free_bytes: Option<u64>,
-    /// What an hour of recording with the settings takes (the program, plus each camera with
-    /// ISO on), estimated from the bit rates.
+    /// What an hour of recording with the settings takes (the program, plus each camera and
+    /// input recorded on its own), estimated from the bit rates.
     pub bytes_per_hour: u64,
     /// The least free space a recording starts with (the setting, or 15 minutes of it if more).
     pub needed_bytes: u64,
@@ -389,11 +426,12 @@ pub const TRANSEPT_DISK_LOW_S: u64 = 600;
 /// A recording's own rate counts for the time left once it has run this long (s).
 pub const TRANSEPT_DISK_RATE_AFTER_S: u64 = 30;
 
-/// An alert: a stream or recording that has been in trouble for a few seconds.
+/// An alert: a stream or recording that has been in trouble for a few seconds; for a minute
+/// after camera recordings took fewer pictures, that they take all again (level `ok`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TranseptAlert {
-    /// `warning` or `error`.
+    /// `warning` or `error`; `ok`: it is over.
     pub level: TranseptHealth,
     /// What it concerns: a destination's ID, or `recording`.
     pub about: String,

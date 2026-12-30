@@ -378,7 +378,7 @@ pub fn box_section(f: &BoxFacts) -> DiagSection {
             format!("In the site (fingerprint {}…).", short_fp(fp)),
         ),
         None => DiagCheck::new("box.enrolled", DiagMark::Fail, "Not in a site yet: the site's server can't manage this box.")
-            .hint("On the box, run `vesper-mosaic-display join CODE` with a join code from Vesper Site Manager ▸ Join requests (or use the Vesper Launcher's Join)."),
+            .hint("On the box, run `vesper-mosaic-display join CODE` with a join code from Vesper Site Manager ▸ Devices (or use the Vesper Launcher's Join)."),
     });
     if let Some(w) = &f.identity_warning
         && enrolled

@@ -24,7 +24,16 @@
     type KindGroup,
   } from "./switcher";
 
-  let { sw, enabled }: { sw: SwitcherStatus | undefined; enabled: boolean } = $props();
+  let {
+    sw,
+    enabled,
+    why = null,
+  }: {
+    sw: SwitcherStatus | undefined;
+    enabled: boolean;
+    /** Why nothing can be switched now. */
+    why?: string | null;
+  } = $props();
 
   let t = $derived(sw?.transition ?? { kind: "mix" as TranseptTransitionKind, durationMs: 1000 });
   let off = $derived(!enabled || !sw);
@@ -122,7 +131,7 @@
 
 <div class="bar" role="toolbar" aria-label="Transition" data-testid="transition-bar">
   <div class="row">
-    <button type="button" class="cut" title="Cut to preview (Space)" disabled={off} onclick={() => void act.cut()}>Cut</button>
+    <button type="button" class="cut" title={why ?? "Cut to preview (Space)"} disabled={off} onclick={() => void act.cut()}>Cut</button>
     <label class="tbar" class:moving={sw?.inTransition}>
       <span class="lbl">T-BAR</span>
       <input
@@ -174,7 +183,7 @@
       class:holding={holdProgress > 0}
       aria-pressed={sw?.ftb ?? false}
       disabled={off}
-      title={sw?.ftb ? "Hold to fade up from black" : "Hold to fade to black"}
+      title={why ?? (sw?.ftb ? "Hold to fade up from black" : "Hold to fade to black")}
       style:--hold={`${holdProgress * 100}%`}
       onpointerdown={ftbDown}
       onpointerup={ftbUp}
@@ -195,7 +204,7 @@
       onchange={setKind}
     />
 
-    <button type="button" class="take" title="Take the preview with the chosen transition (Enter)" disabled={off} onclick={() => void act.take()}>
+    <button type="button" class="take" title={why ?? "Take the preview with the chosen transition (Enter)"} disabled={off} onclick={() => void act.take()}>
       <span class="take-main">Take</span><span class="take-detail">{takeDetail(t)}</span><kbd>Enter</kbd>
     </button>
   </div>

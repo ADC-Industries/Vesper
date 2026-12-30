@@ -130,6 +130,8 @@ pub struct RunView {
     pub steps: Vec<crate::roles::RoleStep>,
     /// Notes for people.
     pub notes: Vec<String>,
+    /// The apps the server here goes without for now, each with its note.
+    pub missing: Vec<crate::roles::MissingApp>,
     /// When it last changed.
     pub at: Option<String>,
     /// The `restore` step waits for this Google sign-in ([`crate::restore`]).
@@ -691,7 +693,8 @@ impl Launcher {
                 target: r.target,
                 products,
                 steps: r.steps,
-                notes: r.notes.into_iter().chain(f.missing.into_values()).collect(),
+                notes: r.notes,
+                missing: self.missing_apps(),
                 at: Some(r.at),
                 google: self.google_ask(),
             },
@@ -701,6 +704,7 @@ impl Launcher {
                 products,
                 steps: Vec::new(),
                 notes: Vec::new(),
+                missing: self.missing_apps(),
                 at: None,
                 google: None,
             },
@@ -909,6 +913,17 @@ impl Launcher {
     /// An app a server's setup went on without ([`crate::roles`]): tried again later.
     pub(crate) fn progress_later(&self, key: &str) {
         self.with_progress(key, |p| p.phase = "later".into());
+    }
+
+    /// An app a person has installed now: it waits its turn, unless it is being fetched already.
+    pub(crate) fn progress_waits(&self, key: &str) {
+        self.with_progress(key, |p| {
+            if !matches!(p.phase.as_str(), "downloading" | "installing") {
+                p.phase = "waiting".into();
+                p.message = None;
+                p.details = None;
+            }
+        });
     }
 
     /// The run was cancelled: what was under way shows as stopped (carried on later).

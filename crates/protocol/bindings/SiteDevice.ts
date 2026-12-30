@@ -103,6 +103,11 @@ connections?: Array<DeviceConnection>,
  */
 idnCompat?: IdnCompat, 
 /**
+ * The PC of the site this machine is ([`crate::SitePc::id`]): it joined the site's link at
+ * its Vesper Launcher's pairing. Absent: not known.
+ */
+pc?: string, 
+/**
  * Its link to the site's server, while it is reached over IDN's site link (IDN's
  * `link.online`: speed, loss, round trip, "slow", the last link test). Absent: not on
  * the link now.

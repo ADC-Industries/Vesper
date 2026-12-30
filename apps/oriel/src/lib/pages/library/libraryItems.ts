@@ -11,12 +11,16 @@ export interface ItemBadge {
   text: string;
   long: string;
   warn: boolean;
+  /** Only in the cloud: shown with a cloud. */
+  cloud?: true;
 }
 
 /** The badge of a media file of a collection (`null`: here and fine). */
 export function itemBadge(m: Pick<CollectionMedia, "availability" | "library">): ItemBadge | null {
   const s = m.library?.state;
   if (s === "notLocal") return { text: "Not on this box", long: "The media library lists it; its file is at another place and isn't fetched while it plays.", warn: true };
+  if (s === "cloud" || (!s && m.availability === "cloud")) return { text: "In the cloud", long: "Its file is only in the cloud. It comes back to the server when it is used.", warn: false, cloud: true };
+  if (s === "fetching" && m.library?.percent != null) return { text: `Fetching ${m.library.percent}%`, long: "On its way to this server.", warn: false };
   if (s === "fetching" || s === "waiting" || s === "failed" || m.availability === "copying")
     return { text: "Fetching", long: s === "failed" ? "Copying it to this box failed; it is tried again." : "Being copied to this box.", warn: false };
   if (m.availability === "missing" || s === "missing") return { text: "File missing", long: "Its file can't be found.", warn: true };

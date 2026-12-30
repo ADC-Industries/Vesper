@@ -109,6 +109,16 @@ test("a pairing code has six digits", () => {
   assert.equal(VL.codeHelp("4829131")[1], false);
 });
 
+test("an app the server goes without: waiting for the night, being installed, not installed after all", () => {
+  const m = { key: "oriel", product: "vesper-oriel", name: "Oriel", what: "", note: "Oriel isn't installed yet: it is downloaded.", installing: false };
+  const run = (phase: string, percent = 0) => ({ products: [{ key: "oriel", name: "Oriel", action: "install", phase, percent }] });
+  assert.deepEqual(VL.missingCard(m, run("later"), {}), { state: "Not installed yet", busy: false, pct: 0, note: m.note, failed: false });
+  assert.equal(VL.missingCard({ ...m, installing: true }, run("waiting"), { tried: true }).state, "Waiting");
+  const down = VL.missingCard({ ...m, installing: true }, run("downloading", 31), { tried: true });
+  assert.deepEqual([down.state, down.busy, down.pct, down.failed], ["Downloading 31%", true, 31, false]);
+  assert.equal(VL.missingCard(m, run("later"), { tried: true }).failed, true);
+});
+
 test("a product's progress in words, with its bar", () => {
   assert.deepEqual(VL.progress({ phase: "downloading", percent: 31 }), { text: "Downloading 31%", pct: 31, bar: "work", failed: false });
   assert.deepEqual(VL.progress({ phase: "failed", percent: 43 }), { text: "Stopped at 43%", pct: 43, bar: "bad", failed: true });
@@ -241,12 +251,12 @@ test("the release channel: two choices, a hint that says where it applies", () =
   assert.equal(VL.RELEASE_CHOICES[1][1], "Beta (pre-releases)");
   const plain = VL.releaseChannelHint({ channel: "stable", from: "config" }, null);
   assert.match(plain, /doesn't downgrade/);
-  assert.doesNotMatch(plain, /installed from a beta release|Vesper Site Manager › Updates/);
+  assert.doesNotMatch(plain, /installed from a beta release|Vesper Site Manager › Devices/);
   // A beta release's Launcher starts on beta: said so until someone chooses here.
   assert.match(VL.releaseChannelHint({ channel: "beta", from: "config" }, null), /installed from a beta release/);
   assert.doesNotMatch(VL.releaseChannelHint({ channel: "beta", from: "settings" }, null), /installed from a beta release/);
   // In a site, the site's server picks what comes into its channel.
-  assert.match(VL.releaseChannelHint({ channel: "stable", from: "settings" }, "Example Church"), /In Example Church, .*Vesper Site Manager › Updates/);
+  assert.match(VL.releaseChannelHint({ channel: "stable", from: "settings" }, "Example Church"), /In Example Church, .*Vesper Site Manager › Devices/);
   assert.match(VL.releaseChannelHint(undefined, null), /Beta gets new features earlier/);
 });
 
@@ -387,7 +397,7 @@ test("updateSource: where updates come from and when that source last looked; up
   const base = { available: {}, setup: { join: joined }, lastCheck: { at: "2026-03-01T11:59:30Z" } };
   // The site's server, which last checked GitHub two hours ago.
   let s = logic.updateSource({ ...base, channel: { github: { enabled: true, lastCheck: "2026-03-01T10:00:00Z", intervalHours: 6 } } } as any, now)!;
-  assert.equal(s.from, "Updates come from Main Hall's server; it last checked GitHub 2 h ago (every 6 h). An admin can check now in Vesper Site Manager ▸ Updates.");
+  assert.equal(s.from, "Updates come from Main Hall's server; it last checked GitHub 2 h ago (every 6 h). An admin can check now in Vesper Site Manager ▸ Devices.");
   assert.match(s.upToDate, /^Up to date as of .+\.$/);
   // Not checked yet; checking turned off there.
   s = logic.updateSource({ ...base, channel: { github: { enabled: true, intervalHours: 6 } } } as any, now)!;

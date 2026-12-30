@@ -7,7 +7,7 @@
 //! **Security: a machine never joins before a person approves it.** The token is always IDN's
 //! kind that waits (never a plain one: checked on IDN's own record); a machine asking with it
 //! (a hosted IDN Node, loopback: the token's addresses with the server's own put first) is in
-//! Vesper Site Manager ▸ PCs as `j<n>` from IDN's `join_waiting` event and is no machine of the site,
+//! Vesper Site Manager ▸ Devices as `j<n>` from IDN's `join_waiting` event and is no machine of the site,
 //! asked again by IDN past its 10 s, until it is approved (it then joins: `join_waiting_ended`
 //! admitted, the token used, not taken back). Denied, its token taken back while it asks, or
 //! unanswered within the site's `offsite_ask_life`, it is refused and stays out.
@@ -189,7 +189,7 @@ async fn an_off_site_machine_only_asks_and_joins_once_a_person_approves_it() {
     let token = loopback(made["token"].as_str().unwrap(), http_port);
     let node = asking_node(fx.dir.join("off-site-node"), token).await;
 
-    // Asking: in Vesper Site Manager ▸ PCs (told by IDN's event), the token "asking", the machine not on
+    // Asking: in Vesper Site Manager ▸ Devices (told by IDN's event), the token "asking", the machine not on
     // the site at all, past IDN's next askings.
     let ev = site_event(&mut ws, "join_waiting").await;
     let jid = ev["detail"]["pairing"]
@@ -452,7 +452,7 @@ pub(super) async fn token_entry(addr: SocketAddr, id: &str) -> Value {
         .unwrap_or_else(|| panic!("no token {id}: {list}"))
 }
 
-/// The machines asking to join, as Vesper Site Manager ▸ PCs lists them.
+/// The machines asking to join, as Vesper Site Manager ▸ Devices lists them.
 pub(super) async fn asking_list(addr: SocketAddr) -> Vec<Value> {
     let list = get_json_auth(addr, "/api/v1/site/pairings", None).await;
     list.as_array()
@@ -463,7 +463,7 @@ pub(super) async fn asking_list(addr: SocketAddr) -> Vec<Value> {
         .collect()
 }
 
-/// Request `id` in Vesper Site Manager ▸ PCs.
+/// Request `id` in Vesper Site Manager ▸ Devices.
 pub(super) async fn asking_request(addr: SocketAddr, id: &str) -> Value {
     asking_list(addr)
         .await
@@ -542,17 +542,10 @@ pub(super) async fn until_refused(node: &LinkNode) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_lan_addresses_alone_are_no_public_address() {
     let fx = fixture("off-site-join-lan");
-    let free_tcp = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    let free_udp = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let (link_http, link_quic) = link_ports();
     let site = SiteConfig {
-        link_http: free_tcp,
-        link_quic: free_udp,
+        link_http,
+        link_quic,
         lan_hosts: vec!["192.0.2.10".to_string()],
         ..SiteConfig::loopback()
     };

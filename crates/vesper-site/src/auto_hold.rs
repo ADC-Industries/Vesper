@@ -5,7 +5,8 @@
 //! What a person does wins: transfers they paused, slowed or let go stay so until the service
 //! is over. A pause of ours lifts by itself [`LIFT_S`] after the last word of a server that
 //! stopped, and after [`LONGEST_S`] whatever is on, so a screen that never rests can't keep a
-//! church without backups.
+//! church without backups. It is kept in `site.json`: a server that starts again knows its own
+//! pause and ends it, or a file someone needs couldn't come back until it lifts.
 
 use super::*;
 use crate::cloud::run_cloud;
@@ -36,6 +37,11 @@ enum Say {
 }
 
 impl AutoHold {
+    /// With the pause a server that stopped had made.
+    pub(super) fn of(ours: Option<(u64, u64)>) -> AutoHold {
+        AutoHold { ours, done: false }
+    }
+
     /// Whether `hold` is the pause made here.
     pub(super) fn is(&self, hold: &StorageHold) -> bool {
         self.ours.is_some_and(|(_, at)| {
@@ -78,6 +84,16 @@ impl Site {
     /// a restore brings back are on their way (never paused: the service may need them).
     /// Nothing on a server without the site's Site Manager. Blocking.
     pub fn service_on(&self, on: bool, restoring: bool) {
+        self.pause_for(on, restoring);
+        let ours = lock(&self.auto_hold).ours;
+        let mut st = lock(&self.state);
+        if st.stored.auto_pause != ours {
+            st.stored.auto_pause = ours;
+            self.save(&st);
+        }
+    }
+
+    fn pause_for(&self, on: bool, restoring: bool) {
         let mut auto = lock(&self.auto_hold);
         if !on && auto.ours.is_none() {
             auto.done = false;
@@ -175,6 +191,20 @@ mod tests {
         assert_eq!(look(&mut a, true, true, &mut h, 4020), Some(Say::Pause));
         assert_eq!(look(&mut a, false, false, &mut h, 4030), Some(Say::Resume));
         assert_eq!(h, hold(None));
+    }
+
+    #[test]
+    fn a_server_that_starts_again_ends_its_own_pause_only() {
+        let (mut a, mut h) = (AutoHold::default(), hold(None));
+        look(&mut a, true, true, &mut h, 10);
+        let mut b = AutoHold::of(a.ours);
+        assert!(b.is(&h));
+        assert_eq!(look(&mut b, false, false, &mut h, 20), Some(Say::Resume));
+        // A person's pause since: theirs.
+        let mut c = AutoHold::of(a.ours);
+        h = hold(Some(99_999));
+        assert_eq!(look(&mut c, false, false, &mut h, 30), None);
+        assert_eq!(c.ours, None);
     }
 
     #[test]

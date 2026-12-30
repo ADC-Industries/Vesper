@@ -37,6 +37,7 @@ import type {
   SiteStorage,
   StorageAdd,
   StorageChange,
+  CloudLibrary,
   StorageChanged,
   StorageDriveFinish,
   StorageHoldSet,
@@ -95,6 +96,8 @@ export class SitePageState extends SiteAdmin {
   remoteAccess = $state.raw<RemoteAccess | null>(null);
   /** Cloud backup (the site's server only; admins only: null, its refusal in `problems`). */
   cloudBackup = $state.raw<CloudBackup | null>(null);
+  /** The media library in the cloud (admins; the site's server only). */
+  cloudLibrary = $state.raw<CloudLibrary | null>(null);
   /** The storage locations (admins). */
   locations = $state.raw<SiteStorage | null>(null);
 
@@ -123,6 +126,7 @@ export class SitePageState extends SiteAdmin {
     this.storage = null;
     this.remoteAccess = null;
     this.cloudBackup = null;
+    this.cloudLibrary = null;
     this.locations = null;
     this.linkRestart = null;
     if (this.shown) void this.loadAll();
@@ -328,6 +332,22 @@ export class SitePageState extends SiteAdmin {
     if (!s) return false;
     const r = await this.admin("Saving the site's backups", () => s.putSiteBackups(body));
     if (r) this.cloudBackup = r;
+    return !!r;
+  }
+
+  /** The media library in the cloud: only the site's server has it, and only admins read it. */
+  loadCloudLibrary = async () => {
+    if (this.status && !this.status.running) return;
+    return this.read("cloudLibrary", this.client()?.cloudLibrary(), (v) => (this.cloudLibrary = v));
+  };
+
+  /** A change of it (admins). True when done. */
+  async cloudLibraryChange(what: string, run: (s: SiteClient) => Promise<CloudLibrary>): Promise<boolean> {
+    const s = this.client();
+    if (!s) return false;
+    const r = await this.admin(what, () => run(s));
+    if (r) this.cloudLibrary = r;
+    else void this.loadCloudLibrary();
     return !!r;
   }
 

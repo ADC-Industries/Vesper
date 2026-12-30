@@ -2,7 +2,7 @@
 // overview, this PC's machine view, the sites on the network), the setup's answers, the tabs,
 // and every action of the window. A port of the hand-written window: the same screens, the
 // same calls. The products come through the shared machine state (`@vesper/client/site`)
-// on the Launcher's API (`launcherMachineSource`), as Vesper Site Manager's Server machine page
+// on the Launcher's API (`launcherMachineSource`), as Vesper Site Manager's Server Status page
 // reads them through the site's server.
 
 import type { CatalogueProduct, UpdateOutcome } from "$protocol";
@@ -123,6 +123,8 @@ interface CardUi {
   asking?: boolean;
   busy?: string;
   dismissed?: boolean;
+  /** "Install now" was chosen here: a failure is then shown as one. */
+  tried?: boolean;
 }
 
 /** What the setup sends (`PUT /machine`, `POST /machine/review`). */
@@ -702,6 +704,23 @@ export class LauncherState {
       if (o) this.say(o.result === "installed" || (o.result === "rolledBack" && act === "rollback") ? `${p?.name ?? product} is on version ${o.to}.` : o.message);
     } finally {
       this.cardUi[product] = {};
+    }
+  }
+
+  /**
+   * "Install now" on an app the server here goes without (`run.missing`). The Launcher installs
+   * it after its answer; while a service or a recording is on it asks first (`confirm`).
+   */
+  async installNow(product: string, confirm = false): Promise<void> {
+    this.cardUi[product] = { busy: "Waiting" };
+    try {
+      const run = await this.api.call<RunView>("POST", `/products/${encodeURIComponent(product)}/install-now`, { confirm });
+      if (this.ov) this.ov = { ...this.ov, run };
+      this.cardUi[product] = { tried: true };
+    } catch (e) {
+      const ask = e instanceof LauncherError && e.code === "confirm";
+      this.cardUi[product] = ask ? { asking: true } : {};
+      if (!ask) throw e;
     }
   }
 

@@ -33,9 +33,9 @@ const MARK: &str = vesper_server::switcher::again::RUNNING_FILE;
 /// The program's pictures a second.
 const FPS: f64 = 30.0;
 
-/// A camera: a brightness that changes with every picture, until dropped.
-struct Camera {
-    port: u16,
+/// A camera: pictures at [`FPS`], until dropped.
+pub(crate) struct Camera {
+    pub(crate) port: u16,
     stop: Arc<AtomicBool>,
 }
 
@@ -45,26 +45,40 @@ impl Drop for Camera {
     }
 }
 
+/// How bright picture `n` of [`Camera::start`] is: up and down between 40 and 200, 8 a picture.
+pub(crate) fn brightness(n: u32) -> u8 {
+    let at = n % 40;
+    40 + 8 * at.min(40 - at) as u8
+}
+
 impl Camera {
-    fn start(name: String) -> Camera {
+    /// Its brightness changes with every picture ([`brightness`]).
+    pub(crate) fn start(name: String) -> Camera {
+        Camera::showing(name, (320, 180), |n| {
+            let c = brightness(n);
+            [c, c, c, 255].repeat(320 * 180)
+        })
+    }
+
+    /// Picture `n` (RGBA, `size`) is `picture(n)`.
+    pub(crate) fn showing(
+        name: String,
+        size: (u32, u32),
+        mut picture: impl FnMut(u32) -> Vec<u8> + Send + 'static,
+    ) -> Camera {
         let stop = Arc::new(AtomicBool::new(false));
         let ends = stop.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut sink = IdnSink::new(IdnSenderConfig::new(name)).unwrap();
             tx.send(sink.port()).unwrap();
-            let (w, h) = (320u32, 180u32);
             let start = Instant::now();
             let mut n = 0u32;
             while !ends.load(Ordering::Relaxed) {
-                // (Up and down between 40 and 200, 8 a picture.)
-                let at = n % 40;
-                let c = 40 + 8 * at.min(40 - at) as u8;
-                let px: Vec<u8> = [c, c, c, 255].repeat((w * h) as usize);
                 let _ = sink.send(&output::Frame {
-                    width: w,
-                    height: h,
-                    pixels: &px,
+                    width: size.0,
+                    height: size.1,
+                    pixels: &picture(n),
                     alpha: output::AlphaMode::Opaque,
                     frame_rate: output::FrameRate::FPS30,
                     timecode: i64::from(n) * 333_333,
@@ -290,12 +304,12 @@ pub(crate) fn free_port() -> u16 {
         .port()
 }
 
-async fn made(v: &Vesper, path: &str, body: Value) -> Value {
+pub(crate) async fn made(v: &Vesper, path: &str, body: Value) -> Value {
     let path = format!("{TRANSEPT}{path}");
     ok(&call(v.addr, "POST", &path, Some(body)).await, 201, &path)
 }
 
-async fn did(v: &Vesper, method: &str, path: &str, body: Value) -> Value {
+pub(crate) async fn did(v: &Vesper, method: &str, path: &str, body: Value) -> Value {
     let path = format!("{TRANSEPT}{path}");
     ok(&call(v.addr, method, &path, Some(body)).await, 200, &path)
 }

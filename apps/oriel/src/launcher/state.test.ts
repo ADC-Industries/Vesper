@@ -166,6 +166,27 @@ describe("the window", () => {
     st.stop();
   });
 
+  it("installs an app the server goes without now, asking first while a service is on", async () => {
+    const app = { key: "oriel", product: "vesper-oriel", name: "Oriel", what: "The control app", note: "Oriel isn't installed yet: it is downloaded.", installing: false };
+    let on = true;
+    const run = { state: "done", products: [], missing: [{ ...app, installing: true }] };
+    const { api, asked } = launcher({
+      "GET /overview": () => [200, overview({ run: { state: "done", products: [], missing: [app] } })],
+      "POST /products/vesper-oriel/install-now": (b) =>
+        on && !(b as { confirm: boolean }).confirm ? [409, { error: { code: "confirm", message: "a service is on" } }] : [202, run],
+    });
+    const st = new LauncherState(api);
+    await st.refresh();
+    await st.installNow("vesper-oriel");
+    expect(st.cardUi["vesper-oriel"]).toEqual({ asking: true });
+    await st.installNow("vesper-oriel", true);
+    expect(st.ov?.run?.missing?.[0]?.installing).toBe(true);
+    expect(st.cardUi["vesper-oriel"]).toEqual({ tried: true });
+    on = false;
+    await st.installNow("vesper-oriel");
+    expect(asked.filter((a) => a.method === "POST").map((a) => a.body)).toEqual([{ confirm: false }, { confirm: true }, { confirm: false }]);
+  });
+
   it("starts and stops through the machine state, showing it busy meanwhile", async () => {
     const { api, asked } = launcher({ "GET /overview": () => [200, overview()], "POST /products/vesper/stop": () => [204, undefined] });
     const st = new LauncherState(api);

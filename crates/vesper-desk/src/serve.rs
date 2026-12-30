@@ -51,6 +51,9 @@ pub struct DeskStatus {
     pub auto_markers: bool,
     /// The desk is recording.
     pub recording: bool,
+    /// The recording its soundcheck plays.
+    #[serde(default)]
+    pub soundcheck: Option<String>,
     /// It wants looking at again ([`Cantor::looks_again`]).
     pub looks_again: bool,
     /// The phones' port while it serves.
@@ -65,6 +68,7 @@ impl DeskStatus {
             version: c.desk_version(),
             auto_markers: c.auto_markers_wanted(),
             recording: c.is_recording(),
+            soundcheck: c.soundcheck(),
             looks_again: c.looks_again(),
             phones_port: c.phones_port(),
         }

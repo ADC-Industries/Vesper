@@ -1,7 +1,7 @@
 // Transcripts of recordings: which model is offered, the line being heard, the search.
 import { describe, expect, it } from "vitest";
 import type { TranscriptItem, TranscriptJob, TranscriptLine, TranscriptModel, TranscriptsStatus } from "$protocol";
-import { jobFor, keptLabel, lineAt, markText, modelLabel, modelsFor, pickModel, sameKept, searchLines, transcriptClock, transcriptFileName } from "../transcripts";
+import { jobFor, keptLabel, lineAt, markText, modelLabel, modelsFor, pickModel, sameKept, searchLines, trackChoices, transcriptClock, transcriptFileName } from "../transcripts";
 
 const model = (name: string, installed = false): TranscriptModel => ({ name, sizeMb: name.startsWith("small") ? 466 : 1500, note: "accurate", englishOnly: name.endsWith(".en"), installed });
 const line = (startMs: number, text: string): TranscriptLine => ({ startMs, endMs: startMs + 900, text });
@@ -52,6 +52,15 @@ it("a kept transcript is named by what it is of", () => {
   expect(keptLabel({ track: 1, language: "sw" }, item, st)).toBe("Pastor · sw");
   expect(keptLabel({ track: null, language: "en" }, { ...item, recording: false }, st)).toBe("English");
   expect(sameKept({ track: 1, language: "en" }, { track: null, language: "en" })).toBe(false);
+});
+
+it("a file's sound tracks: the first is the file's own", () => {
+  const st = { languages: [{ code: "en", name: "English" }] } as TranscriptsStatus;
+  const file: TranscriptItem = { item: "a", title: "T", recording: false, seconds: 5, tracks: [{ track: 0, name: "Speaker" }, { track: 1, name: "Track 2: Spanish" }], kept: [] };
+  expect(trackChoices(file)).toEqual([{ value: "", label: "Speaker" }, { value: "1", label: "Track 2: Spanish" }]);
+  expect(trackChoices({ ...file, recording: true }).map((c) => [c.value, c.label])).toEqual([["", "Everything"], ["0", "Speaker"], ["1", "Track 2: Spanish"]]);
+  expect(keptLabel({ track: null, language: "en" }, file, st)).toBe("Speaker · English");
+  expect(keptLabel({ track: 1, language: "en" }, file, st)).toBe("Track 2: Spanish · English");
 });
 
 it("an item's job is the one that hasn't ended", () => {

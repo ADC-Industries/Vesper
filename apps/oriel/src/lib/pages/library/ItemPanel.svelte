@@ -134,18 +134,15 @@
   // "Used by": the documents that use the prop or the media file (refetched when it changes).
   let usedBy = $state.raw<DocumentUse[] | null>(null);
   let usedByError = $state<string | null>(null);
+  let useKind = $derived(prop ? ("prop" as const) : media ? ("media" as const) : theme ? ("theme" as const) : null);
+  let useId = $derived(prop?.id ?? media?.asset.id ?? theme?.id ?? null);
+  let useRev = $derived(prop?.revision ?? media?.revision ?? (theme ? String(libraryPage.themesVersion) : null));
   $effect(() => {
-    const what = prop
-      ? ({ kind: "prop", id: prop.id, rev: prop.revision } as const)
-      : media
-        ? ({ kind: "media", id: media.asset.id, rev: media.revision } as const)
-        : theme
-          ? ({ kind: "theme", id: theme.id, rev: String(libraryPage.themesVersion) } as const)
-          : null;
+    const what = useKind && useId ? { kind: useKind, id: useId } : null;
+    void useRev;
     usedBy = null;
     usedByError = null;
     if (!what) return;
-    void what.rev;
     let gone = false;
     (what.kind === "theme" ? conn.rest.themeUsedBy(what.id) : codex.usedBy(what.kind, what.id))
       .then((u) => {

@@ -1,6 +1,7 @@
 //! Transcripts of recordings (`/api/v1/transcripts`): made when asked, paused while the desk
 //! records, stopped, read, exported, deleted; refused during a service and for what can't be
-//! read; a desk recording's sound in pieces. With a stand-in for whisper (one line a second of
+//! read; MP3, M4A and video files (made here by FFmpeg), of any of their sound tracks; the sound
+//! in pieces. With a stand-in for whisper (one line a second of
 //! sound). `whisper_writes_out_speech` runs the real one when `VESPER_TEST_WHISPER_DIR` names a
 //! folder holding `ggml-base.en.bin`, on a sentence spoken by FFmpeg's `flite` voice. All
 //! synthetic.
@@ -183,6 +184,9 @@ async fn transcripts_are_made_paused_stopped_read_and_deleted() {
     let addr = server.addr;
     let caps = get_json(addr, "/api/v1/server").await["capabilities"].to_string();
     assert!(caps.contains("\"transcripts\""), "{caps}");
+    // (What the Launcher asks before it installs something on this machine.)
+    let in_use = async || get_json(addr, "/api/v1/server").await["inUse"].clone();
+    assert_eq!(in_use().await, Value::Null);
 
     let st = ok(
         &call(addr, "GET", "/transcripts", None).await,
@@ -223,18 +227,6 @@ async fn transcripts_are_made_paused_stopped_read_and_deleted() {
     assert!(text(&r).contains("no speech model"), "{}", text(&r));
     let r = call(addr, "POST", &tr, Some(json!({"model": "small.en"}))).await;
     assert!(text(&r).contains("download it first"), "{}", text(&r));
-    // Formats the library can't read are said plainly.
-    let mp3 = import(&server, &fx.dir, "Old talk.mp3", &[0xFF; 4000]);
-    let got = get_json(addr, &format!("/api/v1/transcripts/items/{mp3}")).await;
-    assert!(got["problem"].as_str().unwrap().contains("MP3"), "{got}");
-    let r = call(
-        addr,
-        "POST",
-        &format!("/transcripts/items/{mp3}/transcript"),
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(r.status, 409, "{}", text(&r));
 
     // Made, then paused while the desk records, and on from there afterwards.
     ok(
@@ -377,6 +369,7 @@ async fn transcripts_are_made_paused_stopped_read_and_deleted() {
 
     // A service: refused, in a sentence; a download too.
     server.shared.cues.note(&protocol::Command::Next);
+    assert_eq!(in_use().await, json!(true));
     for (method, path) in [
         ("POST", tr.as_str()),
         ("POST", "/transcripts/models/small.en"),
@@ -390,7 +383,210 @@ async fn transcripts_are_made_paused_stopped_read_and_deleted() {
     server.shutdown().await.unwrap();
 }
 
-/// whisper itself, in its worker, on a synthetic voice.
+/// Has FFmpeg make `to` as `args` say.
+fn ffmpeg(args: &[&str], to: &std::path::Path) -> bool {
+    std::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error"])
+        .args(args)
+        .arg(to)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// The loudest sample of a WAV file of 16 bits, as the server's pieces are.
+fn loudest(wav: &[u8]) -> u16 {
+    assert!(wav.starts_with(b"RIFF"));
+    wav[44..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b).unsigned_abs())
+        .max()
+        .unwrap()
+}
+
+/// MP3, M4A and video files, a sound track of several, their sound in pieces; what has no
+/// sound or can't be read says so in plain words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sound_and_video_files_have_transcripts() {
+    let fx = fixture("transcripts-files");
+    let server = start_server_with(&fx, |c| {
+        c.transcripts.transcriber = Some(Arc::new(Fake {
+            pace: Duration::from_millis(1),
+            next: AtomicU64::new(0),
+            stops: Mutex::default(),
+        }));
+    })
+    .await;
+    let addr = server.addr;
+    let tone = ["-f", "lavfi", "-i", "sine=frequency=440:duration=12"];
+    let quiet = ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=12"];
+    let picture = [
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=size=160x90:rate=10:duration=12",
+    ];
+    let make = |name: &str, args: &[&[&str]]| {
+        let path = fx.dir.join(name);
+        assert!(ffmpeg(&args.concat(), &path), "{name}");
+        let (id, _, _) = server.shared.library.import(&path, "Talks").unwrap();
+        format!("/transcripts/items/{id}")
+    };
+    let mp3 = make("Talk one.mp3", &[&tone]);
+    let m4a = make("Talk two.m4a", &[&tone]);
+    let mp4 = make("Talk three.mp4", &[&picture, &tone]);
+    let mute = make("Mute.mp4", &[&picture]);
+    let still = make("Still.png", &[&picture, &["-frames:v", "1"]]);
+    let two = make(
+        "Two languages.mp4",
+        &[
+            &picture,
+            &quiet,
+            &tone,
+            &["-map", "0:v", "-map", "1:a", "-map", "2:a"],
+            &["-metadata:s:a:0", "language=eng"],
+            &["-metadata:s:a:1", "language=spa"],
+        ],
+    );
+    let written = async |tr: &str, ask: Value| {
+        let j = ok(&call(addr, "POST", tr, Some(ask)).await, 202, tr);
+        let n = j["job"].as_u64().unwrap();
+        job_until(addr, n, "ends", |j| {
+            !matches!(j["state"].as_str(), Some("queued" | "running"))
+        })
+        .await
+    };
+
+    for it in [&mp3, &m4a, &mp4] {
+        let got = ok(&call(addr, "GET", it, None).await, 200, it);
+        assert!(got.get("problem").is_none(), "{got}");
+        assert_eq!(got["tracks"], json!([]), "{got}");
+        let tr = format!("{it}/transcript");
+        let j = written(&tr, json!({})).await;
+        assert_eq!(
+            (&j["state"], &j["track"]),
+            (&json!("done"), &Value::Null),
+            "{j}"
+        );
+        let t = ok(&call(addr, "GET", &tr, None).await, 200, "read");
+        let lines = t["lines"].as_array().unwrap().len();
+        assert!((11..=12).contains(&lines), "the whole of it: {t}");
+        // Its sound, for this person's computer: ten seconds, then the rest.
+        let s = ok(
+            &call(addr, "GET", &format!("{it}/sound"), None).await,
+            200,
+            "sound",
+        );
+        assert_eq!(
+            (&s["pieces"], &s["pieceSeconds"]),
+            (&json!(2), &json!(10.0)),
+            "{s}"
+        );
+        for i in 0..2 {
+            let r = call(addr, "GET", &format!("{it}/sound/{i}"), None).await;
+            assert_eq!(r.status, 200, "{it} {i}: {}", text(&r));
+            assert!(loudest(&r.body) > 1000, "{it} {i}");
+        }
+        let r = call(addr, "GET", &format!("{it}/sound/2"), None).await;
+        assert_eq!(r.status, 404, "{}", text(&r));
+    }
+
+    // The tracks of a file with several: known once the library looked at it.
+    let end = Instant::now() + Duration::from_secs(30);
+    let got = loop {
+        let got = get_json(addr, &format!("/api/v1{two}")).await;
+        if got["tracks"] != json!([]) {
+            break got;
+        }
+        assert!(Instant::now() < end, "no tracks: {got}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(
+        got["tracks"],
+        json!([{"track": 0, "name": "Track 1: English"}, {"track": 1, "name": "Track 2: Spanish"}])
+    );
+    let tr = format!("{two}/transcript");
+    // (Its first one is the file's own, whichever way it is asked for.)
+    let j = written(&tr, json!({"track": 0})).await;
+    assert_eq!(
+        (&j["state"], &j["track"]),
+        (&json!("done"), &Value::Null),
+        "{j}"
+    );
+    let j = written(&tr, json!({"track": 1})).await;
+    assert_eq!(
+        (&j["state"], &j["track"]),
+        (&json!("done"), &json!(1)),
+        "{j}"
+    );
+    let got = get_json(addr, &format!("/api/v1{two}")).await;
+    let both = json!([{"track": null, "language": "en"}, {"track": 1, "language": "en"}]);
+    assert_eq!(got["kept"], both, "{got}");
+    let first = call(addr, "GET", &format!("{two}/sound/0"), None).await;
+    let second = call(addr, "GET", &format!("{two}/sound/0?track=1"), None).await;
+    assert!(loudest(&first.body) < 100 && loudest(&second.body) > 1000);
+    let got = ok(
+        &call(addr, "DELETE", &format!("{tr}?track=1"), None).await,
+        200,
+        "deleted",
+    );
+    assert_eq!(got["kept"], json!([{"track": null, "language": "en"}]));
+    assert_eq!(call(addr, "GET", &tr, None).await.status, 200);
+
+    // Nothing to write out.
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        let got = get_json(addr, &format!("/api/v1{mute}")).await;
+        if let Some(p) = got["problem"].as_str() {
+            assert!(p.starts_with("This video has no sound"), "{got}");
+            break;
+        }
+        assert!(Instant::now() < end, "no word of it: {got}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    for (it, why) in [
+        (&mute, "has no sound"),
+        (&still, "sounds, videos and recordings"),
+    ] {
+        for (method, path) in [("POST", "transcript"), ("GET", "sound/0")] {
+            let r = call(
+                addr,
+                method,
+                &format!("{it}/{path}"),
+                (method == "POST").then(|| json!({})),
+            )
+            .await;
+            assert!(
+                r.status >= 400 && text(&r).contains(why),
+                "{it} {path}: {}",
+                text(&r)
+            );
+        }
+    }
+    let broken = import(&server, &fx.dir, "Broken.mp3", &[0xFF; 4000]);
+    let tr = format!("/transcripts/items/{broken}/transcript");
+    let r = call(addr, "POST", &tr, Some(json!({}))).await;
+    let said = if r.status == 202 {
+        let n = r.json()["job"].as_u64().unwrap();
+        let j = job_until(addr, n, "ends", |j| j["state"] == "failed").await;
+        j["error"].as_str().unwrap().to_string()
+    } else {
+        text(&r)
+    };
+    assert!(said.contains("This file can't be read"), "{said}");
+    let r = call(
+        addr,
+        "GET",
+        &format!("/transcripts/items/{broken}/sound"),
+        None,
+    )
+    .await;
+    assert!(text(&r).contains("This file can't be read"), "{}", text(&r));
+    server.shutdown().await.unwrap();
+}
+
+/// whisper itself, in its worker, on a synthetic voice: a WAV file, an MP3 and a video's sound.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn whisper_writes_out_speech() {
     let Some(models) = std::env::var_os("VESPER_TEST_WHISPER_DIR") else {
@@ -399,13 +595,8 @@ async fn whisper_writes_out_speech() {
     };
     let fx = fixture("transcripts-whisper");
     let speech = fx.dir.join("Speech.wav");
-    let made = std::process::Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
-        .arg("flite=text='Good morning and welcome. Today we talk about the garden. Please open the window.':voice=slt")
-        .args(["-ar", "48000"])
-        .arg(&speech)
-        .status();
-    if !made.is_ok_and(|s| s.success()) {
+    let voice = "flite=text='Good morning and welcome. Today we talk about the garden. Please open the window.':voice=slt";
+    if !ffmpeg(&["-f", "lavfi", "-i", voice, "-ar", "48000"], &speech) {
         eprintln!("skipped: this FFmpeg has no flite voice");
         return;
     }
@@ -418,20 +609,35 @@ async fn whisper_writes_out_speech() {
     })
     .await;
     let addr = server.addr;
-    let (id, _, _) = server.shared.library.import(&speech, "Talks").unwrap();
-    let tr = format!("/transcripts/items/{id}/transcript");
-    let t0 = Instant::now();
-    let j = ok(&call(addr, "POST", &tr, Some(json!({}))).await, 202, "made");
-    let j = job_until(addr, j["job"].as_u64().unwrap(), "ends", |j| {
-        !matches!(j["state"].as_str(), Some("queued" | "running"))
-    })
-    .await;
-    assert_eq!(j["state"], "done", "{j}");
-    let srt = text(&call(addr, "GET", &format!("{tr}?format=srt"), None).await);
-    println!("made in {:.1} s:\n{srt}", t0.elapsed().as_secs_f64());
-    let low = srt.to_lowercase();
-    for w in ["good morning", "garden", "window"] {
-        assert!(low.contains(w), "{w}: {srt}");
+    let wav = speech.to_str().unwrap();
+    let mp3 = fx.dir.join("Speech two.mp3");
+    assert!(ffmpeg(&["-i", wav], &mp3));
+    let mp4 = fx.dir.join("Speech three.mp4");
+    let picture = "color=c=blue:size=160x90:rate=10";
+    assert!(ffmpeg(
+        &["-f", "lavfi", "-i", picture, "-i", wav, "-shortest"],
+        &mp4
+    ));
+    for file in [&speech, &mp3, &mp4] {
+        let (id, _, _) = server.shared.library.import(file, "Talks").unwrap();
+        let tr = format!("/transcripts/items/{id}/transcript");
+        let t0 = Instant::now();
+        let j = ok(&call(addr, "POST", &tr, Some(json!({}))).await, 202, "made");
+        let j = job_until(addr, j["job"].as_u64().unwrap(), "ends", |j| {
+            !matches!(j["state"].as_str(), Some("queued" | "running"))
+        })
+        .await;
+        assert_eq!(j["state"], "done", "{j}");
+        let srt = text(&call(addr, "GET", &format!("{tr}?format=srt"), None).await);
+        println!(
+            "{} made in {:.1} s:\n{srt}",
+            file.display(),
+            t0.elapsed().as_secs_f64()
+        );
+        let low = srt.to_lowercase();
+        for w in ["good morning", "garden", "window"] {
+            assert!(low.contains(w), "{w}: {srt}");
+        }
     }
     server.shutdown().await.unwrap();
 }

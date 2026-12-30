@@ -12,6 +12,7 @@
   import { canOperate, isTyping, keyAction, sceneCamera, sceneName } from "./switcher";
   import { rundownKey } from "./rundown";
   import * as run from "./rundownActions";
+  import { cantSwitch } from "./logic";
   import { VideoClient } from "./videoClient.svelte";
   import { idnBackend } from "./mediaBackend";
   import { withSession } from "./video";
@@ -30,7 +31,7 @@
   import { STORAGE_PREFIX } from "./config";
   import StreamPanel from "./StreamPanel.svelte";
 
-  let { problem }: { problem: string | null } = $props();
+  let { problem, starting }: { problem: string | null; starting: boolean } = $props();
 
   let t = $derived(session.transept);
   let scenes = $derived(t?.scenes ?? []);
@@ -142,6 +143,9 @@
   {#if problem}
     <div class="problem" role="alert"><AlertTriangle size={16} aria-hidden="true" /> The switcher engine isn't running: {problem}</div>
   {/if}
+  {#if starting}
+    <div class="note" role="status" data-testid="switcher-starting"><Info size={16} aria-hidden="true" /> The switcher is starting. The buttons work again in a moment.</div>
+  {/if}
   {#if t?.waitingForNode}
     <div class="note" role="status" data-testid="waiting-for-node">
       <Info size={16} aria-hidden="true" /> The program isn't on the network yet: this server's IDN Node isn't running, and nothing is sent unencrypted instead. It opens by itself once the Node runs. Recordings and streams work.
@@ -151,7 +155,7 @@
     <div class="note" role="status" data-testid="video-note"><Info size={16} aria-hidden="true" /> {video.note}</div>
   {/if}
   <div class="grid">
-    <LeftColumn {scenes} {cameras} {sw} {enabled} rundowns={t?.rundowns ?? []} rundown={t?.rundown ?? {}} client={video} />
+    <LeftColumn {scenes} {cameras} {sw} {enabled} why={cantSwitch(t)} rundowns={t?.rundowns ?? []} rundown={t?.rundown ?? {}} client={video} />
     <div class="centre">
       <div class="monitors" class:dual={verticalOn(t)}>
         <VideoPanel
@@ -162,7 +166,7 @@
           sub={cameraSub(sw?.preview)}
           unavailable={hasVideo ? null : "This server sends no video: update it for live Preview and Program."}
         >
-          <TransitionBar {sw} {enabled} />
+          <TransitionBar {sw} {enabled} why={cantSwitch(t)} />
         </VideoPanel>
         <VideoPanel
           client={video}

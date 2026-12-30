@@ -21,7 +21,7 @@
 //!   release's packages start on `beta`); applied to the next check at once. Going back to
 //!   stable never downgrades: only versions newer than the installed one are offered. A PC in a
 //!   site takes what the site's update channel has (the server's own GitHub setting, Oriel ›
-//!   Vesper Site Manager › Updates, decides what comes into it); this setting applies when the Launcher
+//!   Vesper Site Manager › Devices, decides what comes into it); this setting applies when the Launcher
 //!   checks GitHub itself (no church server, or none reached for a day), to "Add app" and to
 //!   the installs from the internet.
 //!

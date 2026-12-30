@@ -3,4 +3,4 @@
 /**
  * Whether a media file can be found on the server.
  */
-export type MediaAvailability = "online" | "missing" | "copying";
+export type MediaAvailability = "online" | "missing" | "copying" | "cloud";

@@ -8,17 +8,10 @@ use std::sync::Mutex;
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn link_hooks_run_at_once_and_after_each_start_with_the_handle_stored() {
     let fx = fixture("link-hooks");
-    let free_tcp = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    let free_udp = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let (link_http, link_quic) = link_ports();
     let cfg = SiteConfig {
-        link_http: free_tcp,
-        link_quic: free_udp,
+        link_http,
+        link_quic,
         ..SiteConfig::loopback()
     };
     let server = start_with(&fx, true, cfg).await;

@@ -208,7 +208,7 @@ to the server, so the page knows only installed or not.
   unpaired) never takes the machine's Node out of its site: that is its program's. A server
   or display installed after the PC paired moves the link to the machine's Node at the
   Launcher's next look; that Node joins with the next pairing's token (beta: no migration).
-- **A PC row that goes because its keys were revoked elsewhere** (Vesper Site Manager ▸ PCs, the
+- **A PC row that goes because its keys were revoked elsewhere** (Vesper Site Manager ▸ Devices, the
   unused-key sweep, a pairing whose answer reached no one) revokes its link machine, as
   Remove does (`Site::prune_pcs`).
 - Tests: `site::link_pcs::a_launcher_beside_a_vesper_program_links_through_the_machines_one_node`

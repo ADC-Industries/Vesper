@@ -847,6 +847,7 @@ pub async fn create(sh: &Arc<Shared>, req: CreatePackage) -> Result<PackageInfo,
     tokio::task::spawn_blocking(move || -> Result<PackageInfo, ApiError> {
         drop_expired(&root);
         let docs = select(&content, &pick)?;
+        crate::cloud_library::files_here(&content, &docs, &omit)?;
         if list_only {
             // Every media file left out, the file not kept: the manifest is the answer.
             let out = root.join("out").join(format!("{id}.list"));

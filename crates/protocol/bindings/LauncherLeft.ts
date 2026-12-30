@@ -16,7 +16,7 @@ siteName?: string,
  */
 serverTold: boolean, 
 /**
- * Why it wasn't, for people (an admin then removes the PC in Vesper Site Manager ▸ PCs).
+ * Why it wasn't, for people (an admin then removes the PC in Vesper Site Manager ▸ Devices).
  */
 problem?: string, 
 /**

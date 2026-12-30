@@ -28,12 +28,14 @@
 //! over a link stream): [`remote_access`]. PCs on the site's link (a Launcher's enrolment token, the
 //! local proxy, HTTP and WebSocket over it, a dropped link, a removed PC): [`link_pcs`]. The IDN
 //! stream class each of a PC's proxied connections is opened in: [`link_classes`]. Cloud backup
-//! (the Site Manager's, through Vesper's admin-only layer; a folder remote): [`cloud_backup`].
+//! (the Site Manager's, through Vesper's admin-only layer; a folder remote): [`cloud_backup`]. The media library kept in the
+//! cloud: [`cloud_library`].
 
 mod access;
 mod admin_status;
 mod bugrun3_w1;
 mod cloud_backup;
+mod cloud_library;
 mod codex_member;
 mod hardening;
 mod idn_doctor;
@@ -86,6 +88,24 @@ pub(crate) async fn start_with_codex(
     })
     .await
     .expect("server starts")
+}
+
+/// Free loopback ports for a link that keeps its ports (as 8080 and 29206 are in a real site):
+/// the TCP one and the QUIC one. Outside the range the system gives out by itself: a free port
+/// asked of the system may be another program's connection before the server, seconds later,
+/// takes it, and the link then doesn't start. Each process tries its own places first.
+fn link_ports() -> (SocketAddr, SocketAddr) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let at = |port: u32| SocketAddr::from(([127, 0, 0, 1], port as u16));
+    for _ in 0..1000 {
+        let n = std::process::id() + NEXT.fetch_add(1, Ordering::Relaxed);
+        let (tcp, udp) = (at(20_000 + n % 6000 * 2), at(20_001 + n % 6000 * 2));
+        if std::net::TcpListener::bind(tcp).is_ok() && std::net::UdpSocket::bind(udp).is_ok() {
+            return (tcp, udp);
+        }
+    }
+    panic!("no free ports for the link");
 }
 
 /// Pairs a client with the server's pairing code; its token.

@@ -214,7 +214,7 @@ describe("the events socket", () => {
       expect(polled(p, true)).toBe(false);
       expect(polled(p, false)).toBe(true);
     }
-    for (const p of ["overview", "devices", "outputs", "hardware", "machine", "logs", "updates"] as const) expect(polled(p, true)).toBe(true);
+    for (const p of ["overview", "devices", "outputs", "machine", "logs"] as const) expect(polled(p, true)).toBe(true);
   });
 });
 
@@ -285,7 +285,7 @@ describe("the System pages' reads", () => {
     // With the events socket open, the site pages aren't polled; the status pages are.
     sockets[0]!.onopen!({});
     expect(app.eventsLive).toBe(true);
-    app.go("pcs");
+    app.go("security");
     await vi.waitFor(() => expect(asked.some((a) => a.startsWith("/site/pcs"))).toBe(true));
     const n = asked.length;
     await app.refresh(true);

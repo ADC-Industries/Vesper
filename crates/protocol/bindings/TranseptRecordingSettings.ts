@@ -33,10 +33,19 @@ splitMinutes: number,
  */
 splitMb: number, 
 /**
- * Each camera recorded on its own beside the program (ISO), lined up with it:
- * `… - Cam 1.mp4`.
+ * Cameras (and the inputs of `isoInputs`) recorded on their own beside the program (ISO),
+ * lined up with it: `… - Cam 1.mp4`.
  */
 iso: boolean, 
+/**
+ * The cameras left out of it, by ID: every other one is recorded, one added later too.
+ */
+isoWithout?: Array<string>, 
+/**
+ * The other video inputs recorded too, by ID: Vesper screens and network sources
+ * ([`crate::TranseptInputSource::is_video`]). None by default.
+ */
+isoInputs?: Array<string>, 
 /**
  * Going live starts the recording when none runs.
  */

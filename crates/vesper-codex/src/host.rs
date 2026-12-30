@@ -72,6 +72,11 @@ pub trait Server: Send + Sync + 'static {
     /// What is live on this box or open in a client: its media stay on its disk
     /// ([`super::mirror`]).
     fn in_use(&self) -> InUse;
+    /// A service, a recording or a stream is on: no media is sent to the cloud meanwhile
+    /// ([`super::cloud_library`]).
+    fn nothing_sent(&self) -> bool {
+        false
+    }
     /// Days playlists were used on this box, in no order, a playlist maybe more than once
     /// (other documents' IDs may be among them). For [`super::keep`].
     fn playlist_uses(&self) -> Vec<(model::PlaylistId, chrono::NaiveDate)>;
@@ -227,6 +232,9 @@ impl<T: Server + ?Sized> Server for Arc<T> {
     fn in_use(&self) -> InUse {
         (**self).in_use()
     }
+    fn nothing_sent(&self) -> bool {
+        (**self).nothing_sent()
+    }
     fn playlist_uses(&self) -> Vec<(model::PlaylistId, chrono::NaiveDate)> {
         (**self).playlist_uses()
     }
@@ -331,6 +339,8 @@ pub struct InUse {
     pub playlists: Vec<model::PlaylistId>,
     /// Props showing.
     pub props: Vec<model::PropId>,
+    /// Library items used by themselves (the recording a soundcheck plays).
+    pub items: Vec<String>,
 }
 
 /// A change of the active collection's content, for the show actor.

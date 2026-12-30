@@ -260,6 +260,19 @@ impl Site {
         storage_from_idn(&idn_storage::Storage::at(&self.idn_dir).list_json())
     }
 
+    /// The machine's storage locations, for what keeps files there itself (the media library in
+    /// the cloud). The same ones the Site Manager keeps.
+    pub fn storages(&self) -> Arc<idn_storage::Storage> {
+        idn_storage::Storage::at(&self.idn_dir)
+    }
+
+    /// The locations as they stand, for the server itself (`None`: this server doesn't run the
+    /// site's Site Manager). Never for an answer as it is: its texts are the admins'.
+    pub fn storage_stand(&self) -> Option<SiteStorage> {
+        self.cloud_handle().ok()?;
+        Some(self.storage_now())
+    }
+
     /// The list as clients see it: with what this server does by itself.
     pub(super) fn storage_told(&self) -> SiteStorage {
         let mut st = self.storage_now();

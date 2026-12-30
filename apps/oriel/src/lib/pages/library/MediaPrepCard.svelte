@@ -19,8 +19,11 @@
 
   // The trim being edited (null: as saved).
   let draft = $state<{ a: number | null; b: number | null } | null>(null);
+  // (The ID alone: the list is read again while files come back from the cloud, which must not
+  // throw away a trim being made.)
+  let assetId = $derived(asset.id);
   $effect(() => {
-    void asset.id;
+    void assetId;
     draft = null;
   });
   let tin = $derived(draft ? draft.a : (asset.prep?.trimIn ?? null));

@@ -142,6 +142,23 @@ async fn a_new_server_takes_the_place_of_a_lost_one() {
         201,
         "a snapshot of its settings",
     );
+    // Its media library was in the cloud.
+    let store = fa.dir.join("cloud-store");
+    std::fs::create_dir_all(&store).unwrap();
+    let body = json!({"name": "Church storage", "limit": "",
+                      "remote": {"kind": "folder", "path": store.display().to_string()}});
+    let r = http(
+        a.addr,
+        "POST",
+        "/api/v1/site/storage/locations",
+        &[],
+        Some(body),
+    )
+    .await;
+    let location = ok(&r, 200, "a location")["id"].clone();
+    let body = json!({"on": true, "location": location, "keepFreeGb": 50, "recordings": true});
+    let r = http(a.addr, "PUT", "/api/v1/site/cloud-library", &[], Some(body)).await;
+    ok(&r, 200, "the media library in the cloud");
     let file = export_with(a.addr, json!({"passphrase": PASS, "includeSite": true})).await;
     let plain = export(a.addr, PASS).await;
     a.shutdown().await.unwrap();
@@ -187,6 +204,12 @@ async fn a_new_server_takes_the_place_of_a_lost_one() {
         nightly["active"], true,
         "its nightly exports go on: {nightly}"
     );
+    // The library is in the same storage; the old server's copies there stay its own.
+    let cloud = get_json(b.addr, "/api/v1/site/cloud-library").await;
+    assert_eq!(cloud["state"], "on", "{cloud}");
+    assert_eq!(cloud["location"], location, "{cloud}");
+    assert_eq!(cloud["recordings"], true, "{cloud}");
+    assert_eq!(cloud["takeOver"], true, "{cloud}");
     b.shutdown().await.unwrap();
     std::fs::remove_dir_all(&fa.dir).ok();
     std::fs::remove_dir_all(&fb.dir).ok();

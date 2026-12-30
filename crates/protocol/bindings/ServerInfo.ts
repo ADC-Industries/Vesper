@@ -36,4 +36,10 @@ auth: AuthStatus,
  * search announces anyway), while its Site Manager runs: a client holding keys of several
  * sites picks the one whose `site` it is. Absent: no site running here.
  */
-siteId?: string, };
+siteId?: string, 
+/**
+ * Something is on at this server: a service, a recording, a stream or live captions. What
+ * can wait (installing an app on its machine) then does, or asks first. Left out when
+ * nothing is, and for a request without a valid token.
+ */
+inUse?: boolean, };

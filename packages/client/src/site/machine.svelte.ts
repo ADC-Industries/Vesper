@@ -1,7 +1,7 @@
 // A machine's products and services as its Vesper Launcher reports them, and what may be asked
 // of them, from either side of the same data-source interface (`MachineSource`):
 //
-// - Vesper Site Manager's Server machine page: the site server passes the server machine's
+// - Vesper Site Manager's Server Status page: the site server passes the server machine's
 //   Launcher through (`GET /server-machine`, `POST /server-machine/actions`; the newer versions
 //   from the site's update channel, what can be added from its catalogue): `serverMachineSource`;
 // - the Launcher's own window (`launcher.html`): the Launcher's local API on this PC

@@ -45,6 +45,7 @@
   import { binDrag } from "./binDrag.svelte";
   import { editTarget, type EditTarget } from "../../shell/editTargets.svelte";
   import { listClipboard } from "../../edit/listClipboard.svelte";
+  import Cloud from "lucide-svelte/icons/cloud";
   import { itemBadge } from "./libraryItems";
 
   let { conn, readOnly }: { conn: Connection; readOnly: boolean } = $props();
@@ -458,7 +459,7 @@
               {#if m.availability !== "missing"}<img src={thumb(m)} alt="" loading="lazy" draggable="false" />{/if}
               {#if itemBadge(m)}
                 {@const st = itemBadge(m)!}
-                <span class="badge" class:warn={st.warn} title={st.long} data-testid="item-state">{st.text}</span>
+                <span class="badge" class:warn={st.warn} title={st.long} data-testid="item-state">{#if st.cloud}<Cloud size={11} aria-hidden="true" />{/if}{st.text}</span>
               {:else if prepBadge(mediaPrep.jobFor(m.asset.id), m.asset)}
                 {@const b = prepBadge(mediaPrep.jobFor(m.asset.id), m.asset)!}
                 <span class="badge" class:warn={b.warn} data-testid="prep-badge">{b.text}</span>
@@ -923,6 +924,10 @@
     background: rgba(0, 0, 0, 0.65);
     font-size: 10px;
     font-weight: 800;
+  }
+  .badge :global(svg) {
+    margin-right: 4px;
+    vertical-align: -1px;
   }
   .badge.warn {
     background: var(--live);

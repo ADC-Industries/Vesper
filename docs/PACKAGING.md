@@ -898,7 +898,7 @@ folder) and installed the Node's service when the machine became a display box. 
 nothing installs them: the Launcher's package no longer ships `launcher.d/vesper-idn-node.json`
 (dpkg keeps the file on an upgraded machine as an obsolete conffile, so its Launcher still knows
 the installed package), the Windows installer leaves an existing `idn-node\` folder and its
-firewall rules as they are on upgrade (the uninstaller removes both), and Vesper Site Manager ▸ Updates no
+firewall rules as they are on upgrade (the uninstaller removes both), and Vesper Site Manager ▸ Devices no
 longer brings in or offers the package. The Launcher no longer drives such a Node either (no
 display box was set up with one: owner, 2026-11-29): the display box role always sets up Vesper
 Mosaic Display.
@@ -910,7 +910,7 @@ keeps every package it installs itself, and for a version installed outside it, 
 that version from the site's update channel when the channel has it, or uses apt's cached
 download. Otherwise the outcome of a failed first update says so, and the version before is
 installed again by hand (`apt install ./vesper_<version>_amd64.deb`). Upload the installed
-version to Vesper Site Manager ▸ Updates before the first update to have the automatic rollback. `apt purge
+version to Vesper Site Manager ▸ Devices before the first update to have the automatic rollback. `apt purge
 vesper-launcher` removes `/var/lib/vesper-launcher` (its kept packages and site key), never
 `/var/lib/vesper`.
 
@@ -1012,7 +1012,7 @@ Windows checklist (Launcher):
    rules has "Vesper Launcher" for `vesper-launcher.exe`.
 4. Choose "Display box": it installs Vesper Mosaic Display and enables its logon task
    (`docs/MOSAIC-WINDOWS-TEST.md`, part 3); the role's note asks for the automatic sign-in.
-5. Upload a newer signed Launcher setup to Vesper Site Manager ▸ Updates and update it from Oriel: the Launcher
+5. Upload a newer signed Launcher setup to Vesper Site Manager ▸ Devices and update it from Oriel: the Launcher
    restarts on the new version (its window shows it); with a broken one, it goes back.
 6. Uninstall: the task, the tray's `Run` value, the firewall rules ("Vesper Launcher" and an
    earlier version's "Vesper IDN Node") and the program folder (with an earlier version's
@@ -1120,12 +1120,12 @@ on beta (until an admin saves a choice), so a beta's site brings betas into its 
 
 **How releases reach the machines.** The church's Vesper server checks the repository every 6
 hours and brings the newest release of each product its machines run into the site's update
-channel, signature checked (Vesper Site Manager ▸ Updates ▸ "Releases from GitHub": on/off, stable or
+channel, signature checked (Vesper Site Manager ▸ Devices ▸ "Releases from GitHub": on/off, stable or
 beta, how often, the repository); installing stays an admin's action. A Launcher with no church
 server checks GitHub itself (`"github"` in `launcher.json`, `docs/LAUNCHER-PLAN.md`, "Releases
 from GitHub"). "Add app" (the Launcher's window, or Oriel's "Add app to <machine>…") installs a
 product a machine doesn't have yet from the channel or GitHub. A site without internet keeps
-uploading the release's files (the package and its `.minisig`) in Vesper Site Manager ▸ Updates.
+uploading the release's files (the package and its `.minisig`) in Vesper Site Manager ▸ Devices.
 
 ## Licences
 

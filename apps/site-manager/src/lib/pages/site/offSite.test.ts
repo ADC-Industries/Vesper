@@ -22,7 +22,7 @@ describe("off-site join tokens", () => {
     expect(offSiteLine({ ...base, state: "used", usedBy: "ab12" }, now)).toEqual({ text: "Any name · used: a machine joined with it", status: "ok" });
     expect(offSiteLine({ ...base, state: "expired" }, now).status).toBe("off");
     const a = offSiteLine({ ...base, name: "Youth Room PC", state: "asking", usedBy: "ab12" }, now);
-    expect(a).toEqual({ text: "“Youth Room PC” · a machine asks to join with it: approve or deny it under PCs", status: "warn" });
+    expect(a).toEqual({ text: "“Youth Room PC” · a machine asks to join with it: approve or deny it below", status: "warn" });
     expect(offSiteLine({ ...base, state: "refused", usedBy: "ab12" }, now)).toEqual({ text: "Any name · the machine that asked with it was refused", status: "off" });
   });
 });

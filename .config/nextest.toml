@@ -15,10 +15,11 @@ test-group = 'desks'
 # Started first, so that the group isn't what the whole run waits for at its end.
 priority = 50
 
-# These measure gaps in the desk's sound: alone, so that what they hear is the programs' doing
-# and not the other tests' load.
+# These need the desk's sound without gaps: alone, so that what they hear is the programs' doing
+# and not the other tests' load. (A debug desk on a full machine gives a quarter of its sound, and
+# the stream then rightly stays on Transept's own mix.)
 [[profile.default.overrides]]
-filter = 'package(vesper-server) & test(/^programs_desk::the_(control|sound)/)'
+filter = 'package(vesper-server) & test(/^(programs_desk::the_(control|sound|desk_killed)|transept_cantor::)/)'
 threads-required = "num-test-threads"
 
 [[profile.default.overrides]]

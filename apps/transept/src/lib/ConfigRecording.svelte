@@ -1,6 +1,6 @@
 <script lang="ts">
   // Config ▸ Recording (the owner's TranseptConfig): the file type and quality, what is
-  // recorded (program, each camera on its own, starting with the stream), where the files go
+  // recorded (program, the cameras and inputs ticked on their own, starting with the stream), where the files go
   // (folder, names, parts, the free space kept) and the recordings so far (read-only). Admins
   // save (`PUT /api/v1/transept/recording/settings`; from the next recording); operators read.
   import Lock from "lucide-svelte/icons/lock";
@@ -24,12 +24,16 @@
     diskLeft,
     fileLength,
     fileNameExample,
+    hourOfRecording,
+    isoCount,
     qualityName,
+    recordableInputs,
     recordingField,
     recordingFormFrom,
     recordingPayload,
     scaledMbps,
     validateRecording,
+    withId,
     type RecordingErrors,
     type RecordingForm,
   } from "./streams";
@@ -47,6 +51,10 @@
   let defaultFolder = $derived(settings && !settings.recording.folder ? settings.recordingsFolder : null);
   let qualities = $derived(QUALITIES.map((q) => ({ value: q, label: `${qualityName(q)} · ${scaledMbps(RECORDING_MBPS[q], format, true)} Mb/s` })));
   let off = $derived(!canEdit || busy);
+  let cameras = $derived((session.transept?.cameras ?? []).map((c) => ({ id: c.id, name: c.name })));
+  let others = $derived(recordableInputs(session.transept?.inputs ?? []));
+  let isos = $derived(shown ? isoCount(shown, cameras, others) : 0);
+  let hour = $derived(shown ? hourOfRecording(shown, isos, format, session.transept?.vertical?.enabled ?? false) : null);
 
   $effect(() => {
     if (settings) void streams.readRecordings();
@@ -111,14 +119,29 @@
         <div class="field">
           <span class="lbl">Quality</span>
           <Segmented label="Recording quality" size="sm" options={qualities.map((q) => ({ ...q, disabled: off }))} value={shown.quality} onchange={(v: StreamQuality) => set("quality", v)} />
-          <p class="hint">At the program's format; each camera recorded on its own takes as much again.</p>
+          <p class="hint">At the program's format; each camera recorded on its own takes as much again. When the server is very busy those files take fewer pictures, so that the stream keeps up.</p>
         </div>
       </section>
 
       <section class="card" aria-label="What to record">
         <h2>What to record</h2>
         <label class="check"><input type="checkbox" checked disabled /> Program, always</label>
-        <Switch label="Each camera on its own, for editing later (ISO)" showLabel checked={shown.iso} disabled={off} onchange={(v) => set("iso", v)} data-testid="rec-iso" />
+        <Switch label="Cameras on their own, for editing later (ISO)" showLabel checked={shown.iso} disabled={off} onchange={(v) => set("iso", v)} data-testid="rec-iso" />
+        {#if shown.iso}
+          <div class="isos" role="group" aria-label="Recorded on their own" data-testid="rec-isos">
+            {#each cameras as c (c.id)}
+              <label class="check"><input type="checkbox" checked={!shown.isoWithout.includes(c.id)} disabled={off} onchange={(e) => shown && set("isoWithout", withId(shown.isoWithout, c.id, !e.currentTarget.checked))} /> <span>{c.name}</span></label>
+            {:else}
+              <p class="hint">No cameras yet. Each one you add is recorded.</p>
+            {/each}
+            {#if others.length}
+              <span class="lbl">Screens and other video</span>
+              {#each others as i (i.id)}
+                <label class="check"><input type="checkbox" checked={shown.isoInputs.includes(i.id)} disabled={off} onchange={(e) => shown && set("isoInputs", withId(shown.isoInputs, i.id, e.currentTarget.checked))} /> <span>{i.name}</span></label>
+              {/each}
+            {/if}
+          </div>
+        {/if}
         <Switch
           label="The vertical version, beside the program"
           showLabel
@@ -128,7 +151,8 @@
           data-testid="rec-vertical"
         />
         <Switch label="Start recording when the stream goes live" showLabel checked={shown.autoRecord} disabled={off} onchange={(v) => set("autoRecord", v)} />
-        <p class="hint">ISO files line up with program in an editor: every camera has program's time stamps.</p>
+        {#if hour}<p class="hint" data-testid="rec-hour">About {bytesText(hour.all)} an hour{isos ? `, ${bytesText(hour.each)} for each file` : ""}.</p>{/if}
+        {#if shown.iso}<p class="hint">These files line up with program in an editor: each one's time code is the time of day. A camera you add later is recorded too.</p>{/if}
       </section>
 
       <section class="card wide" aria-label="Where recordings go">
@@ -270,6 +294,22 @@
     align-items: center;
     gap: 10px;
     color: var(--text-2);
+  }
+  .check span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .isos {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 260px;
+    overflow-y: auto;
+    padding-left: 12px;
+    border-left: 2px solid var(--line);
+  }
+  .isos .lbl {
+    margin-top: 6px;
   }
   .row2 {
     display: grid;

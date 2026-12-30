@@ -57,6 +57,14 @@ impl DeskLink {
         }
     }
 
+    /// The recording the desk's soundcheck plays now.
+    pub fn soundcheck(&self) -> Option<String> {
+        match self {
+            DeskLink::Here(c) => c.soundcheck(),
+            DeskLink::There(d) => (lock(&d.known).told.as_ref())?.desk.soundcheck.clone(),
+        }
+    }
+
     /// The show's cue, which happened at `at`.
     pub fn show_cue(&self, cue: &ShowCue, at: Instant) {
         match self {

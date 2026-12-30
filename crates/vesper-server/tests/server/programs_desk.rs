@@ -705,6 +705,113 @@ async fn the_sound_goes_between_the_programs_both_ways() {
     }
 }
 
+/// What the operators' headphones get, sample by sample: the stream (left), and when each piece
+/// came with where it ends in it.
+#[derive(Default)]
+struct Heard {
+    left: Vec<f32>,
+    came: Vec<(Instant, usize)>,
+}
+
+/// Listens to `/transept/sound/monitor` until `stop`.
+async fn listened(addr: std::net::SocketAddr, stop: Arc<AtomicBool>) -> Heard {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let url = format!("ws://{addr}/api/v1/transept/sound/monitor");
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let (mut heard, mut first) = (Heard::default(), None);
+    while !stop.load(Ordering::Relaxed) {
+        let m = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+        let Message::Binary(b) = m.expect("the stream goes on").unwrap().unwrap() else {
+            continue;
+        };
+        let (h, pcm) = protocol::TranseptMonitorHeader::decode(&b).unwrap();
+        let at = (h.sequence - *first.get_or_insert(h.sequence)) as usize;
+        assert_eq!(at, heard.left.len(), "nothing lost on the way here");
+        let left = pcm.as_chunks::<4>().0.iter();
+        (heard.left).extend(left.map(|s| f32::from(i16::from_le_bytes([s[0], s[1]])) / 32768.0));
+        heard.came.push((Instant::now(), heard.left.len()));
+    }
+    heard
+}
+
+/// The desk killed while the stream has its sound: how soon Transept's own mix (12 dB quieter
+/// here) is there, and that neither the change nor the way back is a gap or a click.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_desk_killed_the_stream_has_transept_s_own_mix_at_once() {
+    let fx = fixture("prog-desk-stream");
+    sine_input(&fx, "test-sine:740");
+    let v = Vesper::start_in(fx, "prog-desk-stream", &[]).await;
+    transept_on(v.addr).await;
+    let master = "/api/v1/transept/sound/master";
+    let quiet = Some(json!({"levelDb": -12.0}));
+    ok(&call(v.addr, "PATCH", master, quiet).await, 200, "own mix");
+    turned_on(&v).await;
+    let up = json!([{"cmd": "channel", "body": {"n": 31, "fader": 0.0, "mute": false}}]);
+    commands(&v, up).await;
+    mix_until(v.addr, "mixed in Cantor", |m| m["cantor"].is_object()).await;
+    let level = Some(json!({"levelDb": 0.0, "muted": false}));
+    ok(&call(v.addr, "PATCH", master, level).await, 200, "the bus");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let heard = tokio::spawn(listened(v.addr, stop.clone()));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let desk = v.pid("desk").await;
+    let killed = Instant::now();
+    signal(desk, libc::SIGKILL);
+    v.until("the desk is back", 30, |p| {
+        of(p, "desk")["state"] == "running" && pid_of(p, "desk") != Some(desk)
+    })
+    .await;
+    mix_until(v.addr, "mixed in Cantor", |m| m["cantor"].is_object()).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    stop.store(true, Ordering::Relaxed);
+    let heard = heard.await.unwrap();
+
+    // The peak of every 5 ms.
+    const W: usize = RATE / 200;
+    let peaks: Vec<f32> = (heard.left.as_chunks::<W>().0.iter())
+        .map(|w| w.iter().fold(0.0, |m, s| s.abs().max(m)))
+        .collect();
+    let at = heard.came.iter().rfind(|c| c.0 <= killed).unwrap().1;
+    let (loud, k) = (peaks[at / W - 100..at / W].iter(), at / W);
+    let loud = loud.copied().fold(0.0, f32::max);
+    assert!(loud > 0.1, "the desk's sound: {loud}");
+    let own = |p: &f32| (0.2..0.32).contains(&(p / loud));
+    let ms = |w: usize| w as f64 * 5.0;
+    let went = (k..peaks.len()).find(|w| peaks[*w..(*w + 10).min(peaks.len())].iter().all(own));
+    let went = went.expect("Transept's own mix is heard");
+    let back = (went..peaks.len()).find(|w| peaks[*w] > 0.9 * loud);
+    let back = back.expect("the desk's sound is heard again");
+    let silent =
+        |from: usize, to: usize| ms(peaks[from..to].iter().filter(|p| **p < 0.1 * loud).count());
+    // How far off the tone's course a sample is, and how often by much.
+    let clicks = |from: usize, to: usize| {
+        let k = 2.0 * (STEP * 0.74).cos();
+        let off = heard.left[from * W..to * W].windows(3);
+        let off = off.map(|w| (f64::from(w[2]) - k * f64::from(w[1]) + f64::from(w[0])).abs());
+        off.fold((0.0f64, 0), |(m, n), x| {
+            (m.max(x), n + usize::from(x > 0.01))
+        })
+    };
+    let end = peaks.len();
+    let (away, returned) = (clicks(k - 20, went + 20), clicks(went + 20, end));
+    let gaps = (silent(k, went + 20), silent(went + 20, end));
+    eprintln!(
+        "DESK killed, the stream: Transept's own mix after {} ms, the desk's again after {} ms; \
+         silent for {} ms going and {} ms coming back; clicks (the largest, how many): {away:.3?} \
+         going, {returned:.3?} coming back; the desk's level {loud:.2}",
+        ms(went - k),
+        ms(back - k),
+        gaps.0,
+        gaps.1
+    );
+    assert!(ms(went - k) < 150.0, "{} ms", ms(went - k));
+    assert_eq!(gaps, (0.0, 0.0), "no gap");
+    assert_eq!((away.1, returned.1), (0, 0), "no click");
+}
+
 /// What is fed into the desk in process, on IDN's desk with the machine's Node: Vesper's sound
 /// and the PC's talkback microphone, each on a shown channel, heard on the main mix. In one
 /// process, as the server was before it had programs.

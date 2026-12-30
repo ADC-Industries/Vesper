@@ -47,7 +47,7 @@ pub const LINK_API_SERVICE: &str = "vesper.api";
 pub const LINK_PC_TAG: &str = "vesper-pc";
 /// The machine tag a machine joined with an off-site join token carries ([`OffSiteJoin`]; its
 /// value: who made the token, `admin`): the site lists those tokens by it. The token only lets
-/// the machine ask: it joins once a person approved it in Vesper Site Manager ▸ PCs. Joined, it may open
+/// the machine ask: it joins once a person approved it in Vesper Site Manager ▸ Devices. Joined, it may open
 /// only [`LINK_PAIRING_SERVICE`], where its Vesper Launcher fetches the keys of that approval
 /// (then it is tagged [`LINK_PC_TAG`] instead, as a PC paired on site).
 pub const LINK_OFFSITE_TAG: &str = "vesper-offsite-join";
@@ -64,7 +64,7 @@ pub const OFFSITE_JOIN_HOURS_MAX: u32 = 168;
 
 /// `POST /api/v1/site/off-site-joins` (admins): an IDN join token (`IDNJ1-…`) with which a
 /// machine outside the site's network asks to join the site over the link. It joins only once
-/// a person approves it (Vesper Site Manager ▸ PCs): the token never lets a machine in by itself.
+/// a person approves it (Vesper Site Manager ▸ Devices): the token never lets a machine in by itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct OffSiteJoinMake {
@@ -84,7 +84,7 @@ pub struct OffSiteJoinMake {
 pub enum OffSiteJoinState {
     /// Not used yet, still alive: it can be taken back.
     Waiting,
-    /// A machine asked to join with it and waits for a person's answer (Vesper Site Manager ▸ PCs);
+    /// A machine asked to join with it and waits for a person's answer (Vesper Site Manager ▸ Devices);
     /// taking the token back refuses it.
     Asking,
     /// The machine that asked with it was approved: it joined (it works once).

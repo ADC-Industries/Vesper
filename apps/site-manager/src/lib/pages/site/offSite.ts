@@ -1,5 +1,5 @@
-// Pairing codes ▸ Off-site join: an IDN join token (`IDNJ1-…`) with which a machine
-// outside the site's network asks to join; it joins once someone approves it under PCs
+// Add a device ▸ Off-site join: an IDN join token (`IDNJ1-…`) with which a machine
+// outside the site's network asks to join; it joins once someone approves it under Devices
 // (README "Off-site join"). The logic (plain TypeScript, unit
 // tested): the lives offered, each token's state in words, and why one can't be made here.
 
@@ -31,7 +31,7 @@ export function offSiteLine(j: OffSiteJoin, now = Date.now()): { text: string; s
     case "waiting":
       return { text: `${who} · unused · ends ${formatWhen(j.expiresAt, now)}`, status: "info" };
     case "asking":
-      return { text: `${who} · a machine asks to join with it: approve or deny it under PCs`, status: "warn" };
+      return { text: `${who} · a machine asks to join with it: approve or deny it below`, status: "warn" };
     case "used":
       return { text: `${who} · used: a machine joined with it`, status: "ok" };
     case "refused":

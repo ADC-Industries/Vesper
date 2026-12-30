@@ -43,9 +43,9 @@
   </div>
   <div class="grid">
     {#each images as it (it.id)}
-      <button class="it" onclick={() => onpick(it)} title={it.name} disabled={it.availability !== "online"} data-media-item={it.name}>
+      <button class="it" onclick={() => onpick(it)} title={it.name} disabled={it.availability !== "online" && it.availability !== "cloud"} data-media-item={it.name}>
         <!-- A file not on this box has no picture (the server answers 404): no broken image. -->
-        {#if it.availability === "online"}<img src={conn.rest.mediaThumbnailUrl(it.asset, 160)} alt="" draggable="false" loading="lazy" />{:else}<span class="ph" title="Not on this box">Not on this box</span>{/if}
+        {#if it.availability === "online" || it.availability === "cloud"}<img src={conn.rest.mediaThumbnailUrl(it.asset, 160)} alt="" draggable="false" loading="lazy" />{:else}<span class="ph" title="Not on this box">Not on this box</span>{/if}
         <span>{it.name}</span>
       </button>
     {:else}

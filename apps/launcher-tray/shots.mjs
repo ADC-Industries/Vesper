@@ -130,6 +130,13 @@ function review(c) {
   r.nothing = !r.installed.length && !r.removed.length;
   return r;
 }
+// An app the server goes without ("Install now"), as the Launcher says it.
+const missingApp = (key, note) => {
+  const [, product, name, what] = PRODUCTS.find((p) => p[0] === key);
+  return { key, product, name, what, note, installing: false };
+};
+const LATER = "The server runs without it, and the Launcher installs it by itself at night, between 2:00 and 3:00, once it can be had. To have it sooner, choose Install now.";
+const MANAGER_NOTE = `Site Manager isn't installed yet: no package of it for this PC was found on your church's server or on the internet. ${LATER} Until then its pages are at http://booth-server:5555/admin/ in a web browser.`;
 let runAt = 0;
 const progress = (key, phase, percent, extra = {}) => ({ key, name: PRODUCTS.find((p) => p[0] === key)[2], action: "install", phase, received: 0, percent, attempt: 1, ...extra });
 function setRun(state, products) { S.run = { state, target: [], products, steps: [], notes: [], at: "2026-11-29T10:00:" + String(++runAt).padStart(2, "0") + "Z" }; }
@@ -178,6 +185,13 @@ async function api(route) {
     return json(machine());
   }
   if (p === "/machine/run/retry" || p === "/machine/run/cancel") return json(S.run);
+  if (p.endsWith("/install-now") && m === "POST") {
+    if (S.serviceOn && !req.postDataJSON().confirm) return json({ error: { code: "confirm", message: "a service or a recording is on at the server on this PC" } }, 409);
+    const x = S.run.missing.find((a) => p === `/products/${a.product}/install-now`);
+    x.installing = true;
+    S.run.products = [...S.run.products.filter((a) => a.key !== x.key), progress(x.key, "waiting", 0)];
+    return json(S.run, 202);
+  }
   if (p === "/setup/join" && m === "POST") {
     const b = req.postDataJSON();
     if (!b.onTv) S.join = b.code ? JOINED : { state: "waiting", server: SITE.url, serverName: SITE.site, expiresInSeconds: 540, checkCode: "305718" };
@@ -367,7 +381,7 @@ try {
   S.join = { state: "waiting", server: "http://127.0.0.1:5559", serverName: "BOOTH-SERVER", expiresInSeconds: 540, checkCode: "305718", offSite: true };
   await tick();
   await shot("14e-join-offsite-approval-lost");
-  S.join = { state: "notJoined", problem: "The site didn't let this PC join (refused by the site's administrator): someone there refused it, the token was taken back, or nobody answered in time. It has stopped asking. Ask the site's administrator for a new one (Vesper Site Manager › Pairing codes › Off-site join)." };
+  S.join = { state: "notJoined", problem: "The site didn't let this PC join (refused by the site's administrator): someone there refused it, the token was taken back, or nobody answered in time. It has stopped asking. Ask the site's administrator for a new one (Vesper Site Manager › Devices › Off-site join)." };
   await tick();
   await shot("14f-join-offsite-refused");
   S.join = { state: "notJoined" };
@@ -388,7 +402,7 @@ try {
     await sleep(800);
     S.installed = { server: true, codex: true };
     setRun("done", [progress("server", "done", 100), ...(noDesktop ? [] : [progress("site-manager", "later", 0)])]);
-    if (!noDesktop) S.run.notes = ["Site Manager isn't installed yet: no package of it for this PC was found on your church's server or on the internet. The server runs without it, and the Launcher tries again by itself. Until then its pages are at http://booth-server:5555/admin/ in a web browser."];
+    if (!noDesktop) S.run.missing = [missingApp("site-manager", MANAGER_NOTE)];
     await tick();
     await shot(`72-server-${name}-installed`);
     await next();
@@ -483,6 +497,37 @@ try {
   await click('[data-act="pc-name-save"]');
   await tick();
   await shot("26c-window-this-pc-saved");
+
+  // ---- "Install now" on an app the server goes without: the card, asking while a service is
+  // on, under way, then a try that failed ----
+  await click('[data-act="tab"][data-v="products"]');
+  delete S.installed["site-manager"];
+  setRun("done", []);
+  S.run.missing = [missingApp("site-manager", `Site Manager isn't installed yet: it is downloaded. ${LATER}`)];
+  S.serviceOn = true;
+  await tick();
+  await page.waitForSelector('[data-testid="missing-app"]');
+  await shot("74-window-not-installed-yet");
+  await click('[data-act="install-now"]');
+  await page.waitForSelector('[data-act="install-now-yes"]');
+  await shot("75-window-install-now-ask");
+  await click('[data-act="install-now-yes"]');
+  await page.waitForSelector('[data-testid="missing-app"] [role="progressbar"]');
+  S.run.products = [progress("site-manager", "downloading", 42)];
+  await tick();
+  await shot("76-window-install-now-downloading");
+  S.run.products = [progress("site-manager", "later", 0)];
+  S.run.missing = [missingApp("site-manager", MANAGER_NOTE)];
+  await tick();
+  await page.waitForSelector('[data-testid="missing-app"] [role="alert"]');
+  await shot("77-window-install-now-failed");
+  await page.setViewportSize({ width: 440, height: 640 });
+  await shot("77b-window-install-now-failed-440");
+  await page.setViewportSize({ width: 800, height: 600 });
+  S.serviceOn = false;
+  S.installed["site-manager"] = true;
+  setRun("done", []);
+  await tick();
 
   // ---- Open an app (in the tray app's window), and updates managed by the site ----
   const keepAvailable = S.available;

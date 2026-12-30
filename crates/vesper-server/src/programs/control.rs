@@ -51,6 +51,7 @@ pub fn routes(server: &Arc<Shared>, data: &Path) -> Router {
         .route(ask::WITHDRAW, post(withdraw))
         .route(ask::ITEMS, post(items))
         .route(ask::RESCAN, post(rescan))
+        .route(ask::BRING, post(bring))
         .route(ask::TITLE, post(title))
         .route(ask::DELETE, post(delete))
         .with_state(me)
@@ -126,6 +127,10 @@ async fn items(
 
 async fn rescan(State(s): Svc) -> Answer<bool> {
     s.on(|h| Ok(h.library_rescan())).await
+}
+
+async fn bring(State(s): Svc, Json(id): Json<String>) -> Answer<()> {
+    s.on(move |h| h.library_bring_back(&id)).await
 }
 
 async fn title(State(s): Svc, Json(i): Json<Item>) -> Answer<()> {

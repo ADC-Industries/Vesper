@@ -33,6 +33,7 @@ const rec = (over: Partial<TranseptRecordingStatus> = {}): TranseptRecordingStat
   skippedPictures: 0,
   encoder: "VA-API",
   isos: [],
+  isoPictures: "all",
   ...over,
 });
 

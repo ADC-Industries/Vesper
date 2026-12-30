@@ -9,7 +9,6 @@ import {
   damagedWarning,
   defaultChoices,
   deviceKindLine,
-  deviceSummary,
   healthText,
   eventLine,
   eventText,
@@ -19,7 +18,6 @@ import {
   importOptions,
   importRequest,
   inOtherSite,
-  isJoinEvent,
   isThisBox,
   membershipText,
   mmss,
@@ -44,14 +42,6 @@ const col = (id: string, comparison: ImportCollection["comparison"], extra: Part
 });
 
 describe("devices", () => {
-  it("summarises the site, leaving removed machines out", () => {
-    expect(deviceSummary([{ health: "online" }, { health: "needsAttention" }, { health: "offline" }, { health: "removed" }])).toBe(
-      "3 devices · 2 online · 1 needs attention",
-    );
-    expect(deviceSummary([{ health: "online" }])).toBe("1 device · 1 online");
-    // The server's own services are no machines.
-    expect(deviceSummary([{ health: "online" }, { health: "online", builtIn: true }, { health: "online", builtIn: true }])).toBe("1 device · 1 online");
-  });
   it("says what a device is, and that it relays pairings", () => {
     const d = { kind: "app", node: false };
     expect(deviceKindLine(d)).toBe("App");
@@ -116,12 +106,6 @@ describe("codes", () => {
     expect(spacedCode("305718")).toBe("305 718");
     expect(mmss(581)).toBe("9:41");
     expect(mmss(-3)).toBe("0:00");
-  });
-  it("lists join, device and pairing events under Recently", () => {
-    expect(isJoinEvent({ name: "join_requested" })).toBe(true);
-    expect(isJoinEvent({ name: "key_requested" })).toBe(true);
-    expect(isJoinEvent({ name: "device_offline" })).toBe(true);
-    expect(isJoinEvent({ name: "two_sites" })).toBe(false);
   });
 });
 

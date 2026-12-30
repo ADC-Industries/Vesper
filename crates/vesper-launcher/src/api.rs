@@ -38,6 +38,7 @@
 //! | `POST /launcher/v1/products/{product}/start`, `…/stop` | Launch, Stop (body `{}`) → `204` |
 //! | `POST /launcher/v1/products/{product}/opened` | `{problem?}` → `204`: how the tray app's Open of an app went (programs only, not a web page) |
 //! | `POST /launcher/v1/products/{product}/uninstall` | `{}` → `202 {}`: uninstall it and stop managing it (the Vesper server, Oriel, Vesper Site Manager, Transept, Cantor \| Live, Vesper Mosaic Display); it runs after the answer, the run's progress shows how it goes. `404` unknown product, `409` not installed or not one the Launcher uninstalls, `403` the Vesper server (`vesper`) from anything but a program on this PC itself |
+//! | `POST /launcher/v1/products/{product}/install-now` | `{confirm?}` → `202 RunView`: an app the server here goes without (`run.missing`) installed at once, not at night; it runs after the answer, `run.missing[].installing` and the run's progress show how it goes, and a failure is said in its `note` (the night's try stays). `409 confirm` while a service, a recording, a stream or live captions are on at the server on this PC, without `confirm: true`; `404` not such an app, `409` not waiting to be installed |
 //! | `GET  /launcher/v1/status` | `LauncherReport`: products, versions, states, health |
 //! | `POST /launcher/v1/actions` | `LauncherAction` (update: from the store, else downloaded from the site's channel, else from GitHub; rollback; install: "Add app") → `UpdateOutcome`; an update or rollback `403 managedBySite` when the site turned "Local control of updates" off, unless the site's server on this PC passes on an admin's action ([`SITE_ACTION_HEADER`]) |
 //! | `GET  /launcher/v1/catalogue` | `Catalogue`: the products this machine can add, from the site's channel and GitHub |
@@ -119,6 +120,10 @@ pub fn router(l: Arc<Launcher>) -> Router {
         .route("/launcher/v1/products/{product}/start", post(start))
         .route("/launcher/v1/products/{product}/stop", post(stop))
         .route("/launcher/v1/products/{product}/uninstall", post(uninstall))
+        .route(
+            "/launcher/v1/products/{product}/install-now",
+            post(install_now),
+        )
         .route("/launcher/v1/products/{product}/opened", post(opened))
         .route(
             "/launcher/v1/products/{product}/waiting",
@@ -593,6 +598,36 @@ async fn uninstall(
     }
     match detached(async move { l.uninstall_product(&product).await }).await {
         Ok(()) => (StatusCode::ACCEPTED, axum::Json(json!({}))).into_response(),
+        Err(e) => launcher_error(e),
+    }
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InstallNowBody {
+    #[serde(default)]
+    confirm: bool,
+}
+
+/// "Install now" on an app the server here goes without.
+async fn install_now(
+    State(l): State<Arc<Launcher>>,
+    Path(product): Path<String>,
+    body: Bytes,
+) -> Response {
+    let b: InstallNowBody = match serde_json::from_slice(&body) {
+        Ok(b) => b,
+        Err(e) => return error(StatusCode::BAD_REQUEST, "badRequest", &e.to_string()),
+    };
+    if !b.confirm && l.server_in_use().await {
+        return error(
+            StatusCode::CONFLICT,
+            "confirm",
+            "a service or a recording is on at the server on this PC: send it again with \"confirm\": true to install now",
+        );
+    }
+    match l.install_now(&product) {
+        Ok(()) => (StatusCode::ACCEPTED, axum::Json(l.machine_run())).into_response(),
         Err(e) => launcher_error(e),
     }
 }

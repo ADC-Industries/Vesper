@@ -163,6 +163,39 @@ export default async function ({ page, stub, go, reopen, ctl, settle, shot, step
       await settle(200);
       await shot("site-cloud-test-bad-more");
     });
+    await step("the media library in the cloud: off, on, problems, turned off, after a restore", async () => {
+      const lib = page.getByTestId("cloud-library");
+      const show = async (preset, text, name) => {
+        await ctl("site", { cloud: "s3", cloudLibrary: preset });
+        await open();
+        await lib.getByText(text, { exact: false }).first().waitFor({ timeout: 5000 });
+        await card("cloud-library", name);
+      };
+      await show("off", "For a server with a small disk", "site-cloud-library-off");
+      await lib.getByText("Keep the media library in the cloud", { exact: true }).click();
+      await lib.getByText("Choose where the files go", { exact: false }).waitFor({ timeout: 5000 });
+      await card("cloud-library", "site-cloud-library-choose");
+      await lib.getByLabel("Where the library goes").selectOption({ index: 1 });
+      await lib.getByRole("button", { name: "Save media library" }).click();
+      await lib.getByText("Only in the cloud", { exact: true }).waitFor({ timeout: 5000 });
+      await show("on", "Winter Lights Loop", "site-cloud-library-on");
+      await lib.getByText("Keep the media library in the cloud", { exact: true }).click();
+      await lib.getByRole("button", { name: "Save media library" }).click();
+      await page.getByRole("dialog").getByText("come back to this server first", { exact: false }).waitFor({ timeout: 5000 });
+      await shot("site-cloud-library-turn-off");
+      await page.getByRole("dialog").getByRole("button", { name: "Turn off" }).click();
+      await lib.getByText("the files are coming back", { exact: false }).waitFor({ timeout: 5000 });
+      await show("problem", "gone or damaged", "site-cloud-library-problem");
+      await show("copiesLeft", "Every file is on this server again", "site-cloud-library-copies");
+      await lib.getByRole("button", { name: "Delete the copies in the cloud…" }).click();
+      await shot("site-cloud-library-delete");
+      await page.getByRole("dialog").getByRole("button", { name: "Delete the copies" }).click();
+      await show("takeOver", "restored from another one's backup", "site-cloud-library-restored");
+      await lib.getByRole("button", { name: "This server replaces the old one…" }).click();
+      await shot("site-cloud-library-take-over");
+      await page.getByRole("dialog").getByRole("button", { name: "Yes, it replaces the old one" }).click();
+      await page.getByTestId("cloud-library-take-over").waitFor({ state: "detached", timeout: 5000 });
+    });
     await step("site cloud backup: an operator PC", async () => {
       await ctl("site", { access: "operatorPcs", cloud: "s3" });
       await open();

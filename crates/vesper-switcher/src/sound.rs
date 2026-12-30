@@ -31,7 +31,14 @@
 //!   is the desk's stream bus instead ([`crate::Desk`]: the desk's output tapped in
 //!   process, queued here as Vesper's sound is and taken a program frame's worth at a time).
 //!   The switch either way is a [`CANTOR_FADE`] crossfade between the two, with no restart;
-//!   Transept's own mix keeps running underneath, so it is there at once when the desk stops.
+//!   Transept's own mix keeps running underneath, so it is there at once when the desk stops:
+//!   the frame the desk's queue runs dry in fades to it over what is left of the desk's sound,
+//!   whether the desk is known to be gone or not ([`DeskBus`]). A stop shorter than the queue
+//!   ([`PRIME`] and more) isn't heard. After a longer one the desk's sound is taken again once
+//!   it came without a gap for [`HOLD`]; twice as long each time (up to [`HOLD_MOST`]) while
+//!   it stops again within [`STEADY`], so a desk that falters doesn't go back and forth. A desk
+//!   that starts is silent until its sources reach it: it is taken once it sounds, or after
+//!   [`QUIET`].
 //!   The vertical version takes the stream bus too while it follows program, else the desk bus
 //!   an admin chose ([`Transept::cantor_vertical_bus`]). The strip shows and moves the desk's
 //!   stream sends and the stream bus's fader ([`Transept::set_cantor_mix`]); its meters are
@@ -65,23 +72,63 @@ const RATE: usize = media::AUDIO_RATE as usize;
 const MONITOR_QUEUE: usize = 16;
 /// The desk's sound is taken once this much more than a frame is queued.
 const PRIME: usize = RATE / 50;
-/// More than this queued beyond a frame is dropped (down to [`PRIME`]).
+/// The most that is kept queued beyond a frame, for a desk whose sound comes unevenly.
+const RESERVE_MOST: usize = 4 * PRIME;
+/// More than this queued beyond a frame is dropped (down to the reserve).
 const MAX_AHEAD: usize = RATE * 3 / 20;
 /// How long after a refusal the desk's buses are asked for again.
 const TAP_AGAIN: Duration = Duration::from_secs(5);
 
 /// How long the crossfade between Transept's own mix and Cantor's takes.
 pub const CANTOR_FADE: Duration = Duration::from_millis(100);
+/// The fade to Transept's own mix where the desk's sound stops, at the least (samples).
+const FADE_OUT: usize = RATE / 100;
+/// After it stopped, the desk's sound comes without a gap this long before it is taken again
+/// (samples).
+const HOLD: usize = RATE / 4;
+const HOLD_MOST: usize = 4 * RATE;
+/// A desk that was just tapped may be silent so long before it is taken all the same (samples).
+const QUIET: usize = 3 * RATE;
+/// Louder than this it sounds.
+const SOUNDS: f32 = 1e-4;
+/// Without a stop for so long, the next one is the first again (samples).
+const STEADY: usize = 10 * RATE;
 
 /// Stereo frames queued from a source that runs on its own clock (Cantor's desk), taken a
-/// program frame's worth at a time: as Vesper's sound is, kept [`PRIME`]–[`MAX_AHEAD`] ahead.
-#[derive(Default)]
+/// program frame's worth at a time.
+///
+/// A reserve is kept beyond a frame: what the two clocks drift apart is made up for by a
+/// frame's sound taken a few samples longer or shorter, as Vesper's sound is ([`Timed::EASE`]).
+/// Each time it runs dry all the same the reserve is a [`PRIME`] more, up to [`RESERVE_MOST`].
 struct Fifo {
     buf: VecDeque<[f32; 2]>,
     primed: bool,
+    /// So much more than a frame is kept queued.
+    reserve: usize,
+    /// The least that was left in this [`Fifo::LOOK`], and how much of that is over.
+    low: usize,
+    looked: usize,
+    /// Taken slower (1) or faster (−1) than it comes.
+    ease: isize,
+}
+
+impl Default for Fifo {
+    fn default() -> Fifo {
+        Fifo {
+            buf: VecDeque::new(),
+            primed: false,
+            reserve: PRIME,
+            low: usize::MAX,
+            looked: 0,
+            ease: 0,
+        }
+    }
 }
 
 impl Fifo {
+    /// How often it is seen whether the reserve is kept (samples).
+    const LOOK: usize = RATE / 2;
+
     fn push(&mut self, l: &[f32], r: &[f32]) {
         for (i, a) in l.iter().enumerate() {
             self.buf.push_back([*a, r.get(i).copied().unwrap_or(*a)]);
@@ -90,26 +137,136 @@ impl Fifo {
         self.buf.drain(..over);
     }
 
-    /// `n` frames once enough is queued (`None`: not yet, or it ran dry).
-    fn take(&mut self, n: usize) -> Option<Vec<[f32; 2]>> {
+    /// `n` frames once enough is queued. Fewer: it ran dry (what was left), or not yet (none).
+    fn take(&mut self, n: usize) -> Vec<[f32; 2]> {
         let ahead = self.buf.len().saturating_sub(n);
         if ahead > MAX_AHEAD {
-            self.buf.drain(..ahead - PRIME);
+            self.buf.drain(..ahead - self.reserve);
         }
-        if self.buf.len() >= n + PRIME {
-            self.primed = true;
+        if !self.primed && self.buf.len() < n + self.reserve {
+            return Vec::new();
         }
-        if self.primed && self.buf.len() >= n {
-            Some(self.buf.drain(..n).collect())
-        } else {
-            self.primed = false;
-            None
+        self.primed = self.buf.len() >= n;
+        if !self.primed {
+            self.reserve = (self.reserve + PRIME).min(RESERVE_MOST);
+            (self.low, self.looked, self.ease) = (usize::MAX, 0, 0);
+            return self.buf.drain(..).collect();
         }
+        let few = (n / Timed::EASE).max(1) as isize;
+        let m = n.saturating_add_signed(-self.ease * few);
+        let m = if m > self.buf.len() { n } else { m };
+        let taken: Vec<_> = self.buf.drain(..m).collect();
+        self.low = self.low.min(self.buf.len());
+        self.looked += n;
+        if self.looked >= Self::LOOK {
+            let (low, kept) = (self.low, self.reserve);
+            self.ease = match self.ease {
+                0 if low < kept / 2 => 1,
+                0 if low > kept * 3 / 2 => -1,
+                1 if low >= kept => 0,
+                -1 if low <= kept => 0,
+                e => e,
+            };
+            (self.low, self.looked) = (usize::MAX, 0);
+        }
+        if m == n { taken } else { stretched(&taken, n) }
+    }
+}
+
+/// One of the desk's buses, faded in and out over Transept's own mix.
+#[derive(Default)]
+struct DeskBus {
+    queue: Fifo,
+    /// How far the crossfade is: 0 Transept's own mix, 1 the desk's.
+    x: f32,
+    /// The last of the desk's sound that was taken (at most [`FADE_OUT`] and one).
+    last: Vec<[f32; 2]>,
+    /// Samples taken since the desk's sound was last missing.
+    whole: usize,
+    /// How many of them it takes until it is heard again.
+    hold: usize,
+    /// How much longer it is waited for to sound.
+    quiet: usize,
+}
+
+impl DeskBus {
+    /// Another tap feeds it from now on: what is queued is the old one's, and that it stops
+    /// here says nothing about the new one.
+    fn renew(&mut self) {
+        self.queue = Fifo::default();
+        self.hold = 0;
+        self.whole = 0;
+        self.quiet = QUIET;
     }
 
-    fn clear(&mut self) {
-        self.buf.clear();
-        self.primed = false;
+    /// Transept's own mix (`l`, `r`) of a frame, faded to or from the desk's sound (`on`: it is
+    /// to be heard). Whether the desk's sound stopped in it.
+    fn over(&mut self, l: &mut [f32], r: &mut [f32], on: bool) -> bool {
+        if !on && self.x == 0.0 {
+            self.renew();
+            self.last.clear();
+            return false;
+        }
+        let n = l.len();
+        let mut desk = self.queue.take(n);
+        let there = desk.len();
+        let stopped = there < n && self.x > 0.0;
+        self.last.extend(&desk);
+        if there == n {
+            self.whole += n;
+            let sounds = desk.iter().flatten().any(|s| s.abs() > SOUNDS);
+            self.quiet = if sounds {
+                0
+            } else {
+                self.quiet.saturating_sub(n)
+            };
+            let to = if on && self.quiet == 0 && self.whole >= self.hold {
+                1.0
+            } else {
+                0.0
+            };
+            let step = 1.0 / (RATE as f32 * CANTOR_FADE.as_secs_f32());
+            self.mix(l, r, &desk, |x| {
+                if to > x {
+                    (x + step).min(to)
+                } else {
+                    (x - step).max(to)
+                }
+            });
+        } else if stopped {
+            if on && self.whole > 0 {
+                self.hold = if self.hold == 0 || self.whole >= STEADY {
+                    HOLD
+                } else {
+                    (2 * self.hold).min(HOLD_MOST)
+                };
+            }
+            // Out over what is left. Where that is too short it goes on as it came, mirrored
+            // about its last sample: neither a step nor a corner.
+            let len = there.max(FADE_OUT).min(n);
+            if let Some(&end) = self.last.last() {
+                let before = self.last.iter().rev().skip(1).copied();
+                let on = before.map(|b| [2.0 * end[0] - b[0], 2.0 * end[1] - b[1]]);
+                desk.extend(on.chain(std::iter::repeat(end)).take(len - there));
+            }
+            let step = self.x / len as f32;
+            self.mix(l, r, &desk, |x| (x - step).max(0.0));
+            self.x = 0.0;
+        }
+        if there < n {
+            self.whole = 0;
+        }
+        let over = self.last.len().saturating_sub(FADE_OUT + 1);
+        self.last.drain(..over);
+        stopped
+    }
+
+    fn mix(&mut self, l: &mut [f32], r: &mut [f32], desk: &[[f32; 2]], next: impl Fn(f32) -> f32) {
+        for ((l, r), d) in l.iter_mut().zip(r).zip(desk) {
+            self.x = next(self.x);
+            *l = (*l * (1.0 - self.x) + d[0] * self.x).clamp(-1.0, 1.0);
+            *r = (*r * (1.0 - self.x) + d[1] * self.x).clamp(-1.0, 1.0);
+        }
     }
 }
 
@@ -437,14 +594,12 @@ struct Core {
     vsinks: Vec<Sink>,
     /// Cantor's desk is tapped: the stream is its stream bus (faded to over [`CANTOR_FADE`]).
     cantor_on: bool,
-    /// How far the crossfade is: 0 Transept's own mix, 1 Cantor's.
-    cantor_x: f32,
-    /// The desk's stream bus, queued.
-    desk: Fifo,
+    /// The desk's stream bus.
+    desk: DeskBus,
     /// The vertical version takes its own desk bus ([`Core::desk_v`]), not the stream bus.
     vertical_own: bool,
-    /// The desk bus the vertical version takes, queued.
-    desk_v: Fifo,
+    /// The desk bus the vertical version takes.
+    desk_v: DeskBus,
     /// The desk's sound came at another rate than the bus's (logged once).
     desk_rate_warned: bool,
 }
@@ -556,8 +711,8 @@ impl TranseptSound {
             }
             {
                 let mut c = lock(&self.core);
-                c.desk.clear();
-                c.desk_v.clear();
+                c.desk.renew();
+                c.desk_v.renew();
             }
             let core = self.core.clone();
             let blocks =
@@ -583,7 +738,10 @@ impl TranseptSound {
         {
             let mut c = lock(&self.core);
             c.cantor_on = on;
-            c.vertical_own = on && separate;
+            if on {
+                // (Off, both fade out as they are.)
+                c.vertical_own = separate;
+            }
         }
         // Re-read the desk once since this side last changed, when asked, or on a new tap.
         // (A strip move refreshes with `force`; the desk's version moves with every change.)
@@ -952,51 +1110,17 @@ fn mix_frame(core: &Mutex<Core>, f: &TappedFrame, now: Instant) {
     }
     c.cur_master = m1;
     // Cantor's desk: its stream bus (and the vertical version's bus), crossfaded in or out.
-    let desk_on = c.cantor_on;
-    let (desk, desk_v) = if desk_on && rate_ok {
-        let d = c.desk.take(n);
-        let v = if c.vertical_own {
-            c.desk_v.take(n)
-        } else {
-            None
-        };
-        (d, v)
-    } else {
-        (None, None)
-    };
-    let vertical_own = c.vertical_own;
-    // Solos are the desk's while it mixes: the monitor is the stream.
-    let any_solo = any_solo && !desk_on;
-    let mut v_out: Option<(Vec<f32>, Vec<f32>)> = None;
-    if desk_on || c.cantor_x > 0.0 {
-        let fade = 1.0 / (RATE as f32 * CANTOR_FADE.as_secs_f32());
-        let target = if desk_on { 1.0 } else { 0.0 };
-        let mut x = c.cantor_x;
-        let (own_l, own_r) = (out_l.clone(), out_r.clone());
-        let mut vl = vec![0f32; if vertical_own { n } else { 0 }];
-        let mut vr = vl.clone();
-        for i in 0..n {
-            x = if target > x {
-                (x + fade).min(target)
-            } else {
-                (x - fade).max(target)
-            };
-            // The desk's sound not here this frame (its queue ran dry, it stopped, another
-            // rate): Transept's own mix underneath, never silence.
-            let [dl, dr] = desk.as_ref().map_or([own_l[i], own_r[i]], |d| d[i]);
-            out_l[i] = (own_l[i] * (1.0 - x) + dl * x).clamp(-1.0, 1.0);
-            out_r[i] = (own_r[i] * (1.0 - x) + dr * x).clamp(-1.0, 1.0);
-            if vertical_own {
-                let [a, b] = desk_v.as_ref().map_or([own_l[i], own_r[i]], |d| d[i]);
-                vl[i] = (own_l[i] * (1.0 - x) + a * x).clamp(-1.0, 1.0);
-                vr[i] = (own_r[i] * (1.0 - x) + b * x).clamp(-1.0, 1.0);
-            }
-        }
-        c.cantor_x = x;
-        if vertical_own {
-            v_out = Some((vl, vr));
-        }
+    let desk_on = c.cantor_on && rate_ok;
+    let v_out = (c.vertical_own && (desk_on || c.desk_v.x > 0.0)).then(|| {
+        let (mut l, mut r) = (out_l.clone(), out_r.clone());
+        c.desk_v.over(&mut l, &mut r, desk_on);
+        (l, r)
+    });
+    if c.desk.over(&mut out_l, &mut out_r, desk_on) {
+        tracing::info!("Transept sound: Cantor's sound stopped: Transept's own mix");
     }
+    // Solos are the desk's while it mixes: the monitor is the stream.
+    let any_solo = any_solo && !c.cantor_on;
     for i in 0..n {
         c.master_meter.add(out_l[i], out_r[i]);
         if any_solo {
@@ -1055,16 +1179,14 @@ fn desk_block(core: &Mutex<Core>, pairs: &[[&[f32]; 2]], rate: u32) {
         }
         return;
     }
-    if !c.cantor_on {
-        // Not taken yet (the tap was just made) or no more: kept short.
-        c.desk.clear();
-        c.desk_v.clear();
-    }
-    if let Some([l, r]) = pairs.first() {
-        c.desk.push(l, r);
-    }
-    if let Some([l, r]) = pairs.get(1) {
-        c.desk_v.push(l, r);
+    let on = c.cantor_on;
+    let c = &mut *c;
+    for (bus, pair) in [&mut c.desk, &mut c.desk_v].into_iter().zip(pairs) {
+        if !on && bus.x == 0.0 {
+            // Not taken yet (the tap was just made) or no more: kept short.
+            bus.queue.buf.clear();
+        }
+        bus.queue.push(pair[0], pair[1]);
     }
 }
 
@@ -1154,8 +1276,191 @@ mod tests {
         assert_eq!(h.rate, 44_100);
     }
 
-    /// The stream mixed in Cantor, the desk's sound not there (its queue dry, the desk gone,
-    /// another rate): Transept's own mix, not silence.
+    /// A tone of `f` Hz, `n` samples of it from the `from`th on.
+    fn tone(f: f32, level: f32, from: usize, n: usize) -> Vec<f32> {
+        let turn = std::f32::consts::TAU * f / RATE as f32;
+        (from..from + n)
+            .map(|i| ((i % RATE) as f32 * turn).sin() * level)
+            .collect()
+    }
+
+    /// The stream with the desk's tone (440 Hz, 0.5) over the own mix (the same tone, 0.125),
+    /// frame by frame: `comes` says whether the desk sent anything in the frame's time.
+    fn over_the_desk(frames: usize, comes: impl Fn(usize) -> bool) -> Vec<f32> {
+        let (mut bus, mut out) = (DeskBus::default(), Vec::new());
+        let queued = tone(440.0, 0.5, 0, PRIME);
+        bus.queue.push(&queued, &queued);
+        let mut sent = PRIME;
+        for k in 0..frames {
+            if comes(k) {
+                // (It stood still: it goes on where it was.)
+                let b = tone(440.0, 0.5, sent, N);
+                bus.queue.push(&b, &b);
+                sent += N;
+            }
+            let mut l = tone(440.0, 0.125, k * N, N);
+            let mut r = l.clone();
+            bus.over(&mut l, &mut r, true);
+            out.extend(l);
+        }
+        out
+    }
+
+    /// The most a sample is off from where a tone of 440 Hz goes on from the two before.
+    fn click(x: &[f32]) -> f32 {
+        let c = 2.0 * (std::f32::consts::TAU * 440.0 / RATE as f32).cos();
+        x.windows(3)
+            .map(|w| (w[2] - (c * w[1] - w[0])).abs())
+            .fold(0.0, f32::max)
+    }
+
+    fn peak(x: &[f32]) -> f32 {
+        x.iter().fold(0.0, |m, v| v.abs().max(m))
+    }
+
+    /// The desk's sound stops for good: the own mix within a frame of the queue's end, with
+    /// neither a gap nor a click.
+    #[test]
+    fn a_desk_that_stops_fades_to_the_own_mix_at_once() {
+        let out = over_the_desk(40, |k| k < 20);
+        assert!(
+            (peak(&out[10 * N..20 * N]) - 0.5).abs() < 0.01,
+            "the desk's"
+        );
+        // (What was queued is played; it ends in frame 20.)
+        assert!((peak(&out[21 * N..]) - 0.125).abs() < 0.01, "the own mix");
+        assert!(click(&out) < 0.01, "a click of {}", click(&out));
+        for w in out[N..].chunks(RATE / 220) {
+            assert!(peak(w) > 0.1, "a gap");
+        }
+    }
+
+    /// Whatever is left when it runs dry, a sample or nearly a frame.
+    #[test]
+    fn it_fades_out_over_what_is_left() {
+        for left in [0, 1, 7, 200, FADE_OUT, N - 1] {
+            let mut bus = DeskBus::default();
+            let b = tone(440.0, 0.5, 0, 6 * N + left);
+            bus.queue.push(&b, &b);
+            let mut out = Vec::new();
+            for k in 0..8 {
+                if k == 0 {
+                    bus.queue.primed = true;
+                    bus.x = 1.0;
+                }
+                // (Not one that keeps it short.)
+                let q = bus
+                    .queue
+                    .buf
+                    .split_off((N + PRIME).min(bus.queue.buf.len()));
+                let mut l = tone(440.0, 0.125, k * N, N);
+                let mut r = l.clone();
+                let stopped = bus.over(&mut l, &mut r, true);
+                assert_eq!(stopped, k == 6, "{left} left, frame {k}");
+                bus.queue.buf.extend(q);
+                out.extend(l);
+            }
+            assert!(
+                click(&out) < 0.03,
+                "{left} left: a click of {}",
+                click(&out)
+            );
+            assert!((peak(&out[7 * N..]) - 0.125).abs() < 0.01);
+        }
+    }
+
+    /// A stop shorter than the queue isn't heard; one a little longer is one change to the own
+    /// mix and one back, and a desk that falters all the time stays away for longer and longer.
+    #[test]
+    fn a_faltering_desk_does_not_go_back_and_forth() {
+        let changes = |out: &[f32]| {
+            let desk: Vec<bool> = out.chunks(N).map(|w| peak(w) > 0.3).collect();
+            desk.windows(2).filter(|w| w[0] != w[1]).count()
+        };
+        let once = over_the_desk(60, |k| k != 30);
+        // (The first frame is the fade to the desk.)
+        assert_eq!(changes(&once[N..]), 2, "away and back");
+        assert!(click(&once) < 0.01, "a click of {}", click(&once));
+        let back = once.chunks(N).rposition(|w| peak(w) < 0.3).unwrap() - 30;
+        assert!((8..=14).contains(&back), "back after {back} frames");
+        // One frame missing in every 20, for 20 seconds: 30 times.
+        let falters = over_the_desk(600, |k| k % 20 != 19);
+        assert!(changes(&falters) <= 12, "{} changes", changes(&falters));
+        assert!(click(&falters) < 0.02, "a click of {}", click(&falters));
+    }
+
+    /// A desk that starts silent isn't taken before it sounds, one that stays so after 3 s.
+    #[test]
+    fn a_desk_that_starts_is_taken_once_it_sounds() {
+        for (sounds_at, taken_at) in [(15, 15), (1000, 90)] {
+            let mut bus = DeskBus::default();
+            bus.renew();
+            bus.queue.push(&[0.0; PRIME], &[0.0; PRIME]);
+            let mut peaks = Vec::new();
+            for k in 0..110 {
+                let b = tone(440.0, if k < sounds_at { 0.0 } else { 0.5 }, k * N, N);
+                bus.queue.push(&b, &b);
+                let mut l = tone(440.0, 0.125, k * N, N);
+                let mut r = l.clone();
+                bus.over(&mut l, &mut r, true);
+                peaks.push(peak(&l));
+            }
+            let own = |p: &f32| (p - 0.125).abs() < 0.01;
+            let first = peaks.iter().position(|p| !own(p)).unwrap();
+            assert!(first.abs_diff(taken_at) <= 1, "taken at {first}");
+        }
+    }
+
+    /// The desk's clock runs apart from the program's by a thousandth, far more than any two do:
+    /// for two minutes its sound neither stops nor clicks.
+    #[test]
+    fn a_desk_on_its_own_clock_never_runs_dry() {
+        for apart in [-0.001, 0.001] {
+            let mut bus = DeskBus::default();
+            let mut sent = 0;
+            let mut before = vec![0.0; 2];
+            for k in 0..30 * 120 {
+                let due = ((k + 1) as f64 * N as f64 * (1.0 + apart)) as usize + PRIME;
+                let b = tone(440.0, 0.5, sent, due - sent);
+                sent = due;
+                bus.queue.push(&b, &b);
+                let mut l = vec![0.0; N];
+                let mut r = l.clone();
+                assert!(
+                    !bus.over(&mut l, &mut r, true),
+                    "{apart}: stopped, frame {k}"
+                );
+                if k == 5 {
+                    before = l[N - 2..].to_vec();
+                } else if k > 5 {
+                    before.extend(l);
+                    let off = click(&before);
+                    assert!(off < 0.02, "{apart}: a click of {off}, frame {k}");
+                    before.drain(..N);
+                }
+            }
+        }
+    }
+
+    /// The desk let go of while its sound is there: the usual fade.
+    #[test]
+    fn letting_go_of_the_desk_is_a_fade() {
+        let mut bus = DeskBus::default();
+        let mut out = Vec::new();
+        for k in 0..20 {
+            let b = tone(440.0, 0.5, k * N, if k == 0 { N + PRIME } else { N });
+            bus.queue.push(&b, &b);
+            let mut l = vec![0.0; N];
+            let mut r = l.clone();
+            bus.over(&mut l, &mut r, k < 10);
+            out.extend(l);
+        }
+        assert!(peak(&out[10 * N..11 * N]) > 0.4);
+        assert!(peak(&out[11 * N..12 * N]) > 0.2, "not cut off");
+        assert_eq!(peak(&out[14 * N..]), 0.0);
+    }
+
+    /// The stream mixed in Cantor, the desk's sound not there: Transept's own mix, not silence.
     #[test]
     fn a_dry_desk_leaves_transept_s_own_mix() {
         let n = 1600;
@@ -1164,24 +1469,20 @@ mod tests {
             master: 1.0,
             cur_master: 1.0,
             cantor_on: true,
-            cantor_x: 1.0,
             vertical_own: true,
             ..Core::default()
         });
         let card = vec![0.5f32; n];
-        mix_frame(
-            &core,
-            &frame(vec![card.clone(), card.clone()]),
-            Instant::now(),
-        );
+        let f = frame(vec![card.clone(), card]);
+        mix_frame(&core, &f, Instant::now());
         assert_eq!(lock(&core).master_meter.take().0, -6.0, "the own mix");
-        // The desk's sound queued: the stream is the desk's.
-        {
-            let mut c = lock(&core);
-            let quiet = vec![0.25f32; n + PRIME];
-            c.desk.push(&quiet, &quiet);
+        // The desk's sound queued: the stream is the desk's, once it is faded to.
+        let quiet = vec![0.25f32; n + PRIME];
+        for _ in 0..5 {
+            desk_block(&core, &[[&quiet, &quiet]], RATE as u32);
+            lock(&core).master_meter.take();
+            mix_frame(&core, &f, Instant::now());
         }
-        mix_frame(&core, &frame(vec![card.clone(), card]), Instant::now());
         assert_eq!(lock(&core).master_meter.take().0, -12.0, "the desk's");
     }
 

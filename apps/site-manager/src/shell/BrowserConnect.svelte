@@ -1,7 +1,7 @@
 <script lang="ts">
   // In a browser, before the app opens: connecting to the server the page came from; pairing when
   // this browser isn't the server machine (the server's code, or waiting for an admin's
-  // approval under PCs); or why it can't be reached.
+  // approval under Devices); or why it can't be reached.
   import { untrack } from "svelte";
   import KeyRound from "lucide-svelte/icons/key-round";
   import Loader from "lucide-svelte/icons/loader-circle";
@@ -44,7 +44,7 @@
     {:else if app.phase === "pair" && waiting}
       <div data-testid="waiting">
         <p class="row"><Loader size={16} class="spin" aria-hidden="true" /> Waiting for a site admin to approve <b>{name}</b>.</p>
-        <p class="meta">An admin approves it in {APP_FULL_NAME}, under PCs. It is asked for 10 minutes.</p>
+        <p class="meta">An admin approves it in {APP_FULL_NAME}, under Devices. It is asked for 10 minutes.</p>
         {#if link.pairing?.codeWrong}<p class="warn">That code wasn't right here, so this browser waits for approval instead. You can type the code again.</p>{/if}
         <div class="actions">
           <Button onclick={() => link.retryCode()}>Type a code instead</Button>
@@ -52,7 +52,7 @@
       </div>
     {:else if app.phase === "pair"}
       <form onsubmit={pairWithCode} data-testid="pair">
-        <p>This browser isn't paired with the site yet. Type the pairing code the server shows (in its Vesper Launcher, or under Pairing codes here on a computer that is already in), or ask a site admin to approve it.</p>
+        <p>This browser isn't paired with the site yet. Type the pairing code the server shows (in its Vesper Launcher, or under Devices here on a computer that is already in), or ask a site admin to approve it.</p>
         <label>This computer's name<input type="text" maxlength={COMPUTER_NAME_MAX} bind:value={name} aria-label="This computer's name" /></label>
         <label>Pairing code<input type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="000 000" bind:value={code} aria-label="Pairing code" /></label>
         {#if code.replace(/\s+/g, "").length === 6}<span class="meta">{spacedCode(code.replace(/\s+/g, ""))}</span>{/if}

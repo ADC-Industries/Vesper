@@ -1,5 +1,5 @@
 //! A text as a QR code: an SVG document, black on white with a 4-module margin (a phone's
-//! pairing link in Cantor, an off-site join token in Vesper Site Manager ▸ Pairing codes).
+//! pairing link in Cantor, an off-site join token in Vesper Site Manager ▸ Devices).
 
 /// `text` as a QR code, an SVG document (black on white, a 4-module margin); empty when the
 /// text is too long for one.

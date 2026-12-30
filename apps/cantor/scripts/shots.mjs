@@ -81,7 +81,7 @@ const [w, h] = SIZES.find(([w]) => String(w) === job);
 const { shot: shotOf, step, watch, finish } = picturesOf(OUT, w);
 
 const control = cantorControl();
-/** A server without Cantor (an older one): the stub's own `/server`. */
+/** False: a server without Cantor (an older one). */
 let withCantor = true;
 const routes = cantorRoutes(control);
 const stub = await startStub({
@@ -89,7 +89,12 @@ const stub = await startStub({
   routes: [],
   addRoutes: [(ctx) => {
     const h = routes(ctx);
-    return (req, res, info) => (!withCantor && info.path === "/server" ? false : h(req, res, info));
+    return (req, res, info) => {
+      if (withCantor || info.path !== "/server") return h(req, res, info);
+      const server = ctx.fx.get("server");
+      ctx.json(res, 200, { ...server, capabilities: server.capabilities.filter((c) => c !== "cantor") });
+      return true;
+    };
   }, transcriptsStub({ recordings: { a1: "Sunday 13 December", a2: "Band rehearsal" } })],
 });
 // A fake microphone, allowed without asking, so Talk can be held in the shots.

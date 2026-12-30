@@ -3,6 +3,7 @@
   // (and, asked for, a site join code for a next PC that is another server).
   import * as L from "../logic";
   import type { LauncherState } from "../state.svelte";
+  import InstallNow from "../InstallNow.svelte";
   import Tick from "../Tick.svelte";
 
   let { st }: { st: LauncherState } = $props();
@@ -25,15 +26,16 @@
             ? "This PC has joined " + site
             : "This PC is set up",
   );
-  let later = $derived(new Set((st.ov?.run?.products ?? []).filter((p) => p.phase === "later").map((p) => p.key)));
+  // The apps the server goes without for now: each with "Install now".
+  let missing = $derived(st.ov?.run?.missing ?? []);
+  let later = $derived(new Set(missing.map((m) => m.key)));
   let admin = $derived(L.isServerRole(role) ? st.machine?.adminUrl : undefined);
   type Row = [string, string, [string, () => void] | null, string];
   let rows = $derived.by<Row[]>(() => {
     const out: Row[] = Object.entries(t)
-      .filter(([, on]) => on)
+      .filter(([k, on]) => on && !later.has(k))
       .map(([k]) => {
         const p = st.machine?.products?.find((x) => x.key === k);
-        if (later.has(k)) return [p?.name ?? k, "Not installed yet. The Launcher installs it by itself at night, and the server runs without it.", null, "work"];
         return [p?.name ?? k, L.howToOpen(k, { linux, role, site, library: st.library() }), k === "oriel" ? ["Open Oriel", () => void st.act(() => st.openOriel())] : null, "ok"];
       });
     // No Site Manager app here (a server without a desktop, or not yet): its pages in a browser.
@@ -132,4 +134,5 @@
       {#if btn}<button type="button" class="btn sm" onclick={btn[1]}>{btn[0]}</button>{/if}
     </div>
   {/each}
+  {#each missing as m (m.product)}<InstallNow {st} {m} />{/each}
 </div>

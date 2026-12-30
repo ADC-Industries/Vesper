@@ -223,6 +223,8 @@ pub enum Feed {
     Scene(String),
     /// A camera's input by the camera's ID, every program frame at full size.
     Camera(String),
+    /// Another input by its ID, likewise.
+    Input(String),
     /// The vertical version's output, every frame it sends (while it is made).
     Vertical,
     /// A scene's vertical framing by the scene's ID, every program frame at full size (the
@@ -233,14 +235,33 @@ pub enum Feed {
 /// A running tap ([`Transept::tap`]); drop it to stop. It ends with the engine it was made
 /// on: tap again when [`Transept::generation`] moves on.
 pub struct FrameTap {
-    _tap: TapKind,
+    tap: TapKind,
     /// The engine it taps ([`Transept::generation`]).
     pub generation: u64,
+    /// The engine's input it taps (`None`: an output).
+    input: Option<u32>,
 }
 
 enum TapKind {
     Output(#[allow(dead_code)] idn_open_protocol::api::Tap),
-    Input(#[allow(dead_code)] InputTap),
+    Input(InputTap),
+}
+
+impl FrameTap {
+    /// How many of the pictures it gives from now on (an output's: always every one).
+    pub fn set_level(&self, level: idn_switcher::TapLevel) {
+        if let TapKind::Input(t) = &self.tap {
+            t.set_level(level);
+        }
+    }
+
+    /// The pictures it went without so far.
+    pub fn skipped_pictures(&self) -> u64 {
+        match &self.tap {
+            TapKind::Input(t) => t.skipped_pictures(),
+            TapKind::Output(_) => 0,
+        }
+    }
 }
 
 /// The running engine and the input each camera and scene is.
@@ -337,8 +358,9 @@ struct Inner {
     program_published: bool,
     /// The buses as last read from the engine's state.
     buses: Buses,
-    /// The engine started but its scenes and buses aren't back on it yet: the video takes the
-    /// kept preview as the one coming ([`Transept::preview_scene`]).
+    /// The engine started but its scenes and buses aren't back on it yet: it can't be operated
+    /// ([`status_of`]), and the video takes the kept preview as the one coming
+    /// ([`Transept::preview_scene`]).
     starting: bool,
     /// The vertical version's buses as last read (scene IDs).
     vbuses: Buses,
@@ -598,6 +620,7 @@ impl Transept {
             tracing::warn!("Transept: {}", e.message);
         }
         if doc.enabled {
+            self.publish();
             self.start_engine(&c, &discovery());
         }
         tracing::info!(
@@ -1006,6 +1029,11 @@ impl Transept {
                     let input = lock(&engine.inputs).get(id).copied();
                     Some(input.ok_or_else(|| not_on_engine("camera"))?)
                 }
+                Feed::Input(id) => {
+                    library::find_input(&inner.doc, id)?;
+                    let input = lock(&engine.extra).get(id).copied();
+                    Some(input.ok_or_else(|| not_on_engine("input"))?)
+                }
                 Feed::Vertical => None,
                 Feed::VerticalScene(id) => {
                     find_scene(&inner.doc, id)?;
@@ -1025,9 +1053,24 @@ impl Transept {
             (_, Some(i)) => TapKind::Input(engine.sw.tap_input(i, f).map_err(refused)?),
         };
         Ok(FrameTap {
-            _tap: tap,
+            tap,
             generation: engine.generation,
+            input,
         })
+    }
+
+    /// `tap` of `feed` gives no more pictures: another engine runs, or `feed` is another input
+    /// of it by now (a camera changed, a screen's source moved). Not when `feed` is gone.
+    pub fn is_stale(&self, tap: &FrameTap, feed: &Feed) -> bool {
+        let Some(engine) = lock(&self.inner).engine.clone() else {
+            return false;
+        };
+        let now = match feed {
+            Feed::Camera(id) => lock(&engine.inputs).get(id).copied(),
+            Feed::Input(id) => lock(&engine.extra).get(id).copied(),
+            _ => tap.input,
+        };
+        tap.generation != engine.generation || (now.is_some() && now != tap.input)
     }
 
     /// The engine's multiview as a JPEG (960 × 540: preview and program across the top,
@@ -1110,7 +1153,12 @@ impl Transept {
         let state = engine.sw.state();
         self.take_state(&Arc::downgrade(&engine), &state, read_at);
         self.keep_buses_held();
-        lock(&self.inner).engine.take()
+        let engine = lock(&self.inner).engine.take();
+        if !self.stopping() {
+            // (Nobody presses what does nothing until the next one runs.)
+            self.publish();
+        }
+        engine
     }
 
     /// Keeps the scenes on program and preview when they changed (the config lock held).
@@ -1779,9 +1827,11 @@ fn read_doc(path: &Path) -> (Doc, Option<Vec<u8>>, bool) {
 }
 
 fn status_of(inner: &Inner) -> TranseptStatus {
+    // (One that starts can't be operated yet: a scene that isn't on it goes on no bus.)
+    let ready = inner.engine.is_some() && !inner.starting;
     TranseptStatus {
         enabled: inner.doc.enabled,
-        running: inner.engine.is_some(),
+        running: ready,
         problem: inner.problem.clone(),
         waiting_for_node: inner
             .engine
@@ -1825,7 +1875,7 @@ fn status_of(inner: &Inner) -> TranseptStatus {
             Vec::new()
         },
         multiview_layout: inner.doc.multiview_layout,
-        switcher: inner.engine.as_ref().map(|_| {
+        switcher: ready.then(|| {
             let b = &inner.buses;
             SwitcherStatus {
                 program: b.program.clone(),

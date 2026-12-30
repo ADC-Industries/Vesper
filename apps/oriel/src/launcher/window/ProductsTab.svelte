@@ -1,9 +1,10 @@
 <script lang="ts">
   // Products: setting up this PC, the run under way, the site's server out of reach, waiting
   // for approval, not in a site; "Update everything"; where updates come from (and "Up to date
-  // as of …"); each product's card; Add or remove products and More apps….
+  // as of …"); the apps the server here goes without ("Install now"); each product's card; Add or remove products and More apps….
   import * as L from "../logic";
   import type { LauncherState } from "../state.svelte";
+  import InstallNow from "../InstallNow.svelte";
   import ProductCard from "./ProductCard.svelte";
 
   let { st }: { st: LauncherState } = $props();
@@ -84,7 +85,7 @@
 {:else if j.state === "waiting"}
   <section class="alert warn sticky" aria-label="Waiting for approval">
     <span class="t">Waiting for approval</span><span class="b"
-      >Ask someone to open Vesper Site Manager › PCs on {j.serverName || j.server} and approve {ov.setup.machineName}{#if j.checkCode}{" "}if they see this request's check code there: <strong class="mono" style="color:var(--text);letter-spacing:.08em">{L.spaced(j.checkCode)}</strong>{/if}.</span
+      >Ask someone to open Vesper Site Manager › Devices on {j.serverName || j.server} and approve {ov.setup.machineName}{#if j.checkCode}{" "}if they see this request's check code there: <strong class="mono" style="color:var(--text);letter-spacing:.08em">{L.spaced(j.checkCode)}</strong>{/if}.</span
     >
     <div class="row"><button type="button" class="btn sm" data-act="join-cancel" onclick={() => run_(() => st.cancelJoin())}>Cancel</button></div>
   </section>
@@ -120,10 +121,13 @@
 {:else if !local}
   <div class="source" role="status" data-testid="updates-managed">{L.MANAGED_WORDS}</div>
 {/if}
+{#each run?.missing ?? [] as m (m.product)}
+  <InstallNow {st} {m} />
+{/each}
 {#each ov.status.products as p (p.product)}
   <ProductCard {st} {p} />
 {:else}
-  <div class="empty">Nothing is installed by the Launcher on this PC yet.</div>
+  {#if !run?.missing?.length}<div class="empty">Nothing is installed by the Launcher on this PC yet.</div>{/if}
 {/each}
 <div class="manage">
   <button type="button" class="link" data-act="manage-open" aria-expanded={st.manageOpen} style="font-weight:600" onclick={() => run_(() => st.toggleManage())}

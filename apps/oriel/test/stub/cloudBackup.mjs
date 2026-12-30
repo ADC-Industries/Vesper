@@ -185,6 +185,64 @@ export function cloudReset(preset = "empty") {
   state = (PRESETS[preset] ?? PRESETS.empty)();
   storage = storageOf(preset);
   checkStarted = null;
+  libraryPreset("off");
+}
+
+// ---- the media library in the cloud (`/site/cloud-library`)
+
+const GB = 1_000_000_000;
+const files = (items, bytes) => ({ items, bytes });
+const still = () => ({ waiting: 0, done: 0, total: 0 });
+const LIBRARY = {
+  off: () => ({ state: "off", location: "", keepFreeGb: 0, recordings: false, here: files(412, 96 * GB), both: files(0, 0), cloud: files(0, 0), up: still(), down: still(), paused: false, free: 31 * GB, problems: [], takeOver: false }),
+  on: () => ({
+    ...LIBRARY.off(),
+    state: "on",
+    location: storage.locations[0]?.id ?? "",
+    keepFreeGb: 50,
+    here: files(18, 4.2 * GB),
+    both: files(131, 27 * GB),
+    cloud: files(263, 64.8 * GB),
+    up: { waiting: 17, name: "Winter Lights Loop.mp4", done: 0.31 * GB, total: 0.74 * GB },
+    down: { waiting: 2, name: "Welcome Video.mp4", done: 0.12 * GB, total: 0.2 * GB },
+    free: 72.4 * GB,
+  }),
+  problem: () => ({
+    ...LIBRARY.on(),
+    up: still(),
+    down: still(),
+    paused: true,
+    problems: [
+      `“${storage.locations[0]?.name}” doesn't answer. Files that are only there can't be used until it does; the others can.`,
+      "“Old Countdown.mp4” can't come back: the copy in the cloud is gone or damaged. If you have the file, add it again.",
+    ],
+  }),
+  copiesLeft: () => ({ ...LIBRARY.on(), state: "copiesLeft", here: files(0, 0), both: files(412, 96 * GB), cloud: files(0, 0), up: still(), down: still() }),
+  takeOver: () => ({ ...LIBRARY.on(), here: files(0, 0), both: files(3, 0.4 * GB), cloud: files(409, 95.6 * GB), up: still(), takeOver: true }),
+};
+let library = LIBRARY.off();
+
+export function libraryPreset(name) {
+  library = LIBRARY[name]();
+}
+
+/** Handles `/site/cloud-library…` (admins, checked by the caller). */
+export function libraryRoute(req, res, path, { json, apiError, readBody }) {
+  if (path === "/site/cloud-library" && req.method === "GET") return json(res, 200, library), true;
+  if (path === "/site/cloud-library" && req.method === "PUT") {
+    readBody(req, (b) => {
+      if (b.on && !storage.locations.some((l) => l.id === b.location)) return apiError(res, 400, "badRequest", "location: choose a storage location");
+      const away = library.cloud.items + library.both.items > 0;
+      library = b.on ? { ...library, state: "on", location: b.location, keepFreeGb: b.keepFreeGb, recordings: b.recordings } : { ...library, state: away ? "bringingBack" : "off" };
+      json(res, 200, library);
+    });
+    return true;
+  }
+  if (req.method !== "POST") return false;
+  if (path.endsWith("/delete-copies")) library = { ...LIBRARY.off(), here: library.both };
+  else if (path.endsWith("/take-over")) library = { ...library, takeOver: false };
+  else return false;
+  return json(res, 200, library), true;
 }
 
 /** The started check moved on to now. */

@@ -31,12 +31,12 @@ Names are in `src/lib/config.ts` and `src-tauri/tauri.conf.json`.
 - `src/lib/site/`: the site's state (`sitePage.svelte.ts`, on `SiteAdmin` of `@vesper/client/site`,
   which Oriel shares), updates, cloud backup, remote access.
 
-Pages have addresses: `#/overview`, `#/pcs`, `#/updates`…
+Pages have addresses: `#/overview`, `#/devices`, `#/machine`…
 
 ## Links
 
 `vesper-site-manager://open?server=127.0.0.1:5555` opens the app at that server (the Launcher's
-"Site settings"); `vesper-site-manager://pcs` a page.
+"Site settings"); `vesper-site-manager://devices` a page.
 
 ## Working on it
 

@@ -2,13 +2,17 @@
 import type { TranseptStreamState } from "./TranseptStreamState";
 
 /**
- * A camera recorded on its own (ISO).
+ * A camera or another input recorded on its own (ISO).
  */
 export type TranseptIsoStatus = { 
 /**
- * The camera's ID.
+ * The camera's ID (empty: not a camera).
  */
 camera: string, 
+/**
+ * The input's ID, when it isn't a camera.
+ */
+input?: string, 
 /**
  * Its name.
  */
@@ -28,4 +32,9 @@ error?: string,
 /**
  * Bytes written (sent).
  */
-bytes: number, };
+bytes: number, 
+/**
+ * Pictures left out of it: so that the stream keeps up ([`TranseptIsoPictures`]), or
+ * because it couldn't keep up itself. Its sound and its timing go on.
+ */
+skippedPictures: number, };

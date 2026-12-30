@@ -54,17 +54,10 @@ async fn a_launchers_pc_links_and_its_apps_reach_the_api_through_the_proxy() {
     // Trusting its own machine: requests over the link still aren't that machine.
     // The link's ports fixed (as 8080 and 29206 are in a real site): the PC links to the same
     // address again after the Site Manager restarts.
-    let free_tcp = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    let free_udp = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let (link_http, link_quic) = link_ports();
     let site = SiteConfig {
-        link_http: free_tcp,
-        link_quic: free_udp,
+        link_http,
+        link_quic,
         ..SiteConfig::loopback()
     };
     let server = start_with(&fx, true, site).await;
@@ -330,17 +323,10 @@ async fn a_launchers_pc_links_and_its_apps_reach_the_api_through_the_proxy() {
 /// A site whose link runs on fixed free loopback ports (as 8080 and 29206 are in a real
 /// site), and the link's HTTP port.
 async fn linked_site(fx: &Fixture) -> (RunningServer, u16) {
-    let free_tcp = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    let free_udp = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let (link_http, link_quic) = link_ports();
     let site = SiteConfig {
-        link_http: free_tcp,
-        link_quic: free_udp,
+        link_http,
+        link_quic,
         ..SiteConfig::loopback()
     };
     let server = start_with(fx, true, site).await;
@@ -714,7 +700,7 @@ async fn a_pcs_machine_is_named_by_its_row_through_its_node() {
         })
         .await;
     }
-    // Renamed in Vesper Site Manager ▸ PCs: the Node's name follows, in every list of the site.
+    // Renamed in Vesper Site Manager ▸ Devices: the Node's name follows, in every list of the site.
     let r = call(
         addr,
         "PUT",

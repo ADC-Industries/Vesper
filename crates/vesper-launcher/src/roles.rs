@@ -26,8 +26,8 @@
 //! ([`RolesFile::missing`]). It is tried again by itself every hour ([`APPS_RETRY_AFTER`]),
 //! without a run of its own: downloaded at any hour, but installed only at night, as nightly
 //! updates are ([`Launcher::app_night_due`]), so never in the middle of a service; at once only
-//! when a person asks (chooses what this PC has, or carries on) or while the first setup is
-//! open. An app nobody asked for (a newer Launcher ticks it for a server set
+//! when a person asks (chooses what this PC has, carries on, or "Install now" on the app's
+//! card: [`Launcher::install_now`]) or while the first setup is open. An app nobody asked for (a newer Launcher ticks it for a server set
 //! up before) is installed the same quiet way, only when updates install by themselves
 //! ([`Launcher::app_by_itself_due`]). Vesper Site Manager is ticked only on a PC with a desktop
 //! ([`Launcher::has_desktop`]).
@@ -174,6 +174,24 @@ pub struct RoleStep {
     /// The product it installs or removes (`oriel`, `site-manager`, `transept`, `cantor`, `server`, `display`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub product: Option<String>,
+}
+
+/// An app a server goes without for now ([`RolesFile::missing`]), as the screens show it.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingApp {
+    /// Its key (`oriel`), as in the run's progress.
+    pub key: &'static str,
+    /// Its product (`vesper-oriel`).
+    pub product: &'static str,
+    /// Its name.
+    pub name: &'static str,
+    /// What it is, in a few words.
+    pub what: &'static str,
+    /// Why it isn't here and what happens next, for people.
+    pub note: String,
+    /// A person chose "Install now", and it is under way (or waits for a run to end).
+    pub installing: bool,
 }
 
 /// The roles as the wizard and the window show them (`SetupView::role_status`).
@@ -470,7 +488,7 @@ fn missing_note(key: &str, text: &str, admin: Option<&str>) -> String {
         n.push('.');
     }
     n.push_str(
-        " The server runs without it, and the Launcher installs it by itself at night, between 2:00 and 3:00, once it can be had. To have it sooner, use Add or remove products.",
+        " The server runs without it, and the Launcher installs it by itself at night, between 2:00 and 3:00, once it can be had. To have it sooner, choose Install now.",
     );
     if key == "site-manager"
         && let Some(u) = admin
@@ -770,7 +788,7 @@ impl Launcher {
                         "not left: the server this machine joined through isn't the site's \
                          server, and the site's server ({}) didn't take this PC out ({e}). This \
                          machine keeps its keys: run the leave again once that server is on, or \
-                         an admin removes this PC in Vesper Site Manager ▸ PCs there",
+                         an admin removes this PC in Vesper Site Manager ▸ Devices there",
                         crate::roles::url_host_port(&site_server)
                     )),
                 }
@@ -784,7 +802,7 @@ impl Launcher {
                     "the site's server no longer takes this machine's key (the PC was removed from the site already, or the site was reset)".to_string(),
                 ),
                 Err(e) => problems.push(format!(
-                    "the site's server wasn't told ({}): an admin removes this PC in Vesper Site Manager ▸ PCs",
+                    "the site's server wasn't told ({}): an admin removes this PC in Vesper Site Manager ▸ Devices",
                     e.message()
                 )),
             }
@@ -908,6 +926,87 @@ impl Launcher {
         );
         *lock(&self.apps_retry) = Some(Instant::now() + APPS_RETRY_AFTER);
         (text, details)
+    }
+
+    /// Whether something is on at the Vesper server on this PC (a service, a recording, a stream,
+    /// live captions), as it says itself. A server that isn't here or doesn't answer shows
+    /// nothing.
+    pub async fn server_in_use(self: &Arc<Self>) -> bool {
+        let Ok(base) = self.local_server() else {
+            return false;
+        };
+        tokio::task::spawn_blocking(move || {
+            vesper_client::Client::new(base)
+                .with_timeout(Duration::from_secs(3))
+                .server()
+                .is_ok_and(|s| s.in_use)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    /// "Install now": the app `product`, which the server here goes without, is installed at
+    /// once instead of at night, alone and without a run of its own; its progress shows in
+    /// [`Launcher::machine_run`]. One that fails is noted as any other try, and the night's
+    /// stays as it was. It goes on after this returns, once a run under way is over.
+    pub fn install_now(self: &Arc<Self>, product: &str) -> Result<(), LauncherError> {
+        let (step, key) = [
+            Step::OrielInstall,
+            Step::SiteManagerInstall,
+            Step::TranseptInstall,
+            Step::CantorInstall,
+        ]
+        .into_iter()
+        .filter_map(|s| Some((s, app_installed_by(s)?)))
+        .find(|(_, k)| crate::machine::product_def(k).is_some_and(|d| d.product == product))
+        .ok_or_else(|| LauncherError::UnknownProduct(product.to_string()))?;
+        if !lock(&self.roles_file).missing.contains_key(key) {
+            return Err(LauncherError::Invalid(format!(
+                "{product} isn't waiting to be installed on this PC"
+            )));
+        }
+        if !lock(&self.apps_now).insert(key) {
+            return Ok(()); // under way already
+        }
+        self.progress_waits(key);
+        let l = self.clone();
+        tokio::spawn(async move {
+            {
+                let _busy = l.roles_busy.lock().await;
+                // (Another try may have installed it meanwhile.)
+                if lock(&l.roles_file).missing.contains_key(key)
+                    && l.install_apps_quietly(&[(step, key, true)]).await
+                {
+                    l.app_left_out(key, "other changes to this PC came first");
+                }
+                lock(&l.apps_now).remove(key);
+            }
+            // A choice made meanwhile found the Launcher busy.
+            if l.rechosen.load(Ordering::SeqCst) {
+                l.act_on_roles().await;
+            }
+        });
+        Ok(())
+    }
+
+    /// The apps the server here goes without, for people.
+    pub(crate) fn missing_apps(&self) -> Vec<MissingApp> {
+        let missing = lock(&self.roles_file).missing.clone();
+        let now = lock(&self.apps_now).clone();
+        missing
+            .into_iter()
+            .filter_map(|(k, note)| {
+                let d = crate::machine::product_def(&k)?;
+                Some(MissingApp {
+                    key: d.key,
+                    product: d.product,
+                    name: d.name,
+                    what: d.what,
+                    note,
+                    installing: now.contains(d.key),
+                })
+            })
+            .collect()
     }
 
     /// Installs `apps` (steps of a server's plan; `false`: only downloads it, to be installed
@@ -1252,7 +1351,7 @@ impl Launcher {
             Step::MosaicJoin => {
                 if lock(self.setup_file()).site.on_tv {
                     return Ok(Some(
-                        "-the box asks to join from the TV: approve it in Vesper Site Manager ▸ Join requests when its code shows"
+                        "-the box asks to join from the TV: approve it in Vesper Site Manager ▸ Devices when its code shows"
                             .into(),
                     ));
                 }
@@ -1634,7 +1733,7 @@ impl Launcher {
             }
         }
         Err(format!(
-            "no {name} package for {} was found ({}): add one to the site's update channel (Vesper Site Manager ▸ Updates), then the role is tried again",
+            "no {name} package for {} was found ({}): add one to the site's update channel (Vesper Site Manager ▸ Devices), then the role is tried again",
             self.platform(),
             why.join("; ")
         ))

@@ -11,6 +11,8 @@ import type {
   SiteLinkNeed,
   SiteLinkNeedPut,
   AccessSetup,
+  CloudLibrary,
+  CloudLibraryPut,
   CloudBackup,
   SiteBackupsPut,
   SiteStorage,
@@ -183,6 +185,14 @@ export class SiteClient {
   cloudBackupVerify = (body: CloudVerifyStart = {}) => this.rest.request<CloudBackup>("POST", "/site/cloud-backup/verify", body);
   /** The site's scheduled backups (admins). */
   putSiteBackups = (body: SiteBackupsPut) => this.rest.request<CloudBackup>("PUT", "/site/cloud-backup/site-backups", body);
+  /** The media library in the cloud (admins): its setting and how it does. */
+  cloudLibrary = () => this.rest.get<CloudLibrary>("/site/cloud-library");
+  putCloudLibrary = (body: CloudLibraryPut) => this.rest.request<CloudLibrary>("PUT", "/site/cloud-library", body);
+  /** Turned off and everything is back: the copies in the cloud deleted. */
+  cloudLibraryDeleteCopies = () => this.rest.request<CloudLibrary>("POST", "/site/cloud-library/delete-copies", {});
+  /** This server takes the place of the one its library came from. No undo. */
+  cloudLibraryTakeOver = () => this.rest.request<CloudLibrary>("POST", "/site/cloud-library/take-over", {});
+
   /** The storage locations (admins), never a sign-in. */
   storage = () => this.rest.get<SiteStorage>("/site/storage");
   addLocation = (body: StorageAdd) => this.rest.request<StorageChanged>("POST", "/site/storage/locations", body);

@@ -104,6 +104,7 @@ mod transept;
 mod transept_cantor;
 mod transept_captions;
 mod transept_documents;
+mod transept_isos;
 mod transept_rundowns;
 mod transept_scenes;
 mod transept_sound;

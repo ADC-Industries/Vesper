@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { connectionBadge, effectiveRole, formatChip, formatText, mainState, pageFromHash } from "./logic";
+import type { TranseptStatus } from "$protocol";
+import { cantSwitch, connectionBadge, effectiveRole, formatChip, formatText, mainState, pageFromHash } from "./logic";
 
 const on = { enabled: true, running: true };
 const caps = ["ws", "site", "transept"];
@@ -17,10 +18,11 @@ describe("the main view", () => {
   });
 
   it("shows the pages when on, with the engine's problem when it doesn't run", () => {
-    expect(mainState({ capabilities: caps, status: on, role: "operator", access: null })).toEqual({ kind: "on", problem: null });
+    expect(mainState({ capabilities: caps, status: on, role: "operator", access: null })).toEqual({ kind: "on", problem: null, starting: false });
     expect(mainState({ capabilities: caps, status: { enabled: true, running: false, problem: "no GPU" }, role: "admin", access: null })).toEqual({
       kind: "on",
       problem: "no GPU",
+      starting: false,
     });
     expect(mainState({ capabilities: caps, status: { enabled: true, running: false }, role: "admin", access: null })).toMatchObject({ kind: "on" });
   });
@@ -57,6 +59,18 @@ describe("the format chip", () => {
 });
 
 describe("the shell", () => {
+  it("a switcher that starts is no problem, and greys the buttons with a reason", () => {
+    const at = (status: { enabled: boolean; running: boolean; problem?: string }) => mainState({ capabilities: ["transept"], status, role: "operator", access: null });
+    expect(at({ enabled: true, running: false })).toEqual({ kind: "on", problem: null, starting: true });
+    expect(at({ enabled: true, running: false, problem: "no GPU" })).toEqual({ kind: "on", problem: "no GPU", starting: false });
+    expect(at({ enabled: true, running: true })).toEqual({ kind: "on", problem: null, starting: false });
+    expect(cantSwitch({ enabled: true })).toBe("The switcher is starting");
+    expect(cantSwitch({ enabled: true, problem: "no GPU" })).toBe("The switcher isn't running");
+    expect(cantSwitch({ enabled: true, switcher: {} as TranseptStatus["switcher"] })).toBeNull();
+    // Not read yet: in doubt nothing is said.
+    expect(cantSwitch(null)).toBeNull();
+  });
+
   it("reads the page from the hash", () => {
     expect(pageFromHash("#library")).toBe("library");
     expect(pageFromHash("#/config")).toBe("config");

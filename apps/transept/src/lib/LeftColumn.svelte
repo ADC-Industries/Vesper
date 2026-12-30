@@ -24,6 +24,7 @@
     cameras,
     sw,
     enabled,
+    why = null,
     rundowns,
     rundown,
     client = null,
@@ -32,6 +33,8 @@
     cameras: TranseptCameraEntry[];
     sw: SwitcherStatus | undefined;
     enabled: boolean;
+    /** Why nothing can be switched now. */
+    why?: string | null;
     rundowns: TranseptRundown[];
     rundown: RundownState;
     /** The video client with the `inputs` stream, for the thumbnails. */
@@ -105,7 +108,7 @@
               class:pgm={bus === "program" || bus === "both"}
               class:pvw={bus === "preview"}
               disabled={off}
-              title={`${sc.name}: click puts it on preview${i < 9 ? ` (${i + 1})` : ""}, double-click on program`}
+              title={why ? `${sc.name}: ${why.charAt(0).toLowerCase()}${why.slice(1)}` : `${sc.name}: click puts it on preview${i < 9 ? ` (${i + 1})` : ""}, double-click on program`}
               onclick={() => void act.toPreview(sc.id)}
               ondblclick={() => void act.toProgram(sc.id)}
             >

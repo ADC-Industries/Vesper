@@ -61,7 +61,7 @@
   <div class="body">
     {#if view.kind === "on"}
       {#if session.page === "switcher"}
-        <SwitcherPage problem={view.problem} />
+        <SwitcherPage problem={view.problem} starting={view.starting} />
       {:else if session.page === "library"}
         <LibraryPage />
       {:else}
@@ -110,7 +110,7 @@
                 </div>
               </form>
             {:else}
-              <p>This computer can only view the site. A site admin gives it the Operator or Admin role in {ADMIN_APP}, under PCs.</p>
+              <p>This computer can only view the site. A site admin gives it the Operator or Admin role in {ADMIN_APP}, under Devices.</p>
               <div class="row"><Button onclick={() => session.disconnect()}>Choose another server</Button></div>
             {/if}
           {/if}

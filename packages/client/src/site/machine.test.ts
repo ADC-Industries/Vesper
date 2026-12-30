@@ -1,4 +1,4 @@
-// The shared machine state on the server pass-through (Vesper Site Manager's Server machine page):
+// The shared machine state on the server pass-through (Vesper Site Manager's Server Status page):
 // the newer versions from the site's update channel, what can be added, and the actions the
 // page has. (The same state on the Launcher's own API: src/launcher/state.test.ts.)
 

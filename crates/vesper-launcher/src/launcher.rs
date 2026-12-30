@@ -243,6 +243,8 @@ pub struct Launcher {
     pub(crate) apps_retry: Mutex<Option<Instant>>,
     pub(crate) apps_night: Mutex<Option<chrono::NaiveDate>>,
     pub(crate) apps_asked: std::sync::atomic::AtomicBool,
+    /// Those a person has installed right now ([`Launcher::install_now`]), by key.
+    pub(crate) apps_now: Mutex<std::collections::BTreeSet<&'static str>>,
     /// The site's "Local control of updates", as its server last said
     /// (`site-updates.json`, [`crate::local`]).
     pub(crate) site_updates: Mutex<crate::local::SiteUpdates>,
@@ -574,6 +576,7 @@ impl Launcher {
             apps_retry: Mutex::new(None),
             apps_night: Mutex::new(None),
             apps_asked: std::sync::atomic::AtomicBool::new(false),
+            apps_now: Mutex::default(),
             site_updates: Mutex::new(site_updates),
             opened: Mutex::new(BTreeMap::new()),
             reopen: Mutex::new(BTreeMap::new()),
@@ -1035,7 +1038,7 @@ impl Launcher {
     }
 
     /// Leaves the site here: forgets its keys, the Launcher's and the app keys it held (an
-    /// admin removes the PC in Vesper Site Manager ▸ PCs; a new join replaces them). A waiting join is taken
+    /// admin removes the PC in Vesper Site Manager ▸ Devices; a new join replaces them). A waiting join is taken
     /// back.
     pub fn leave(&self) -> Result<(), LauncherError> {
         self.cancel_join();

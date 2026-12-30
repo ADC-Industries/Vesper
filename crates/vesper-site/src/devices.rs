@@ -67,6 +67,14 @@ fn test_of(t: &link_server::LinkTest) -> LinkTestResult {
     }
 }
 
+/// The PC device `fp` is: the one its link machine was enrolled for (connected now or not).
+fn pc_of(ms: &[link_server::Machine], fp: &str) -> Option<String> {
+    ms.iter()
+        .find(|m| !m.revoked && !m.left && m.fingerprint == fp)
+        .and_then(|m| m.tags.get(protocol::LINK_PC_TAG).cloned())
+        .filter(|pc| !pc.is_empty())
+}
+
 /// A link machine's figures, while it is connected.
 fn device_link(m: &link_server::Machine) -> Option<DeviceLink> {
     let on = m.online.as_ref()?;
@@ -291,6 +299,7 @@ impl Site {
                     built_in: own.contains(&d.fingerprint),
                     relay: d.relay && !d.revoked,
                     connections,
+                    pc: pc_of(&linked, &d.fingerprint),
                     idn_compat: idn_compat(version.as_deref()),
                     version,
                     link: if d.revoked {
@@ -707,6 +716,20 @@ mod tests {
         assert_eq!(l.slow, ["rtt"]);
         assert_eq!(l.sampled_at.as_deref(), Some("2023-11-14T22:13:20Z"));
         assert!(l.test.is_none());
+    }
+
+    /// A device is the PC its link machine was enrolled for, connected now or not.
+    #[test]
+    fn a_device_names_the_pc_it_is() {
+        let mut m = link_record("fp-a", None, false);
+        m.tags
+            .insert(protocol::LINK_PC_TAG.to_string(), "pc-1".into());
+        let ms = vec![link_record("fp-b", None, true), m.clone()];
+        assert_eq!(pc_of(&ms, "fp-a").as_deref(), Some("pc-1"));
+        assert_eq!(pc_of(&ms, "fp-b"), None);
+        assert_eq!(pc_of(&ms, "fp-z"), None);
+        m.revoked = true;
+        assert_eq!(pc_of(&[m], "fp-a"), None);
     }
 
     /// A busy link's refusal says so plainly.

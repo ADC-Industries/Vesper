@@ -1,5 +1,5 @@
 <script lang="ts">
-  // A recording's transcript: made when asked (its language, speech model and track, the model
+  // The transcript of a recording, a sound or a video: made when asked (its language, speech model and track, the model
   // downloaded first when it isn't on the server; progress, Cancel), then read beside the
   // sound: a click on a line plays from there, a search, Save as text or subtitles, Make again,
   // Delete. The sound plays on this computer only. During a service nothing is made, and one
@@ -8,7 +8,6 @@
   import type { RecordingTranscript, TranscriptItem, TranscriptKept } from "$protocol";
   import {
     AUTO_LANGUAGE,
-    FilePlayer,
     PiecePlayer,
     deleteTranscript,
     errorText,
@@ -23,6 +22,7 @@
     readTranscript,
     readTranscriptItem,
     sameKept,
+    trackChoices,
     searchLines,
     transcriptClock,
     transcriptFile,
@@ -43,7 +43,6 @@
     item: id,
     title,
     watch,
-    src = null,
     escape = false,
     onclose,
     onchange,
@@ -52,8 +51,6 @@
     item: string;
     title: string;
     watch: TranscriptsWatch;
-    /** A sound file's address for this computer's player (a desk recording's sound is read by itself). */
-    src?: string | null;
     escape?: boolean;
     onclose: () => void;
     /** A transcript was made or deleted. */
@@ -126,7 +123,7 @@
   let models = $derived(modelsFor(st?.models ?? [], language));
   let chosen = $derived(models.find((m) => m.name === model) ?? models.find((m) => m.name === pickModel(models, language)) ?? null);
   let languages = $derived([...(st?.languages ?? []).map((l) => ({ value: l.code, label: l.name })), { value: AUTO_LANGUAGE, label: "Not sure: let it listen" }]);
-  let tracks = $derived([{ value: "", label: "Everything" }, ...(info?.tracks ?? []).map((t) => ({ value: String(t.track), label: t.name }))]);
+  let tracks = $derived(trackChoices(info));
   let replaces = $derived(!!info?.kept.some((k) => sameKept(k, { track: track === "" ? null : Number(track), language })));
 
   async function run(fn: () => Promise<unknown>) {
@@ -176,7 +173,6 @@
   $effect(() => {
     const d = doc;
     if (!d) return;
-    const recording = untrack(() => info?.recording);
     let gone = false;
     let p: TranscriptPlayer | null = null;
     soundProblem = null;
@@ -184,12 +180,10 @@
       p = n;
       player = n;
     };
-    if (recording) {
-      watch
-        .call((rest) => readSound(rest, id))
-        .then((s) => gone || use(PiecePlayer.of(watch.call, id, d.track, s)))
-        .catch((e) => gone || (soundProblem = errorText(e)));
-    } else if (src) use(new FilePlayer(src, untrack(() => info?.seconds ?? null)));
+    watch
+      .call((rest) => readSound(rest, id))
+      .then((s) => gone || use(PiecePlayer.of(watch.call, id, d.track, s)))
+      .catch((e) => gone || (soundProblem = errorText(e)));
     return () => {
       gone = true;
       p?.close();
@@ -247,7 +241,7 @@
           <p class="note">The server writes out what is said, on this church's own computer. Nothing is sent anywhere. Check names and quotes: it can mishear.</p>
           <div class="fields">
             <label><span>Language spoken</span><Select options={languages} bind:value={language} label="Language spoken" /></label>
-            {#if info.recording && info.tracks.length > 1}
+            {#if info.tracks.length > 1}
               <label><span>Listen to</span><Select options={tracks} bind:value={track} label="Listen to" /></label>
             {/if}
             <label class="wide"><span>Speech model</span>
@@ -329,7 +323,7 @@
   {#if info?.kept.length && !form && !job}
     <div class="foot">
       {#if deleting}
-        <span class="grow">Delete this transcript? The recording stays.</span>
+        <span class="grow">Delete this transcript? The {info.recording ? "recording" : "file"} stays.</span>
         <Button onclick={() => (deleting = false)}>Keep it</Button>
         <Button variant="danger" disabled={busy} onclick={remove} data-testid="transcript-delete-confirm">Delete</Button>
       {:else}

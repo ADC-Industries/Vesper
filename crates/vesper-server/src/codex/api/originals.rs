@@ -82,6 +82,19 @@ async fn download(State(app): State<AppState>, Path((c, p)): Path<(String, Strin
     // (The library's map: an item not on this box, or no longer in the library, is said so.)
     let path = match app.shared.library.resolve(&file.item) {
         Ok(p) => p,
+        Err(_) if app.shared.library.copying(&file.item) => {
+            app.shared
+                .library
+                .bring_first(std::slice::from_ref(&file.item));
+            return err(
+                ErrorCode::Conflict,
+                format!(
+                    "the original file “{}” isn't on this server now. It is on its way back: try again in a minute",
+                    file.name
+                ),
+            )
+            .into_response();
+        }
         Err(why) => {
             return err(
                 ErrorCode::Conflict,

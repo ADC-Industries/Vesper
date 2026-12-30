@@ -69,6 +69,9 @@ pub struct LibraryItem {
     /// The languages it has a transcript in, of the whole or of a track.
     #[serde(default)]
     pub transcripts: Vec<String>,
+    /// Its sound is only in the cloud.
+    #[serde(default)]
+    pub in_cloud: bool,
 }
 
 /// What the desk needs of its server (see the module docs).
@@ -132,6 +135,9 @@ pub trait Host: Send + Sync + 'static {
     /// Has the library look at its folder again (blocking): whether it did.
     fn library_rescan(&self) -> bool;
 
+    /// Asks for item `id`'s sound back from the cloud, before other files.
+    fn library_bring_back(&self, id: &str) -> Result<(), String>;
+
     /// Gives item `id` a title, the rest of what the library keeps about it as it is.
     fn library_set_title(&self, id: &str, title: &str) -> Result<(), String>;
 
@@ -179,6 +185,10 @@ impl Host for Alone {
     fn library_rescan(&self) -> bool {
         false
     }
+    fn library_bring_back(&self, _: &str) -> Result<(), String> {
+        Err("no media library".into())
+    }
+
     fn library_set_title(&self, _: &str, _: &str) -> Result<(), String> {
         Err(NO_SERVER.into())
     }

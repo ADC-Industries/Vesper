@@ -382,7 +382,7 @@
                 <td class="r clock">{clockText(r.growing && rec?.name === r.name ? elapsed : r.seconds)}</td>
                 <td class="r">{sizeText(r.growing && rec?.name === r.name ? rec.bytes : r.bytes)}</td>
                 <td class="r" title={r.tracks.map((t) => `${t.channel} ${t.name}`).join("\n")}>{tracksText(r.tracks.length)}</td>
-                <td>{placeText(r)}</td>
+                <td title={r.inCloud ? "Playing it brings it back to the server first" : undefined}>{placeText(r)}</td>
                 <td class="actions">
                   <Button
                     size="sm"

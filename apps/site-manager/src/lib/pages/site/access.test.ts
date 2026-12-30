@@ -74,7 +74,7 @@ describe("pairing codes", () => {
 
   it("explains the rolling code's role: Admin until the site is set up, then Operator", () => {
     expect(rollingRoleText({ role: "admin" })).toContain("isn't set up yet");
-    expect(rollingRoleText({ role: "operator" })).toContain("becomes an Operator PC");
+    expect(rollingRoleText({ role: "operator" })).toContain("becomes an Operator");
   });
 });
 

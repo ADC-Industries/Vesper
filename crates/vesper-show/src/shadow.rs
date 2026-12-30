@@ -12,8 +12,9 @@
 //! then, never the comparison. Release builds don't check (nor does one with
 //! `ServerConfig::shadow_check` off).
 //!
-//! What moves by itself between the two plans (a file arriving in the library, a feed) is
-//! told from a real difference by doing it again: a real one is there both times.
+//! What moves by itself between the two plans (a feed) is told from a real difference by doing
+//! it again: a real one is there both times. A look during which a file the bundle names came
+//! or went (copied into the library, deleted) is made again until the files stood still.
 
 use crate::bundle::{self, Builder, Bundle, Holder, Sender, Uses, assets_in};
 use crate::data::ShowData;
@@ -341,24 +342,48 @@ impl Pass {
         f
     }
 
-    /// What differs, by fact.
-    fn look(&self, trip: &mut Trip) -> Result<Vec<(String, String, String)>, String> {
-        let (data, state) = trip.go(&self.data, &self.state, &self.programme.uses())?;
-        let full = self.facts(&self.data, &self.state);
-        Ok(differences(&full, &self.facts(&data, &state)))
+    /// What differs, by fact. `arrived` (the tests') sees the documents as the bundle brought
+    /// them, before the plans are made.
+    fn look(
+        &self,
+        trip: &mut Trip,
+        arrived: &mut dyn FnMut(&mut ShowData),
+    ) -> Result<Vec<(String, String, String)>, String> {
+        let mut tries = MOVED_TRIES;
+        loop {
+            let (mut data, state) = trip.go(&self.data, &self.state, &self.programme.uses())?;
+            arrived(&mut data);
+            let full = self.facts(&self.data, &self.state);
+            let differ = differences(&full, &self.facts(&data, &state));
+            tries -= 1;
+            if differ.is_empty() || tries == 0 || !self.files_moved(&data) {
+                return Ok(differ);
+            }
+            std::thread::sleep(MOVED_PAUSE);
+        }
     }
 
-    fn check(&self, trip: &mut Trip) -> Vec<(String, String)> {
+    /// Whether a file the bundle named (`data`: as it arrived) came, went or moved since.
+    fn files_moved(&self, data: &ShowData) -> bool {
+        (data.content.paths.iter().flat_map(|p| p.iter()))
+            .any(|(id, was)| self.data.content.asset_path(*id) != *was)
+    }
+
+    fn check(
+        &self,
+        trip: &mut Trip,
+        arrived: &mut dyn FnMut(&mut ShowData),
+    ) -> Vec<(String, String)> {
         let what = |r: Result<Vec<(String, String, String)>, String>| match r {
             Ok(d) => d,
             // (The other end asks for everything again, as after a restart.)
             Err(e) => vec![("the way".into(), e, String::new())],
         };
-        let first = what(self.look(trip));
+        let first = what(self.look(trip, arrived));
         if first.is_empty() {
             return Vec::new();
         }
-        let again = what(self.look(trip));
+        let again = what(self.look(trip, arrived));
         first
             .into_iter()
             .filter(|(k, ..)| again.iter().any(|(l, ..)| k == l))
@@ -369,6 +394,11 @@ impl Pass {
             .collect()
     }
 }
+
+/// How often a look is made again because a file came or went during it, and the pause before
+/// (a difference that is still there then is told).
+const MOVED_TRIES: usize = 20;
+const MOVED_PAUSE: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// How many states may wait for the check; more are left out.
 const WAITING: usize = 256;
@@ -460,7 +490,7 @@ impl Shadow {
 fn run(rx: Receiver<Pass>, found: &Mutex<Found>) {
     let mut trip = Trip::default();
     for pass in rx {
-        let bad = pass.check(&mut trip);
+        let bad = pass.check(&mut trip, &mut |_| {});
         let mut f = lock(found);
         f.checked += 1;
         for (k, v) in bad {

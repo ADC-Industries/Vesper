@@ -1002,6 +1002,32 @@ await step("recording iso", async () => {
   await showPanel();
 });
 await shot("stream-recording-iso");
+// The machine can't keep up: the cameras' files give way, said so; then that it is over.
+for (const [name, isoPictures, level, text] of [
+  ["half", "half", "warning", "Camera recordings use fewer pictures so the stream keeps up"],
+  ["over", "all", "ok", "Camera recordings have every picture again"],
+]) {
+  const c = transeptControl();
+  c.recordingSettings = { ...c.recordingSettings, iso: true, isoInputs: ["in-lyrics"] };
+  const recording = recordingNow(c, { startedMs: ago(3000), durationS: 2990, bytes: 6.1e9, isoPictures });
+  await open({ ...liveState(), alerts: [{ level, about: "recording", text, sinceMs: ago(24) }], recordingSettings: c.recordingSettings, recording }, "#switcher");
+  await step(`recording gives way: ${name}`, async () => {
+    await page.getByTestId("stream-alerts").getByText(text).waitFor({ timeout: 3000 });
+    await showPanel();
+  });
+  await shot(`stream-recording-gives-way-${name}`);
+}
+// The switcher starting: scenes, Cut and Take are grey, and say why.
+await open({ starting: true }, "#switcher");
+await step("switcher starting", async () => {
+  await page.getByTestId("switcher-starting").waitFor({ timeout: 3000 });
+  const cut = page.getByTestId("transition-bar").getByRole("button", { name: "Cut", exact: true });
+  if (!(await cut.isDisabled())) throw new Error("Cut can be pressed while the switcher starts");
+  if ((await cut.getAttribute("title")) !== "The switcher is starting") throw new Error("Cut doesn't say why it is grey");
+});
+await shot("switcher-starting");
+await open({ recordingSettings: { ...transeptControl().recordingSettings, iso: true }, recording: recordingNow({ ...transeptControl(), recordingSettings: { ...transeptControl().recordingSettings, iso: true } }, { startedMs: ago(3000), durationS: 2710, bytes: 6.1e9 }) }, "#switcher");
+await step("recording again", () => showPanel());
 await step("recording paused", async () => {
   await page.getByTestId("pause-recording").click();
   await page.getByTestId("recording-card").getByText("PAUSED").waitFor({ timeout: 3000 });
@@ -1105,6 +1131,9 @@ await step("config recording", async () => {
   await page.getByTestId("section-recording").click();
   await page.getByTestId("rec-files").waitFor({ timeout: 3000 });
   await page.getByTestId("rec-iso").click();
+  const ticks = page.getByTestId("rec-isos").getByRole("checkbox");
+  await ticks.nth(1).click();
+  await page.getByTestId("rec-isos").getByRole("checkbox", { name: "Lyrics screen" }).click();
   await sleep(200);
 });
 await shot("config-recording");
@@ -1116,7 +1145,8 @@ await step("config unsaved", async () => {
   await shot("unsaved-config");
   await page.getByTestId("unsaved-save").click();
   await page.getByTestId("config-output").waitFor({ timeout: 3000 });
-  if (!control.recordingSettings.iso) throw new Error("Save didn't save the recording settings");
+  const saved = control.recordingSettings;
+  if (!saved.iso || saved.isoWithout?.length !== 1 || saved.isoInputs?.[0] !== "in-lyrics") throw new Error("Save didn't save the recording settings");
 });
 // An operator: read-only.
 await open({ role: "operator", access: "operatorPcs" }, "#config");

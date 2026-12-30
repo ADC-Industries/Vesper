@@ -10,6 +10,7 @@
 //! ```text
 //! <data>/codex/                          only on the box that holds the site's Codex
 //!   codex.json                           CodexInfo {schemaVersion, id, createdAt}
+//!   cloud-library.json                   the media library in the cloud ([`cloud_library`])
 //!   migration.json                       the migration of a standalone install (below)
 //!   collections/<id>/collection.json     Collection
 //!   collections/<id>/portable/<kind>/<id>.json   the collection's documents (same files and
@@ -89,6 +90,7 @@
 //!   requests and the media library's), its pushes to show boxes.
 //! - [`mirror`]: a show box's copy of the site's collection and its media cache; the roles
 //!   `dormant` and `client`, waking on leave.
+//! - [`cloud_library`]: the media library kept in the cloud, what stays here and what comes back.
 //! - [`keep`]: which playlists' media come first and which a show box keeps (the date and the
 //!   mark of a playlist, the box's setting).
 //! - [`adopt`]: a show box uploads its own, dormant collection to the site's Codex (G15).
@@ -109,6 +111,7 @@ pub mod adopt;
 pub mod backups;
 pub mod bin_sets;
 pub mod blobs;
+pub mod cloud_library;
 pub mod collection_trash;
 pub mod collision;
 pub mod data;

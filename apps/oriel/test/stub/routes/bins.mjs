@@ -5,7 +5,8 @@
 // captured lists; `scripts/shots/bins.mjs` turns it on (`binsStub.on = true`) and off again.
 // `binsStub.reset()` puts everything back as at start.
 
-export const binsStub = { on: false, reset: () => {} };
+/** `away`: by an item's name, what replaces its fields (a file only in the cloud, on its way). */
+export const binsStub = { on: false, away: {}, reset: () => {} };
 
 const MEDIA_PLAYLIST = "5eed0000-0000-4000-8000-0000000b0001";
 const groupId = (n) => `5eed0000-0000-4000-8000-0000000b10${String(n).padStart(2, "0")}`;
@@ -84,7 +85,7 @@ export default function binsRoutes({ fx, json, apiError }) {
     };
     return build([]);
   }
-  const detail = (b) => ({ id: b.id, name: b.name, path: b.folder, kind: b.kind, browser: b.browser, items: b.items });
+  const detail = (b) => ({ id: b.id, name: b.name, path: b.folder, kind: b.kind, browser: b.browser, items: b.items.map((i) => ({ ...i, ...binsStub.away[i.name] })) });
   const rev = () => ({ revision: String(++seq) });
   /** Moves `list[i]` after the element with id `after` (null = first). */
   const place = (list, item, after) => {

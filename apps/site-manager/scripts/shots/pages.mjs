@@ -1,19 +1,27 @@
 // Shots of every page of Vesper Site Manager (see scripts/shots.mjs for `ctx`) on the stub's
 // synthetic site, as the server machine's own browser (trusted local); a display machine's
-// upkeep under Devices; a confirmation on the Server machine page; the logs (this server's, the
+// upkeep under Devices; a confirmation on the Server Status page; the logs (this server's, the
 // Launcher's, a machine's IDN Node snapshot); the setup wizard and its end; the setup held by
 // another PC (Take over); a browser elsewhere (the server's Uninstall disabled, Security locked
 // at Operator PCs), one that must pair, and a server that doesn't answer.
-export const PAGES = ["overview", "devices", "pcs", "codes", "join", "users", "security", "codex", "collections", "backups", "cloud", "updates", "remote", "machine", "outputs", "hardware", "logs"];
+export const PAGES = ["overview", "devices", "users", "security", "codex", "collections", "backups", "cloud", "machine", "remote", "outputs", "logs"];
 
 export default async function ({ page, stub, ctl, settle, shot, step, go, reopen }) {
   for (const id of PAGES) {
     await step(`page ${id}`, async () => {
       await go(id);
-      await settle(id === "updates" ? 900 : 400);
+      await settle(id === "devices" || id === "machine" ? 900 : 400);
       await shot(`page-${id}`);
     });
   }
+  await step("overview: a service crashed", async () => {
+    await ctl("admin", { crashed: true });
+    await go("devices");
+    await go("overview");
+    await page.getByTestId("services").getByText("Crashed, starting again").waitFor({ timeout: 5000 });
+    await shot("overview-crashed");
+    await ctl("admin", { crashed: false });
+  });
   await step("collections: a new one, a delete asked", async () => {
     await go("collections");
     await page.getByRole("button", { name: /^New collection/ }).click();
@@ -32,6 +40,7 @@ export default async function ({ page, stub, ctl, settle, shot, step, go, reopen
   await step("devices: a display machine's upkeep", async () => {
     await ctl("mosaic", { neverReached: true });
     await reopen("devices");
+    await page.getByTestId("site-device").filter({ hasText: "Lobby Display" }).getByRole("button", { name: "Details" }).click();
     await page.getByRole("button", { name: "Display machine" }).first().click();
     await settle(900);
     await page.getByRole("button", { name: "Display machine" }).first().scrollIntoViewIfNeeded();

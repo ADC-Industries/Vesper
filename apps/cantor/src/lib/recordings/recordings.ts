@@ -231,7 +231,7 @@ export function pairsFor(p: Pick<CantorPeaks, "frames" | "level">, seconds: numb
 }
 
 /** A recording's place, in words. */
-export const placeText = (r: Pick<CantorRecording, "place">): string => (r.place === "library" ? "Media library" : "Desk folder");
+export const placeText = (r: Pick<CantorRecording, "place" | "inCloud">): string => (r.inCloud ? "In the cloud" : r.place === "library" ? "Media library" : "Desk folder");
 
 /** Why rename and delete aren't offered for a recording (null: they are). */
 export function editBlocked(r: Pick<CantorRecording, "place" | "growing" | "name">, soundcheckName: string | null): string | null {

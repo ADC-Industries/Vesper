@@ -1,4 +1,4 @@
-// Shots of Updates (G10; see scripts/shots.mjs for `ctx`) on the synthetic site of
+// Shots of the updates under Devices (G10; see scripts/shots.mjs for `ctx`) on the synthetic site of
 // apps/oriel/test/stub/routes/updates.mjs: three machines' Launchers (an update available, one that can
 // roll back, one offline after an automatic rollback) and the update channel's packages; then
 // an update queued, "Add app" on a display box and an app queued, the GitHub releases check, a
@@ -14,18 +14,22 @@ const SIG = [
 export default async function ({ page, go, reopen, ctl, settle, shot, step }) {
   await ctl("updates", { reset: true });
   try {
-    await go("updates");
-    await page.getByTestId("updates-machines").waitFor({ timeout: 5000 });
+    await go("devices");
+    const row = (name) => page.getByTestId("site-device").filter({ hasText: name });
+    const details = (name) => row(name).getByRole("button", { name: "Details" }).click();
+    await row("Booth A").getByRole("button", { name: "Update", exact: true }).waitFor({ timeout: 5000 });
+    await details("Booth A");
     await settle(400);
     await shot("site-updates");
     await step("site updates: queue an update", async () => {
-      await page.getByTestId("updates-machines").getByRole("button", { name: "Update to 0.2.0" }).first().click();
+      await page.getByTestId("machine-apps").getByRole("button", { name: "Update to 0.2.0" }).click();
       await page.getByText("Update to 0.2.0 queued").waitFor({ timeout: 5000 });
       await settle(300);
       await shot("site-updates-queued");
     });
     await step("site updates: add an app to a display box", async () => {
-      await page.getByRole("button", { name: "Add app to Chapel Box…" }).click();
+      await details("Chapel Box");
+      await page.getByTestId("updates-add-app").click();
       await page.getByTestId("updates-catalogue").getByRole("button", { name: "Add Vesper Oriel" }).waitFor({ timeout: 5000 });
       await settle(300);
       await shot("site-updates-add-app");
@@ -35,6 +39,7 @@ export default async function ({ page, go, reopen, ctl, settle, shot, step }) {
       await shot("site-updates-add-app-queued");
     });
     await step("site updates: local control of updates off", async () => {
+      await page.getByTestId("update-settings").locator("summary").first().click();
       await page.getByTestId("updates-local").scrollIntoViewIfNeeded();
       await page.getByTestId("updates-local-control").click();
       await page.getByTestId("updates-local-hint").getByText("Off: updates are started only here").waitFor({ timeout: 5000 });
@@ -60,8 +65,8 @@ export default async function ({ page, go, reopen, ctl, settle, shot, step }) {
     });
     await step("site updates: the Launchers did it; delete asked", async () => {
       await ctl("updates", { apply: true });
-      // The tab reads again every 5 s: the queued update is done.
-      await page.getByText("Update to 0.2.0 queued").waitFor({ state: "detached", timeout: 8000 });
+      // The page reads again every 5 s: the queued update is done.
+      await page.getByText("Adding Vesper Oriel 0.2.0 (queued)").waitFor({ state: "detached", timeout: 8000 });
       await page.getByTestId("updates-packages").getByRole("button", { name: "Delete…" }).last().click();
       await settle(300);
       await shot("site-updates-applied");

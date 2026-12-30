@@ -77,8 +77,8 @@ export function codesStale(codes: (Pick<SitePairingCode, "expiresInSeconds"> | n
 /** The rolling code's role, explained. */
 export function rollingRoleText(c: Pick<SitePairingCode, "role">): string {
   return c.role === "admin"
-    ? "A PC that pairs with this code becomes an Admin PC, because the site isn't set up yet. Once it is set up, this code gives Operator."
-    : "A PC that pairs with this code becomes an Operator PC. For an Admin PC, make a one-time Admin code, or change the PC's role after it paired.";
+    ? "The device becomes an Admin, because the site isn't set up yet. Once it is, this code gives Operator."
+    : "The device becomes an Operator. You can change that later under Devices.";
 }
 
 /** The apps that hold a key per PC, in the order a PC's row lists them, with their names. */

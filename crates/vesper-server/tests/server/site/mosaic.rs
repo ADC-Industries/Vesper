@@ -5286,21 +5286,14 @@ async fn on_link(server: &RunningServer, fp: &str) -> Option<bool> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_display_box_is_enrolled_on_the_sites_link_and_revoked_when_removed() {
     let fx = fixture("site-mosaic-link");
-    let free_tcp = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    let free_udp = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let (link_http, link_quic) = link_ports();
     let server = start(ServerConfig {
         listen: "127.0.0.1:0".parse().unwrap(),
         trust_localhost: true,
         mdns: false,
         site: SiteConfig {
-            link_http: free_tcp,
-            link_quic: free_udp,
+            link_http,
+            link_quic,
             ..SiteConfig::loopback()
         },
         mosaic_poll: Duration::from_millis(200),

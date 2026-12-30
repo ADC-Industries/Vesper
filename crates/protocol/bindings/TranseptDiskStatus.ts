@@ -13,8 +13,8 @@ folder: string,
  */
 freeBytes?: number, 
 /**
- * What an hour of recording with the settings takes (the program, plus each camera with
- * ISO on), estimated from the bit rates.
+ * What an hour of recording with the settings takes (the program, plus each camera and
+ * input recorded on its own), estimated from the bit rates.
  */
 bytesPerHour: number, 
 /**

@@ -142,17 +142,10 @@ async fn answer(s: &mut BufReader<tokio::net::TcpStream>) -> (u16, Vec<u8>) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_proxy_opens_live_sockets_realtime_and_uploads_bulk() {
     let fx = fixture("link-classes");
-    let free_tcp = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    let free_udp = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let (link_http, link_quic) = link_ports();
     let site = SiteConfig {
-        link_http: free_tcp,
-        link_quic: free_udp,
+        link_http,
+        link_quic,
         ..SiteConfig::loopback()
     };
     let server = start_with(&fx, true, site).await;
@@ -174,7 +167,7 @@ async fn the_proxy_opens_live_sockets_realtime_and_uploads_bulk() {
     let got = ok(&r, 200, "a Launcher pairs");
     let token = lan_first(
         got["linkToken"].as_str().unwrap(),
-        &lan_urls("127.0.0.1", http_port, free_udp.port()),
+        &lan_urls("127.0.0.1", http_port, link_quic.port()),
     )
     .unwrap();
     let oriel = got["appKeys"]

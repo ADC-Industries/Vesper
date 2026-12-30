@@ -108,7 +108,7 @@ Built as planned: the server's layer and setting (`crates/vesper-server/src/remo
 tests in `tests/server/remote_compat.rs`), `triggerMacro` and `GET /macros`, the Companion
 module with its tests (`npm test` in `integrations/companion/`), Oriel's card with two shots
 (`settings-control-surfaces*`). Pairing in the module also works by an admin's approval (Oriel ▸
-Vesper Site Manager ▸ Join requests), not only by code. Not verified here: the module inside a running
+Vesper Site Manager ▸ Devices), not only by code. Not verified here: the module inside a running
 Companion (its tests stand in for `@companion-module/base`), and real Stream Deck profiles.
 
 ## 6. Deferred

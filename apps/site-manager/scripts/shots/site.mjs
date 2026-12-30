@@ -1,9 +1,8 @@
 // Shots of the site's pages (see scripts/shots.mjs for `ctx`) on the synthetic two-box site of
-// apps/oriel/test/stub/routes/site.mjs: each tab (Devices with a device's services to restart, its logs
-// and the Remove confirmation, a Vesper box relaying pairings (its Relay off / on), PCs (the
-// rows with their app keys, two PCs waiting: approved with a role, a rename, the Remove
-// confirmation), Pairing codes (the rolling code, a new one-time Admin code, cancelled), Join
-// requests with a machine waiting, Codex with an
+// apps/oriel/test/stub/routes/site.mjs: each page (Devices with a device's details: its services to restart, its logs, a Vesper box
+// relaying pairings (its Relay off / on), a rename and the Remove confirmation; Add a device
+// with devices waiting, one approved with a role, a new one-time Admin code, cancelled, and
+// the other ways opened; Codex with an
 // export in progress and an import preview, Backups with a restore preview, also onto this box,
 // Security, the site's name: invalid, editing, saved; at Operator PCs: this window locked,
 // Unlock admin, unlocked, locked again; the admin password form), the unlock prompt on a 403 at
@@ -17,91 +16,104 @@ export default async function ({ page, go, reopen, ctl, settle, shot, step }) {
   try {
     await settle(500);
     await shot("site-devices");
+    const row = (name) => page.getByTestId("site-device").filter({ hasText: name });
+    const panel = page.getByTestId("device-details");
+    /** Opens a device's details (the others close). */
+    const details = async (name) => {
+      const b = row(name).getByRole("button", { name: "Details" });
+      if ((await b.getAttribute("aria-expanded")) !== "true") await b.click();
+      await panel.waitFor({ timeout: 5000 });
+    };
+    const other = page.getByTestId("add-other");
+    const openAdd = async () => {
+      if (!(await page.getByTestId("add-device").count())) await page.getByRole("button", { name: "Add a device", exact: true }).click();
+      await page.getByTestId("rolling-code").waitFor({ timeout: 5000 });
+    };
+    const openOther = async () => {
+      await openAdd();
+      if (!(await other.evaluate((d) => d.open))) await other.locator("summary").click();
+    };
     await step("site devices: restart a service", async () => {
-      // The device's own row (the services row under it names the device too, and has a
-      // Restart button per service).
-      const row = page.getByTestId("site-devices").locator("tr", { hasText: "Lobby Display" }).first();
-      await row.getByRole("button", { name: "Restart" }).click();
+      await details("Lobby Display");
+      const line = panel.getByTestId("machine-device");
+      await line.getByRole("button", { name: "Restart" }).first().click();
+      await panel.getByTestId("device-services").waitFor({ timeout: 5000 });
+      await panel.scrollIntoViewIfNeeded();
       await settle(300);
       await shot("site-devices-restart");
-      await row.getByRole("button", { name: "Restart" }).click();
+      await line.getByRole("button", { name: "Restart" }).first().click();
       await settle(200);
-    });
-    await step("site devices: the Codex a box shows", async () => {
-      const row = page.getByTestId("site-devices").locator("tr", { hasText: "Chapel Box" }).first();
-      await row.getByTestId("box-codex").waitFor({ timeout: 5000 });
-      await row.scrollIntoViewIfNeeded();
-      await settle(200);
-      await shot("site-devices-box-codex");
-    });
-    await step("site devices: relays pairings", async () => {
-      // Chapel Box, a Vesper box, relays pairings (the site's server marks Vesper boxes; an
-      // output box like Lobby Display never is). An admin turns it off and on again by hand.
-      const row = page.getByTestId("site-devices").locator("tr", { hasText: "Chapel Box" }).first();
-      await row.getByText("Relays pairings").waitFor({ timeout: 5000 });
-      await settle(300);
-      await shot("site-devices-relay");
-      await row.getByRole("button", { name: "Relay off" }).click();
-      await row.getByRole("button", { name: "Relay on" }).waitFor({ timeout: 5000 });
-      await row.getByRole("button", { name: "Relay on" }).click();
-      await row.getByRole("button", { name: "Relay off" }).waitFor({ timeout: 5000 });
-      // Only a Vesper box is offered the toggle (M-6): never an output box.
-      const lobby = page.getByTestId("site-devices").locator("tr", { hasText: "Lobby Display" }).first();
-      if (await lobby.getByRole("button", { name: /^Relay/ }).count()) throw new Error("an output box is offered Relay on");
+      // Only a Vesper box is offered the relay toggle (M-6): never an output box.
+      if (await panel.getByRole("button", { name: /^Relay/ }).count()) throw new Error("an output box is offered Relay on");
     });
     await step("site devices: logs and remove", async () => {
-      const row = page.getByTestId("site-devices").locator("tr", { hasText: "Lobby Display" }).first();
-      await row.getByRole("button", { name: "Logs" }).click();
+      await panel.getByRole("button", { name: "Logs" }).click();
       await settle(300);
       await page.getByRole("button", { name: /node\.log/ }).first().click();
       await settle(300);
       await shot("site-devices-logs");
-      await row.getByRole("button", { name: "Remove from site" }).click();
+      await panel.getByRole("button", { name: "Remove from site…" }).click();
       await settle(200);
       await shot("site-devices-remove");
+      await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
     });
-    await step("site pcs", async () => {
-      await go("pcs");
-      await page.getByTestId("site-pc").first().waitFor({ timeout: 5000 });
+    await step("site devices: a Vesper box: its Codex, its relay, its programs", async () => {
+      await details("Chapel Box");
+      await panel.getByTestId("box-codex").waitFor({ timeout: 5000 });
+      await panel.scrollIntoViewIfNeeded();
       await settle(300);
-      await shot("site-pcs");
+      await shot("site-devices-vesper-box");
+      // Chapel Box relays pairings (the site's server marks Vesper boxes). An admin turns it
+      // off and on again by hand.
+      await panel.getByRole("button", { name: "Relay off" }).click();
+      await panel.getByRole("button", { name: "Relay on" }).waitFor({ timeout: 5000 });
+      await panel.getByRole("button", { name: "Relay on" }).click();
+      await panel.getByRole("button", { name: "Relay off" }).waitFor({ timeout: 5000 });
     });
-    await step("site pcs: approve with a role, rename, remove", async () => {
-      // The Oriel PC waiting: approved as an Admin PC; its row appears.
+    await step("site devices: rename, remove a computer", async () => {
+      await details("Stage Laptop");
+      await panel.getByRole("button", { name: "Rename" }).click();
+      const name = page.getByRole("textbox", { name: "Device name" });
+      await settle(200);
+      await shot("site-devices-rename");
+      await name.fill("Stage Left Laptop");
+      await name.press("Enter");
+      await row("Stage Left Laptop").waitFor({ timeout: 5000 });
+      await details("Office Browser");
+      await panel.getByRole("button", { name: "Remove from site…" }).click();
+      await settle(300);
+      await shot("site-devices-remove-computer");
+      await page.getByRole("dialog").getByRole("button", { name: "Remove" }).click();
+      await row("Office Browser").waitFor({ state: "detached", timeout: 5000 });
+    });
+    await step("site add a device: approve with a role", async () => {
+      await page.locator(".st-head").first().scrollIntoViewIfNeeded();
+      await openAdd();
+      await settle(300);
+      await shot("site-add");
       const waiting = page.getByTestId("pairing-request").filter({ hasText: "Youth Laptop" });
       await waiting.getByRole("combobox").selectOption("admin");
       await waiting.getByRole("button", { name: "Approve" }).click();
-      await page.getByTestId("site-pc").filter({ hasText: "Youth Laptop" }).waitFor({ timeout: 5000 });
-      const row = page.getByTestId("site-pc").filter({ hasText: "Stage Laptop" });
-      await row.getByRole("button", { name: "Rename" }).click();
-      // (The row's name is an input now: it no longer holds the name as text.)
-      const name = page.getByTestId("site-pcs").getByRole("textbox", { name: "PC name" });
-      await name.fill("Stage Left Laptop");
-      await name.press("Enter");
-      await page.getByTestId("site-pc").filter({ hasText: "Stage Left Laptop" }).waitFor({ timeout: 5000 });
+      await waiting.waitFor({ state: "detached", timeout: 5000 });
+      await row("Youth Laptop").waitFor({ timeout: 5000 });
       await settle(300);
-      await shot("site-pcs-approved");
-      await page.getByTestId("site-pc").filter({ hasText: "Office Browser" }).getByRole("button", { name: "Remove…" }).click();
-      await settle(300);
-      await shot("site-pcs-remove");
-      await page.getByRole("dialog").getByRole("button", { name: "Remove" }).click();
-      await page.getByTestId("site-pc").filter({ hasText: "Office Browser" }).waitFor({ state: "detached", timeout: 5000 });
+      await shot("site-devices-approved");
     });
-    await step("site pairing codes", async () => {
-      await go("codes");
-      await page.getByTestId("rolling-code").getByText("Operator", { exact: true }).waitFor({ timeout: 5000 });
-      await settle(300);
-      await shot("site-codes");
-      await page.getByTestId("minted-codes").getByRole("button", { name: "Admin", exact: true }).click();
+    await step("site add a device: a one-time Admin code", async () => {
+      await openAdd();
+      await page.getByTestId("minted-codes").getByRole("button", { name: "New Admin code" }).click();
       await page.getByTestId("minted-code-new").waitFor({ timeout: 5000 });
+      await page.getByTestId("minted-codes").scrollIntoViewIfNeeded();
       await settle(300);
-      await shot("site-codes-new");
+      await shot("site-add-new-code");
       await page.getByTestId("minted-code-new").getByRole("button", { name: "Cancel code" }).click();
       await page.getByTestId("minted-code-new").waitFor({ state: "detached", timeout: 5000 });
     });
-    await step("site join requests", async () => {
-      await go("join");
-      await shot("site-join");
+    await step("site add a device: the other ways", async () => {
+      await openOther();
+      await page.getByTestId("other-equipment").scrollIntoViewIfNeeded();
+      await settle(300);
+      await shot("site-add-other");
     });
     await step("site codex", async () => {
       await go("codex");
@@ -207,7 +219,8 @@ export default async function ({ page, go, reopen, ctl, settle, shot, step }) {
     });
     await step("site unlock prompt", async () => {
       await ctl("site", { access: "operatorPcs" });
-      await reopen("join");
+      await reopen("devices");
+      await openOther();
       await page.getByRole("button", { name: "New code" }).click();
       await settle(400);
       await shot("site-unlock");
@@ -216,7 +229,8 @@ export default async function ({ page, go, reopen, ctl, settle, shot, step }) {
     });
     await step("site join mode after a cancelled unlock", async () => {
       // The radios show the site's mode again (A16-10).
-      await go("join");
+      await go("devices");
+      await openOther();
       await page.getByRole("radio", { name: "Approval only" }).click();
       await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
       await settle(400);

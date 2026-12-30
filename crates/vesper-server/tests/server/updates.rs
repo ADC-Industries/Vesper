@@ -348,7 +348,7 @@ async fn the_cors_preflight_allows_every_header_oriel_sends() {
     server.shutdown().await.unwrap();
 }
 
-/// A Launcher's report takes the actions queued for its machine and sets what Vesper Site Manager ▸ Updates
+/// A Launcher's report takes the actions queued for its machine and sets what Vesper Site Manager ▸ Devices
 /// offers it: only the server machine or a key that may administer the site may send one
 /// (until the first-run join gives each Launcher its own credential), not any paired client.
 /// What the server keeps for Launchers is bounded.

@@ -49,6 +49,10 @@ peaks: boolean,
  */
 libraryId?: string, 
 /**
+ * Its sound is only in the cloud: a soundcheck with it brings it back first.
+ */
+inCloud: boolean, 
+/**
  * The languages it has a transcript in, of the whole or of a track (`/transcripts`).
  */
 transcripts: Array<string>, 

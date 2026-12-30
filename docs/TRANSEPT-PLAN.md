@@ -247,7 +247,8 @@ code in `crates/vesper-switcher/src/streams.rs` and `src/api/streams.rs`.
   private to the service. So Vesper drives IDN's FFmpeg gateway (`idn_ffmpeg::gateway`) itself,
   as the engine's README describes for embedders: one `Gateway` fed by `Transept::tap(Program)`
   holds every live destination (main and backup ingest) and the program's recording; each ISO
-  camera is a gateway of its own fed by `tap_input` (`Feed::Camera`). The gateway gives
+  camera or input chosen is a gateway of its own fed by `tap_input` (`Feed::Camera`,
+  `Feed::Input`), and gives way when the machine can't keep up (`give_way.rs`). The gateway gives
   reconnects, the adaptive bit rate (`adaptive_floor_mbps`), splits, pause and resume; health,
   alerts and the disk watch are Vesper's, from `Gateway::status`. The ffmpeg feature also turns
   on idn-ffmpeg's default features through the engine's dependency (capture, whep, voice).
@@ -360,7 +361,7 @@ Frontend only (`apps/transept`, and `transeptStreamsChanged` in `@vesper/client`
   for Go live. A live destination can't change (disabled, the banner says why; the server's
   `409` shows in the dialog if it races). The design's YouTube channel sign-in needs a Google API
   project: a quiet note says to paste the key from YouTube Studio instead.
-- **Config ▸ Recording:** file type, quality, ISO, auto-record, folder (the default shown), the
+- **Config ▸ Recording:** file type, quality, ISO (which cameras and inputs), auto-record, folder (the default shown), the
   file names (with an example), parts by minutes or MB, the free space kept; the disk; the
   recordings list (read-only, refreshable). Saved for the next recording.
 - **Not in the design's pages:** the design's recording codecs (HEVC, AV1), the vertical version,

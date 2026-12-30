@@ -72,6 +72,8 @@ pub mod ask {
     pub const ITEMS: &str = "/control/desk/library/items";
     /// The library looks at its folder again → whether it did.
     pub const RESCAN: &str = "/control/desk/library/rescan";
+    /// An item's ID: its sound asked back from the cloud.
+    pub const BRING: &str = "/control/desk/library/bring";
     /// [`Item`](super::Item): its title set.
     pub const TITLE: &str = "/control/desk/library/title";
     /// [`Item`](super::Item): deleted, by `text`.

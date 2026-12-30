@@ -252,7 +252,12 @@ class LibraryPageState {
   /** Called by the page while it is shown: loads, and follows the change events. */
   attach(): () => void {
     void this.load();
+    // How far files on their way to the server are.
+    const poll = setInterval(() => {
+      if (this.media.some((m) => m.library?.percent != null)) void this.loadMedia();
+    }, 5000);
     const offs = [
+      () => clearInterval(poll),
       changes.on("codexChanged", (e) => {
         if (e.parts.includes("collections")) void this.loadCollections();
         if (e.parts.includes("trash")) void this.loadTrash();

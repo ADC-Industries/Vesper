@@ -16,10 +16,15 @@
 //!   reaches the library another way waits too.)
 //! - **Models** are the captions' ([`captions::models_dir`]), downloaded only when a person asks
 //!   ([`Hub::download`]); a service starting stops a download.
-//! - **Listening**: a recording's sound for the client's own computer, a piece at a time, is the
-//!   library's own player's ([`sound`], [`piece`]); nothing plays in the room.
+//! - **What can have one**: the desk's recordings, and every sound and video file IDN's media
+//!   worker reads (MP3, M4A, MP4, …; WAV and Ogg Opus also without it), of any of its sound
+//!   tracks. A file without sound is refused in plain words ([`plain`]).
+//! - **Listening**: for the client's own computer, a piece at a time ([`sound`], [`piece`]);
+//!   nothing plays in the room. A recording's pieces are the library's own player's, a file's
+//!   are decoded by the media worker, so any computer plays them, a video's sound too.
 
 use crate::{Shared, captions, lock};
+use idn_common::media_worker::{self, Listen, SoundReader};
 use idn_library::server::LibraryServer;
 use idn_library::transcripts::{CANCELLED, Pcm, TranscribeJob, Transcriber, TranscriberModel};
 use protocol::{
@@ -203,9 +208,10 @@ impl Hub {
             ))
         })?;
         let what = item_of(&lib, item)?;
-        if let Some(p) = what.problem {
-            return Err(conflict(p));
+        if let Some(p) = &what.problem {
+            return Err(conflict(p.clone()));
         }
+        here(sh, item)?;
         if let Some(why) = busy(sh) {
             return Err(conflict(why));
         }
@@ -231,13 +237,16 @@ impl Hub {
             "op": "transcribe", "id": item, "language": lang, "again": ask.again,
             "as": {"role": "operator", "user": by},
         });
+        let kind = lib.item(item).map(|i| i.kind).unwrap_or_default();
         if let Some(m) = &ask.model {
             v["model"] = json!(m);
         }
-        if let Some(t) = ask.track {
+        if let Some(t) = part(&what, ask.track) {
             v["track"] = json!(t);
         }
-        let r = lib.local(&v).map_err(conflict)?;
+        let r = lib
+            .local(&v)
+            .map_err(|e| conflict(plain(&e, None, &kind)))?;
         Ok(job_of(&r["job"]))
     }
 
@@ -531,7 +540,8 @@ fn job_of(v: &Value) -> Option<TranscriptJob> {
         state,
         progress: v["progress"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0) as f32,
         text: text("text"),
-        error: (state == TranscriptJobState::Failed).then(|| text("error")),
+        error: (state == TranscriptJobState::Failed)
+            .then(|| plain(&text("error"), v["code"].as_str(), "")),
     })
 }
 
@@ -552,23 +562,69 @@ fn languages(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Why no transcript can be made of the file at library path `path`, by its kind and ending.
-fn unreadable(kind: &str, path: &str) -> Option<String> {
-    if kind == idn_library::recording::KIND {
+/// Whether item kind `kind` is a file that may have sound.
+fn a_file_to_hear(kind: &str) -> bool {
+    matches!(kind, "sound" | "video")
+}
+
+/// Why no transcript can be made of `it`, by what it is (`None`: it can, as far as is known).
+fn unreadable(it: &idn_library::Item) -> Option<String> {
+    if it.kind == idn_library::recording::KIND {
         return None;
     }
-    if kind != "sound" {
-        return Some("Transcripts can be made of sound only, not yet of video.".into());
+    if !a_file_to_hear(&it.kind) {
+        return Some("Transcripts can be made of sounds, videos and recordings only.".into());
     }
-    let ending = path.rsplit_once('.').map(|(_, e)| e.to_lowercase());
-    match ending.as_deref() {
-        Some("wav" | "opus" | "ogg") => None,
-        Some(e) => Some(format!(
-            "Transcripts can be made of WAV and Opus files, not yet of {} files.",
-            e.to_uppercase()
-        )),
-        None => Some("Transcripts can be made of WAV and Opus files.".into()),
+    (it.audio_tracks == Some(0)).then(|| no_sound(&it.kind).into())
+}
+
+fn no_sound(kind: &str) -> &'static str {
+    if kind == "video" {
+        "This video has no sound, so there is nothing to write out."
+    } else {
+        "There is no sound in this file, so there is nothing to write out."
     }
+}
+
+/// IDN's refusal or failure `e` (its code `code`, when it gave one) about an item of kind
+/// `kind`, for people.
+fn plain(e: &str, code: Option<&str>, kind: &str) -> String {
+    if e.contains(media_worker::NO_SOUND) {
+        return no_sound(kind).into();
+    }
+    let known = idn_common::code::with_code(json!({"error": e}));
+    match code.or_else(|| known["code"].as_str()) {
+        Some("no_media_worker") => {
+            tracing::warn!("transcripts: {e}");
+            let mut why = crate::codex::previews::WORKER_MISSING.to_string();
+            why[..1].make_ascii_uppercase();
+            why + "."
+        }
+        // (A job that failed on a damaged file says it in words only, with the file's place.)
+        c if c == Some("unsupported") || e.starts_with("the file can't be read") => {
+            tracing::info!("transcripts: {e}");
+            "This file can't be read: it is damaged, or of a kind Vesper doesn't know.".into()
+        }
+        _ => e.to_string(),
+    }
+}
+
+/// A file's sound track by what the file says of it: its name, else its language, else its
+/// number.
+fn track_name(k: u32, language: Option<&str>, title: Option<&str>) -> String {
+    if let Some(title) = title.map(str::trim).filter(|t| !t.is_empty()) {
+        return title.to_string();
+    }
+    let number = format!("Track {}", k + 1);
+    let Some(l) = language.filter(|l| !l.is_empty() && *l != "und") else {
+        return number;
+    };
+    // (`en`, or mostly the start of its English name: `eng`, `spa`, `ger`.)
+    let l = l.to_lowercase();
+    let known = idn_captions::LANGUAGES
+        .iter()
+        .find(|(code, name)| *code == l || l.len() == 3 && name.to_lowercase().starts_with(&l));
+    format!("{number}: {}", known.map_or(l.as_str(), |(_, name)| name))
 }
 
 fn item_of(lib: &LibraryServer, id: &str) -> Result<TranscriptItem, ApiError> {
@@ -590,8 +646,19 @@ fn item_of(lib: &LibraryServer, id: &str) -> Result<TranscriptItem, ApiError> {
         seconds: it.duration,
         tracks: Vec::new(),
         kept: kept(None, it.transcripts.clone()).collect(),
-        problem: unreadable(&it.kind, &it.path),
+        problem: unreadable(&it),
     };
+    // A file with several sound tracks: the first one's transcripts are the item's own.
+    for (k, t) in it.sound_tracks.iter().enumerate() {
+        let k = k as u32;
+        out.tracks.push(TranscriptTrack {
+            track: k,
+            name: track_name(k, t.language.as_deref(), t.title.as_deref()),
+        });
+        if k > 0 {
+            out.kept.extend(kept(Some(k), t.transcripts.clone()));
+        }
+    }
     if let Some(v) = &it.recording {
         out.seconds = v["seconds"].as_f64().or(out.seconds);
         for (k, t) in v["tracks"].as_array().into_iter().flatten().enumerate() {
@@ -620,11 +687,18 @@ pub fn item(sh: &Shared, id: &str) -> Result<TranscriptItem, ApiError> {
     item_of(&*library(sh)?, id)
 }
 
+/// Track `track` of `it` as its transcripts are kept: a file's first sound track is `None`.
+fn part(it: &TranscriptItem, track: Option<u32>) -> Option<u32> {
+    track.filter(|t| it.recording || *t > 0)
+}
+
 /// The request `op` about `item`'s part `track` in `language`.
 fn about(op: &str, it: &TranscriptItem, track: Option<u32>, language: Option<&str>) -> Value {
     let mut v = json!({"op": op, "id": it.item});
     if it.recording {
         v["track"] = track_json(track);
+    } else if let Some(t) = part(it, track) {
+        v["track"] = json!(t);
     }
     if let Some(l) = language {
         v["language"] = json!(l);
@@ -651,6 +725,7 @@ pub fn read(
     let v = lib
         .local(&about("transcript", &it, track, language))
         .map_err(|_| none())?;
+    let track = part(&it, track);
     let t = idn_library::Transcript::from_json(&v["transcript"]).ok_or_else(none)?;
     Ok((
         it.title,
@@ -698,19 +773,85 @@ pub fn cancel(sh: &Shared, job: u64) -> Result<(), ApiError> {
 
 // ---- listening -----------------------------------------------------------------------------
 
+/// A piece of a file's sound: its length, seconds, and its samples a second (mono, 16 bits:
+/// speech, half a megabyte).
+const PIECE_SECONDS: u32 = 10;
+const PIECE_RATE: u32 = 24_000;
+/// How long the media worker has to open a file and for each stretch of its sound.
+const PIECE_LIMIT: Duration = Duration::from_secs(30);
+
 /// Recording `id` as the library's own browser player is told of it.
 fn play(lib: &LibraryServer, id: &str) -> Result<Value, ApiError> {
-    let it = item_of(lib, id)?;
-    if !it.recording {
-        return Err(conflict("only a desk recording is listened to in pieces"));
-    }
     lib.recording_play(&json!({"id": id, "mode": "mix"}), "")
         .map_err(conflict)
 }
 
+fn gone() -> ApiError {
+    ApiError::new(
+        ErrorCode::NotFound,
+        "there is no such piece of the recording",
+    )
+}
+
+/// The file of item `id` is on this server; one that is only in the cloud is asked back, and
+/// the person told so.
+fn here(sh: &Shared, id: &str) -> Result<(), ApiError> {
+    if !sh.library.copying(id) {
+        return Ok(());
+    }
+    sh.library.bring_first(&[id.to_string()]);
+    Err(conflict(
+        "This file isn't on the server right now. It is on its way back: try again once it is here.",
+    ))
+}
+
+/// The sound of the file `id`, its sound track `track` (else the first), from `from_ms` on.
+fn file_sound(
+    sh: &Shared,
+    lib: &LibraryServer,
+    id: &str,
+    track: Option<u32>,
+    from_ms: u64,
+    to_ms: Option<u64>,
+) -> Result<SoundReader, ApiError> {
+    let it = lib.item(id).ok_or_else(gone)?;
+    if let Some(why) = unreadable(&it) {
+        return Err(conflict(why));
+    }
+    here(sh, id)?;
+    let what = Listen {
+        path: sh.library.resolve(&it.id).map_err(conflict)?,
+        stream: track.unwrap_or(0) as usize,
+        from_ms,
+        to_ms,
+        rate: PIECE_RATE,
+    };
+    SoundReader::open(&what, PIECE_LIMIT, Arc::default()).map_err(|e| {
+        let code = idn_common::code::code_of(&e).as_str();
+        conflict(plain(&e.to_string(), Some(code), &it.kind))
+    })
+}
+
 /// `GET /transcripts/items/{item}/sound`.
 pub fn sound(sh: &Shared, id: &str) -> Result<TranscriptSound, ApiError> {
-    let v = play(&*library(sh)?, id)?;
+    let lib = library(sh)?;
+    let it = item_of(&lib, id)?;
+    if !it.recording {
+        let seconds = match it.seconds {
+            Some(s) if s > 0.0 => s,
+            // Not looked at yet: as the file says it.
+            _ => {
+                let ms = file_sound(sh, &lib, id, None, 0, None)?.length_ms();
+                ms.unwrap_or(0) as f64 / 1000.0
+            }
+        };
+        return Ok(TranscriptSound {
+            seconds,
+            piece_seconds: PIECE_SECONDS.into(),
+            pieces: ((seconds * 1000.0) as u32).div_ceil(PIECE_SECONDS * 1000),
+        });
+    }
+    let v = play(&lib, id)?;
     let ms = |k: &str| v[k].as_f64().unwrap_or(0.0) / 1000.0;
     Ok(TranscriptSound {
         seconds: ms("durationMs"),
@@ -719,8 +860,8 @@ pub fn sound(sh: &Shared, id: &str) -> Result<TranscriptSound, ApiError> {
     })
 }
 
-/// Piece `index` of recording `id`'s sound (its track `track`, else the whole): the library's
-/// answer, an Ogg Opus file.
+/// Piece `index` of the sound of `id` (its track `track`, else a recording's whole and a file's
+/// first): a sound file of its own, Ogg Opus of a recording, WAV of a file.
 pub fn piece(
     sh: &Shared,
     id: &str,
@@ -728,13 +869,23 @@ pub fn piece(
     index: u32,
 ) -> Result<idn_web::Response, ApiError> {
     let lib = library(sh)?;
+    if !item_of(&lib, id)?.recording {
+        let s = sound(sh, id)?;
+        if index >= s.pieces {
+            return Err(gone());
+        }
+        let from_ms = u64::from(index) * u64::from(PIECE_SECONDS) * 1000;
+        let len_ms = ((s.seconds * 1000.0) as u64 - from_ms).min(u64::from(PIECE_SECONDS) * 1000);
+        let mut r = file_sound(sh, &lib, id, track, from_ms, Some(from_ms + len_ms))?;
+        // (A video whose sound ends before its picture: silence to the piece's end.)
+        let mut pcm = vec![0f32; (len_ms * u64::from(PIECE_RATE) / 1000) as usize];
+        r.read(&mut pcm).map_err(|e| {
+            let code = idn_common::code::code_of(&e).as_str();
+            conflict(plain(&e.to_string(), Some(code), ""))
+        })?;
+        return Ok(idn_web::Response::new("200 OK", "audio/wav", wav(&pcm)));
+    }
     let v = play(&lib, id)?;
-    let gone = || {
-        ApiError::new(
-            ErrorCode::NotFound,
-            "there is no such piece of the recording",
-        )
-    };
     // The links' start, `/lib/TOKEN/VERSION`, from any of them.
     let link = v["urls"]["segment"].as_str().ok_or_else(gone)?;
     let start = link.split('/').take(4).collect::<Vec<_>>().join("/");
@@ -749,6 +900,30 @@ pub fn piece(
         tls: false,
     })
     .ok_or_else(gone)
+}
+
+/// `pcm` (mono at [`PIECE_RATE`]) as a WAV file of 16 bits.
+fn wav(pcm: &[f32]) -> Vec<u8> {
+    let bytes = pcm.len() as u32 * 2;
+    let mut b = Vec::with_capacity(44 + bytes as usize);
+    b.extend_from_slice(b"RIFF");
+    b.extend_from_slice(&(36 + bytes).to_le_bytes());
+    b.extend_from_slice(b"WAVEfmt ");
+    b.extend_from_slice(&16u32.to_le_bytes());
+    for v in [1u16, 1] {
+        b.extend_from_slice(&v.to_le_bytes()); // PCM, mono
+    }
+    b.extend_from_slice(&PIECE_RATE.to_le_bytes());
+    b.extend_from_slice(&(PIECE_RATE * 2).to_le_bytes());
+    for v in [2u16, 16] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.extend_from_slice(b"data");
+    b.extend_from_slice(&bytes.to_le_bytes());
+    for s in pcm {
+        b.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+    }
+    b
 }
 
 // ---- files ---------------------------------------------------------------------------------
@@ -852,15 +1027,43 @@ mod tests {
     }
 
     #[test]
-    fn what_can_be_written_out() {
-        assert_eq!(unreadable("recording", "Recordings/Sunday"), None);
-        assert_eq!(unreadable("sound", "Talks/Talk.WAV"), None);
-        assert!(
-            unreadable("sound", "Talks/Talk.mp3")
-                .unwrap()
-                .contains("MP3")
+    fn why_a_file_cant_be_written_out_in_plain_words() {
+        let said = plain(media_worker::NO_SOUND, Some("unsupported"), "video");
+        assert!(said.starts_with("This video has no sound"), "{said}");
+        let said = plain("no such codec", Some("unsupported"), "sound");
+        assert!(said.starts_with("This file can't be read"), "{said}");
+        let said = plain(
+            "the file can't be read: opening /a/b.mp3: no",
+            None,
+            "sound",
         );
-        assert!(unreadable("video", "Clip.mp4").unwrap().contains("video"));
+        assert!(
+            said.starts_with("This file can't") && !said.contains("/a"),
+            "{said}"
+        );
+        let said = plain("(idn-codec: not found)", Some("no_media_worker"), "sound");
+        assert!(said.starts_with("A part of Vesper"), "{said}");
+        assert_eq!(
+            plain("the queue is full", None, "sound"),
+            "the queue is full"
+        );
+    }
+
+    #[test]
+    fn a_files_sound_tracks_have_names() {
+        assert_eq!(track_name(0, Some("eng"), Some("Speaker")), "Speaker");
+        assert_eq!(track_name(1, Some("spa"), None), "Track 2: Spanish");
+        assert_eq!(track_name(1, Some("en"), Some(" ")), "Track 2: English");
+        assert_eq!(track_name(2, Some("und"), None), "Track 3");
+        assert_eq!(track_name(2, Some("qaa"), None), "Track 3: qaa");
+    }
+
+    #[test]
+    fn a_piece_is_a_wav_file() {
+        let w = wav(&[0.0, 1.0, -1.0]);
+        assert_eq!(w.len(), 44 + 6);
+        assert_eq!(&w[40..44], &6u32.to_le_bytes());
+        assert_eq!(&w[46..48], &32767i16.to_le_bytes());
     }
 
     struct Tone(usize);

@@ -12,6 +12,7 @@
   import { onDestroy } from "svelte";
   import { useSite } from "../../site/host";
   import SiteBackupsCard from "./SiteBackupsCard.svelte";
+  import CloudLibraryCard from "./CloudLibraryCard.svelte";
   import StorageCard from "./StorageCard.svelte";
   import { locationOf, remoteLine, rotateAdvice } from "./storage";
   import {
@@ -67,6 +68,7 @@
     if (!sitePage.cloudBackup) return;
     void sitePage.loadCloudBackup();
     void sitePage.loadLocations();
+    void sitePage.loadCloudLibrary();
   }, 5000);
   onDestroy(() => clearInterval(poll));
   let now = $state(Date.now());
@@ -133,6 +135,7 @@
     if (!(await sitePage.unlockFor())) return;
     void sitePage.loadCloudBackup();
     void sitePage.loadLocations();
+    void sitePage.loadCloudLibrary();
   }
 </script>
 
@@ -380,6 +383,8 @@
     <Button size="sm" onclick={revert} disabled={!dirty || saving}>Revert</Button>
     <Button size="sm" variant="primary" onclick={save} disabled={!dirty || saving || Object.keys(probs).length > 0}>{saving ? "Saving…" : "Save"}</Button>
   </div>
+
+  <CloudLibraryCard />
 {/if}
 
 <style>

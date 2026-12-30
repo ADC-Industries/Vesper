@@ -2,11 +2,12 @@
 import type { TranseptHealth } from "./TranseptHealth";
 
 /**
- * An alert: a stream or recording that has been in trouble for a few seconds.
+ * An alert: a stream or recording that has been in trouble for a few seconds; for a minute
+ * after camera recordings took fewer pictures, that they take all again (level `ok`).
  */
 export type TranseptAlert = { 
 /**
- * `warning` or `error`.
+ * `warning` or `error`; `ok`: it is over.
  */
 level: TranseptHealth, 
 /**

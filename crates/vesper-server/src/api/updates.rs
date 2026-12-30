@@ -117,7 +117,7 @@ async fn settings(State(app): State<AppState>) -> ApiResult<protocol::UpdateSett
 }
 
 /// "Local control of updates" (admins): whether a person at a PC may start updates from its
-/// Launcher. Updates queued here in Vesper Site Manager ▸ Updates run either way.
+/// Launcher. Updates queued here in Vesper Site Manager ▸ Devices run either way.
 async fn set_settings(
     State(app): State<AppState>,
     axum::Extension(access): axum::Extension<Access>,
@@ -369,7 +369,7 @@ async fn remove(
 }
 
 /// A Launcher's report, and the actions queued for it (given out once). A report takes the
-/// machine's queued update or rollback and sets what Vesper Site Manager ▸ Updates shows and offers for it,
+/// machine's queued update or rollback and sets what Vesper Site Manager ▸ Devices shows and offers for it,
 /// so it is taken only with **that machine's own Launcher key** (made as the Launcher joined
 /// the site, bound to its machine ID: [`crate::site::launchers`]), from the server machine
 /// itself, or with a key that may administer the site. A Launcher key of another machine is
@@ -452,7 +452,7 @@ async fn join_code(
     let Some(axum::Extension(k)) = launcher else {
         return Err(err(
             ErrorCode::Forbidden,
-            "only a machine's own Vesper Launcher asks for its join code; make a code in Vesper Site Manager ▸ Join requests",
+            "only a machine's own Vesper Launcher asks for its join code; make a code in Vesper Site Manager ▸ Devices",
         ));
     };
     if k.machine_id != machine {
@@ -533,7 +533,7 @@ async fn leave(
     let Some(axum::Extension(k)) = launcher else {
         return Err(err(
             ErrorCode::Forbidden,
-            "only a machine's own Vesper Launcher takes it out of the site (admins remove a PC in Vesper Site Manager ▸ PCs)",
+            "only a machine's own Vesper Launcher takes it out of the site (admins remove a PC in Vesper Site Manager ▸ Devices)",
         ));
     };
     if k.machine_id != machine {

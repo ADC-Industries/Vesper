@@ -27,10 +27,11 @@
 //                                    local browser)
 //   {"remote": "off"|"ddns"|"cgnat"|"tunnel"} remote access as in ../remoteAccess.mjs's presets
 //   {"cloud": "empty"|"missing"|"s3"|"warning"|"refused"|"gone"|"failing"|"late"|"checking"|"goodReport"|"badReport"} cloud backup as in ../cloudBackup.mjs's presets
+//   {"cloudLibrary": "off"|"on"|"problem"|"copiesLeft"|"takeOver"} the media library in the cloud, on the same page
 //   {"revoked": "Name"}             a machine of that name was just removed from the site (an event)
 
 import { remotePublic, remoteReset, remoteRoute } from "../remoteAccess.mjs";
-import { cloudReset, cloudRoute, storageRoute } from "../cloudBackup.mjs";
+import { cloudReset, cloudRoute, libraryPreset, libraryRoute, storageRoute } from "../cloudBackup.mjs";
 
 // Times count back from the moment the stub (or a reset) set the site up.
 let NOW = Date.now();
@@ -114,6 +115,7 @@ function initial() {
         fingerprint: "fp-chapel",
         // A Vesper box joins its site as "<name> (Vesper)".
         name: "Chapel Box (Vesper)",
+        pc: "6d6f636b-0000-4000-8000-000000000003",
         kind: "app",
         admin: false,
         health: "online",
@@ -142,6 +144,7 @@ function initial() {
       },
       {
         fingerprint: "fp-lobby",
+        pc: "6d6f636b-0000-4000-8000-000000000004",
         name: "Lobby Display",
         kind: "output",
         admin: false,
@@ -386,9 +389,9 @@ function importPreview(id) {
   };
 }
 
-const ADMIN_WRITES = /^\/site\/(name|settings|join-requests|pairing|join-code|join-codes|devices|pairings|pcs|pairing-codes|admin-password|api-keys|users|password|join|leave|remote-access|cloud-backup|storage|link-need|off-site-joins)|^\/codex\/(backups\/.+\/restore|backups\/restores|backups\/snapshots$|export)/;
+const ADMIN_WRITES = /^\/site\/(name|settings|join-requests|pairing|join-code|join-codes|devices|pairings|pcs|pairing-codes|admin-password|api-keys|users|password|join|leave|remote-access|cloud-backup|cloud-library|storage|link-need|off-site-joins)|^\/codex\/(backups\/.+\/restore|backups\/restores|backups\/snapshots$|export)/;
 /** Reads only an admin may make. */
-const ADMIN_READS = /^\/site\/(settings|pairing-code|pairing-codes|cloud-backup|storage|off-site-joins)$/;
+const ADMIN_READS = /^\/site\/(settings|pairing-code|pairing-codes|cloud-backup|cloud-library|storage|off-site-joins)$/;
 
 export default function siteRoutes(ctx) {
   const { json, apiError } = ctx;
@@ -502,6 +505,7 @@ export default function siteRoutes(ctx) {
           cloudReset(b.cloud);
           ctx.push({ type: "siteChanged", parts: ["cloudBackup", "storage"] });
         }
+        if (b.cloudLibrary) libraryPreset(b.cloudLibrary);
         if (b.link) {
           linkPreset();
           ctx.push({ type: "siteChanged", parts: ["devices"] });
@@ -525,6 +529,7 @@ export default function siteRoutes(ctx) {
 
     if (path === "/site/remote-access") return remoteRoute(req, res, { json, apiError, readBody, push: (e) => ctx.push(e) });
     if (path.startsWith("/site/storage") && storageRoute(req, res, path, { json, apiError, readBody, push: (e) => ctx.push(e) })) return true;
+    if (path.startsWith("/site/cloud-library") && libraryRoute(req, res, path, { json, apiError, readBody })) return true;
     if (path.startsWith("/site/cloud-backup") && cloudRoute(req, res, path, { json, apiError, readBody, push: (e) => ctx.push(e) })) return true;
 
     // ---------------------------------------------------------------- site access

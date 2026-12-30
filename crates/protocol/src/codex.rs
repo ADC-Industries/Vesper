@@ -1297,6 +1297,8 @@ pub enum LibraryItemState {
     Local,
     /// Listed, its file not on this box ("not on this box").
     NotLocal,
+    /// Only in the cloud: it comes back when it is needed.
+    Cloud,
     /// Being copied to this box.
     Fetching,
     /// Wanted on this box, waiting its turn.
@@ -1324,6 +1326,10 @@ pub struct LibraryItemStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub size: Option<u64>,
+    /// How much of a file on its way here (`fetching`) has come, percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub percent: Option<u8>,
 }
 
 /// `409` of a change of a library item made against a revision it no longer has

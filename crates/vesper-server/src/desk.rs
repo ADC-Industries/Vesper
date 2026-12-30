@@ -180,6 +180,7 @@ impl Host for DeskHost {
                 .filter(|t| !t.trim().is_empty());
             let transcripts = crate::transcripts::languages_kept(&lib, &id);
             Some(LibraryItem {
+                in_cloud: lib.is_archived(&id),
                 id,
                 title,
                 transcripts,
@@ -190,6 +191,13 @@ impl Host for DeskHost {
 
     fn library_rescan(&self) -> bool {
         self.library().is_some_and(|l| l.rescan())
+    }
+
+    fn library_bring_back(&self, id: &str) -> Result<(), String> {
+        let sh = self.server.upgrade().ok_or("the server is stopping")?;
+        self.open_library()?;
+        sh.library.bring_first(&[id.to_string()]);
+        Ok(())
     }
 
     fn library_set_title(&self, id: &str, title: &str) -> Result<(), String> {

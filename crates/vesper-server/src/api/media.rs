@@ -165,6 +165,7 @@ async fn media_bin(
                         .unwrap_or_else(|| d.content.asset_name(it.trigger.asset)),
                     kind: asset.map(|a| a.kind).unwrap_or(MediaKind::Unknown),
                     asset: it.trigger.asset,
+                    percent: percent(&d.content, it.trigger.asset),
                     availability: crate::codex::relink::availability(&d.content, it.trigger.asset)
                         .0,
                     enabled: it.enabled,
@@ -249,6 +250,24 @@ pub(crate) fn placeholder_thumbnail(kind: MediaKind, width: u32) -> image::RgbIm
     img
 }
 
+/// How much of a library file on its way here has come.
+fn percent(c: &crate::codex::data::CollectionContent, asset: MediaAssetId) -> Option<u8> {
+    match &c.assets.get(&asset)?.location {
+        model::AssetLocation::Library { id, .. } => c.library.percent(id),
+        _ => None,
+    }
+}
+
+/// The picture kept of a library file that isn't on this server.
+fn kept_thumbnail(sh: &crate::Shared, asset: &model::MediaAsset) -> Option<Vec<u8>> {
+    use crate::codex::blobs;
+    let model::AssetLocation::Library { sha256, .. } = &asset.location else {
+        return None;
+    };
+    let dir = sh.codex().layout.codex();
+    std::fs::read(blobs::thumb_path(&dir, sha256, blobs::THUMB_WIDTH)).ok()
+}
+
 async fn media_thumbnail(
     State(app): State<AppState>,
     Path(id): Path<String>,
@@ -267,7 +286,20 @@ async fn media_thumbnail(
     })?;
     let kind = asset.kind;
     let path = if matches!(kind, MediaKind::Image | MediaKind::Video) {
-        match d.content.asset_path(id) {
+        let path = d.content.asset_path(id);
+        if path.is_err()
+            && let Some(jpeg) = kept_thumbnail(&app.shared, asset)
+        {
+            return Ok((
+                [
+                    (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
+                    (header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg")),
+                ],
+                Body::from(jpeg),
+            )
+                .into_response());
+        }
+        match path {
             Ok(p) => Some(p),
             Err(e) if kind == MediaKind::Image => return Err(err(ErrorCode::NotFound, e)),
             // A missing video gets the placeholder.

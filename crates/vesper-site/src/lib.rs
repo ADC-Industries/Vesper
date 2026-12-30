@@ -290,6 +290,9 @@ struct Stored {
     /// Storage transfers are not paused by themselves during a service ([`auto_hold`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     auto_pause_off: bool,
+    /// The pause made for a service, still on: since when, and when it lifts by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto_pause: Option<(u64, u64)>,
 }
 
 fn yes() -> bool {
@@ -332,6 +335,7 @@ impl Default for Stored {
             set_up: false,
             setup_holder: None,
             auto_pause_off: false,
+            auto_pause: None,
             pcs: BTreeMap::new(),
             last_seen: BTreeMap::new(),
             member: None,
@@ -800,6 +804,7 @@ impl Site {
         }
         let audit_file = machine.join("site-audit.jsonl");
         trim_audit(&audit_file);
+        let auto_hold = auto_hold::AutoHold::of(stored.auto_pause);
         Ok(Arc::new_cyclic(|me| Site {
             me: me.clone(),
             cfg,
@@ -850,7 +855,7 @@ impl Site {
             pairings: Mutex::new(pairing::Pairings::default()),
             relay_code: Mutex::new(pairing::RelayCode::default()),
             relay_fetch: Mutex::new(()),
-            auto_hold: Mutex::default(),
+            auto_hold: Mutex::new(auto_hold),
             restore_drive: Mutex::default(),
             restore_looks: Default::default(),
             coded_approvals: Mutex::new(()),

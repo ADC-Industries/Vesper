@@ -1270,10 +1270,16 @@ impl Actor {
         if assets.is_empty() {
             return;
         }
+        let here = self.shared.codex_is_host();
         for name in crate::codex::mirror::want(&*self.shared, &assets) {
+            let (from, to) = if here && self.shared.library.cloud.active() {
+                ("coming from the cloud", "")
+            } else {
+                ("still copying", " to this box")
+            };
             self.shared.notice_keyed(
                 NoticeLevel::Warning,
-                format!("“{name}” is still copying to this box: it plays once it is here (trigger it again then)"),
+                format!("“{name}” is {from}{to}: it plays once it is here (trigger it again then)"),
                 Some(format!("copying:{name}")),
             );
         }

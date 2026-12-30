@@ -968,6 +968,9 @@ impl Cantor {
                         "a recording is being made: stop the recording before the soundcheck",
                     ));
                 }
+                if let Some(name) = body["name"].as_str() {
+                    self.needs_sound(name)?;
+                }
             }
             // Nor a recording during a soundcheck (it would take the recording played back).
             "record_start" => {

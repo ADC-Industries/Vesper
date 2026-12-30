@@ -87,6 +87,13 @@ impl Server for Shared {
     fn in_use(&self) -> super::InUse {
         in_use(self)
     }
+    fn nothing_sent(&self) -> bool {
+        let screens = self.switcher.screens();
+        crate::service_on::on(self)
+            || screens.recording
+            || screens.streaming
+            || self.cantor.is_recording()
+    }
     fn playlist_uses(&self) -> Vec<(model::PlaylistId, chrono::NaiveDate)> {
         // (When they were last live, noted since before `playlist_use` was; as local days.)
         let live = self.last_used.times().into_iter().filter_map(|(id, at)| {
@@ -258,6 +265,13 @@ fn in_use(sh: &Shared) -> super::InUse {
             .map(|m| m.asset)
             .collect(),
         props: state.props.clone(),
+        items: (sh.cantor.soundcheck())
+            .and_then(|name| {
+                let path = crate::cantor::recordings::library_path(&name);
+                sh.library.server()?.id_of(&path)
+            })
+            .into_iter()
+            .collect(),
         ..Default::default()
     };
     // (The position: the slide `next` goes on from, kept across clears.)

@@ -335,6 +335,10 @@ impl Host for RemoteHost {
         self.ask(ask::RESCAN, &(), ASK_LONG).unwrap_or(false)
     }
 
+    fn library_bring_back(&self, id: &str) -> Result<(), String> {
+        self.ask(ask::BRING, &id, ASK)
+    }
+
     fn library_set_title(&self, id: &str, title: &str) -> Result<(), String> {
         let (id, text) = (id.into(), title.into());
         self.ask(ask::TITLE, &Item { id, text }, ASK_LONG)

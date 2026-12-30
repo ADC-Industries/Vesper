@@ -2451,21 +2451,25 @@ pub fn collection_boxes(
     out
 }
 
-/// The Codex's media files a collection's assets use (library items, managed files of the
-/// old store), once each.
-fn media_files(c: &CollectionContent) -> Vec<PathBuf> {
+/// The bytes of the Codex's media files a collection's assets use (library items, wherever
+/// their files are, and managed files of the old store), each once.
+fn media_bytes(c: &CollectionContent) -> u64 {
     let mut seen = HashSet::new();
     c.assets
         .values()
         .filter_map(|a| match &a.location {
             AssetLocation::Managed { sha256, extension } => {
-                Some(c.media_dir.join(format!("{sha256}.{extension}")))
+                let p = c.media_dir.join(format!("{sha256}.{extension}"));
+                let bytes = std::fs::metadata(&p).ok()?.len();
+                seen.insert(p).then_some(bytes)
             }
-            AssetLocation::Library { id, .. } => c.library.resolve(id).ok(),
+            AssetLocation::Library { id, .. } => {
+                let f = c.library.item(id)?;
+                seen.insert(f.path).then_some(f.size)
+            }
             _ => None,
         })
-        .filter(|p| seen.insert(p.clone()))
-        .collect()
+        .sum()
 }
 
 /// A collection's summary (reads sizes from disk: call off the async threads, or through
@@ -2474,11 +2478,6 @@ pub fn summary(sh: &Shared, id: CollectionId) -> Option<CollectionSummary> {
     let codex = sh.codex();
     let loaded = codex.collection(id)?;
     let content = sh.collection_content(id)?;
-    let media_bytes = media_files(&content)
-        .iter()
-        .filter_map(|p| std::fs::metadata(p).ok())
-        .map(|m| m.len())
-        .sum();
     Some(CollectionSummary {
         revision: revision(&loaded.collection),
         collection: loaded.collection.clone(),
@@ -2486,7 +2485,7 @@ pub fn summary(sh: &Shared, id: CollectionId) -> Option<CollectionSummary> {
         read_only: loaded.too_new,
         counts: counts(&content),
         document_bytes: dir_bytes(&codex.layout.collection(id).join("portable")),
-        media_bytes,
+        media_bytes: media_bytes(&content),
         boxes: collection_boxes(sh, id, &boxes(sh)),
     })
 }
@@ -2526,11 +2525,7 @@ pub fn deleted_summary(sh: &Shared, id: CollectionId) -> Option<DeletedCollectio
         sh.library().clone(),
         sh.data().content.media_roots.clone(),
     );
-    let media_bytes = media_files(&content)
-        .iter()
-        .filter_map(|p| std::fs::metadata(p).ok())
-        .map(|m| m.len())
-        .sum();
+    let media_bytes = media_bytes(&content);
     Some(DeletedCollection {
         revision: revision(&d.collection),
         collection: d.collection.clone(),

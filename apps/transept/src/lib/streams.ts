@@ -14,6 +14,8 @@ import type { StreamMix,
   TranseptFormat,
   TranseptHealth,
   TranseptIngestStatus,
+  TranseptInputEntry,
+  TranseptIsoStatus,
   TranseptRecordingFile,
   TranseptRecordingSettings,
   TranseptRecordingStatus,
@@ -179,6 +181,14 @@ export function cantGoLive(d: TranseptDestination): string | null {
 /** Errors first, then the oldest. */
 export function sortedAlerts(alerts: TranseptAlert[]): TranseptAlert[] {
   return [...alerts].sort((a, b) => (a.level === b.level ? a.sinceMs - b.sinceMs : a.level === "error" ? -1 : b.level === "error" ? 1 : 0));
+}
+
+/** What is recorded on its own: `3 cameras (ISO)`, `2 cameras, 1 other (ISO)`. */
+export function isosText(isos: readonly Pick<TranseptIsoStatus, "input">[]): string {
+  const others = isos.filter((i) => i.input).length;
+  const cams = isos.length - others;
+  const parts = [cams || !others ? `${cams} ${cams === 1 ? "camera" : "cameras"}` : "", others ? (cams ? `${others} other` : `${others} ${others === 1 ? "input" : "inputs"}`) : ""];
+  return `${parts.filter(Boolean).join(", ")} (ISO)`;
 }
 
 /** What an alert is about, for people: the destination's name, or Recording. */
@@ -355,6 +365,9 @@ export interface RecordingForm {
   splitMinutes: string;
   splitMb: string;
   iso: boolean;
+  /** The cameras left out of it, and the other inputs recorded too (IDs). */
+  isoWithout: string[];
+  isoInputs: string[];
   autoRecord: boolean;
   minFreeGb: string;
   /** The vertical version beside the program. */
@@ -373,6 +386,8 @@ export function recordingFormFrom(r: TranseptRecordingSettings): RecordingForm {
     splitMinutes: String(r.splitMinutes),
     splitMb: String(r.splitMb),
     iso: r.iso,
+    isoWithout: r.isoWithout ?? [],
+    isoInputs: r.isoInputs ?? [],
     autoRecord: r.autoRecord,
     minFreeGb: String(r.minFreeGb),
     vertical: r.vertical ?? false,
@@ -412,6 +427,9 @@ export function recordingPayload(f: RecordingForm): TranseptRecordingSettings {
     splitMinutes: whole(f.splitMinutes) ?? 0,
     splitMb: whole(f.splitMb) ?? 0,
     iso: f.iso,
+    // (Sorted: ticked in another order is no change.)
+    ...(f.isoWithout.length ? { isoWithout: [...f.isoWithout].sort() } : {}),
+    ...(f.isoInputs.length ? { isoInputs: [...f.isoInputs].sort() } : {}),
     autoRecord: f.autoRecord,
     minFreeGb: Number(f.minFreeGb.trim()),
     vertical: f.vertical,
@@ -421,13 +439,41 @@ export function recordingPayload(f: RecordingForm): TranseptRecordingSettings {
 export const sameRecording = (a: TranseptRecordingSettings, b: TranseptRecordingSettings): boolean =>
   JSON.stringify(recordingPayload(recordingFormFrom(a))) === JSON.stringify(recordingPayload(recordingFormFrom(b)));
 
+/** The inputs besides cameras that can be recorded on their own: moving pictures. */
+export const recordableInputs = <T extends Pick<TranseptInputEntry, "source">>(inputs: readonly T[]): T[] =>
+  inputs.filter((i) => i.source.kind === "screen" || i.source.kind === "network");
+
+/** `list` with `id` in it or not. */
+export const withId = (list: readonly string[], id: string, on: boolean): string[] => (on ? [...list.filter((x) => x !== id), id] : list.filter((x) => x !== id));
+
+/** How many files of their own the ticks make. */
+export function isoCount(f: Pick<RecordingForm, "iso" | "isoWithout" | "isoInputs">, cameras: readonly { id: string }[], inputs: readonly Pick<TranseptInputEntry, "id" | "source">[]): number {
+  if (!f.iso) return 0;
+  return cameras.filter((c) => !f.isoWithout.includes(c.id)).length + recordableInputs(inputs).filter((i) => f.isoInputs.includes(i.id)).length;
+}
+
+const VERTICAL_1080 = "1080x1920";
+
+/** What an hour of recording takes (bytes), as the server works it out: each file, and all of them. */
+export function hourOfRecording(
+  f: Pick<RecordingForm, "quality" | "vertical">,
+  isos: number,
+  format: TranseptFormat | null | undefined,
+  verticalOn: boolean,
+): { each: number; all: number } {
+  const hour = (of: TranseptFormat | null | undefined) => ((scaledMbps(RECORDING_MBPS[f.quality], of, true) * 1e6 + 160e3) / 8) * 3600;
+  const each = hour(format);
+  const vertical = f.vertical && verticalOn ? hour(format && { ...format, resolution: VERTICAL_1080 }) : 0;
+  return { each, all: each * (1 + isos) + vertical };
+}
+
 /** An example file name: `Transept 2026-12-06 10-30-00.mp4`, with the parts it makes. */
 export function fileNameExample(f: Pick<RecordingForm, "name" | "container" | "iso" | "splitMinutes" | "splitMb">, when = new Date()): string {
   const p = (n: number) => String(n).padStart(2, "0");
   const stamp = `${when.getFullYear()}-${p(when.getMonth() + 1)}-${p(when.getDate())} ${p(when.getHours())}-${p(when.getMinutes())}-${p(when.getSeconds())}`;
   const base = `${f.name.trim() || "Transept"} ${stamp}`;
   let s = `${base}.${f.container}`;
-  if (f.iso) s += `, and ${base} - Cam 1.${f.container} for each camera`;
+  if (f.iso) s += `, and ${base} - Cam 1.${f.container} for each camera ticked`;
   if ((whole(f.splitMinutes) ?? 0) > 0 || (whole(f.splitMb) ?? 0) > 0) s += `; new parts as ${base}-2.${f.container}, …`;
   return s;
 }

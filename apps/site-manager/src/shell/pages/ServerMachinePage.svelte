@@ -1,11 +1,13 @@
 <script lang="ts">
-  // System ▸ Server machine: the site server's own machine as its Vesper Launcher reports
+  // System ▸ Server Status: this server and how its machine is (its GPU, storage and network:
+  // `ServerHardware`), and its programs as its Vesper Launcher reports
   // it (`GET /server-machine`): each product and service with its state and version, and
   // Restart / Update / Uninstall, then what can be installed (admins; each confirmed).
   // Uninstalling the Vesper server itself is only possible in a browser on that machine.
   import { Button, StatusDot } from "@vesper/ui";
-  import { healthLine, platformLabel, productName, stateLabel, stateTone, outcomeText } from "@vesper/client/site";
+  import { detailsLines, healthLine, platformLabel, productName, stateLabel, stateTone, outcomeText } from "@vesper/client/site";
   import type { AppState } from "../app.svelte";
+  import ServerHardware from "./ServerHardware.svelte";
 
   let { app }: { app: AppState } = $props();
   let m = $derived(app.machine);
@@ -16,10 +18,21 @@
 </script>
 
 <div class="st-head">
-  <h1>Server machine</h1>
+  <h1>Server Status</h1>
   {#if l}<span class="sub">{l.machineName} · {platformLabel(l.platform)} · Launcher {l.launcherVersion}</span>{/if}
 </div>
 
+<section class="st-card" data-testid="status-server">
+  <h2>This server</h2>
+  {#if app.details}
+    {#each detailsLines(app.details) as line, i (i)}<span class:st-strong={i === 0}>{line}</span>{/each}
+  {:else}
+    <span class="st-empty">Reading…</span>
+  {/if}
+  {#if l}<span class="st-meta" data-testid="machine-health">{healthLine(l.health)}</span>{/if}
+</section>
+
+<h2 class="st-section">Programs</h2>
 {#if m.problem}
   <p class="st-problem">{m.problem}</p>
 {:else if st && !st.reachable}
@@ -32,7 +45,6 @@
 {/if}
 
 {#if l}
-  <span class="st-meta" data-testid="machine-health">{healthLine(l.health)}</span>
   <div class="st-table-wrap">
     <table class="st" data-testid="machine-products">
       <thead><tr><th>Product</th><th>State</th><th>Version</th><th aria-label="Actions"></th></tr></thead>
@@ -86,8 +98,11 @@
       {/each}
     </div>
   {/if}
-  <p class="st-note">Actions go to the Launcher on the server machine; installs and updates take a few minutes, and this list shows how they went. Other machines' updates are on the Updates page.</p>
+  <p class="st-note">Actions go to the Launcher on the server machine; installs and updates take a few minutes, and this list shows how they went. Other machines are under Devices.</p>
 {/if}
+
+<h2 class="st-section">The machine</h2>
+<ServerHardware {app} />
 
 <style>
   .why {

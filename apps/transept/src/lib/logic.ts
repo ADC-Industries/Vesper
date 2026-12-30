@@ -54,8 +54,8 @@ export type MainState =
   | { kind: "notAllowed"; signIn: boolean }
   /** The setting is off on this server: an admin can turn it on. */
   | { kind: "off"; canTurnOn: boolean }
-  /** On: the pages (`problem`: why the engine doesn't run). */
-  | { kind: "on"; problem: string | null };
+  /** On: the pages (`problem`: why the engine doesn't run; `starting`: it is about to). */
+  | { kind: "on"; problem: string | null; starting: boolean };
 
 export function mainState(opts: {
   capabilities: readonly string[];
@@ -67,7 +67,17 @@ export function mainState(opts: {
   if (opts.role === "viewer") return { kind: "notAllowed", signIn: opts.access === "users" };
   if (!opts.status) return { kind: "loading" };
   if (!opts.status.enabled) return { kind: "off", canTurnOn: opts.role === "admin" };
-  return { kind: "on", problem: opts.status.running ? null : (opts.status.problem ?? "The switcher engine isn't running.") };
+  const { running, problem } = opts.status;
+  return { kind: "on", problem: running ? null : (problem ?? null), starting: !running && !problem };
+}
+
+/**
+ * Why nothing can be switched now, as the grey buttons' tooltip (null: it can). Only the engine
+ * counts: a camera that is missing, or a connection being made again, greys nothing.
+ */
+export function cantSwitch(t: Pick<TranseptStatus, "enabled" | "problem" | "switcher"> | null | undefined): string | null {
+  if (!t || t.switcher) return null;
+  return t.enabled && !t.problem ? "The switcher is starting" : "The switcher isn't running";
 }
 
 const HEIGHTS: Record<TranseptResolution, string> = {

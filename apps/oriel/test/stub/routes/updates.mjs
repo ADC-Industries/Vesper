@@ -1,6 +1,6 @@
 // The updates' stub routes (G10; see server.mjs's header for the interface): the site's
 // update channel and three machines' Vesper Launchers. "Booth A" (this stub, the site's server)
-// has an update available, "Chapel Box" (a display box) was updated and can roll back, "Lobby PC"
+// has an update available; a machine's id is its PC's in site.mjs; "Chapel Box" (a display box) was updated and can roll back, "Lobby PC"
 // (Windows) is offline after an update that rolled back by itself. Names are made up; key IDs
 // and hashes are synthetic.
 //
@@ -98,7 +98,7 @@ function initial() {
       },
       {
         report: {
-          machineId: "m-chapel",
+          machineId: "6d6f636b-0000-4000-8000-000000000003",
           machineName: "Chapel Box",
           launcherVersion: "0.1.0",
           platform: "linux-x86_64",
@@ -129,7 +129,7 @@ function initial() {
       },
       {
         report: {
-          machineId: "m-lobby",
+          machineId: "6d6f636b-0000-4000-8000-000000000004",
           machineName: "Lobby PC",
           launcherVersion: "0.1.0",
           platform: "windows-x86_64",

@@ -766,6 +766,57 @@ fn a_media_only_change_redraws_nothing_and_its_file_is_in_the_bundle() {
     assert_eq!(print(&new), print(&s.data));
 }
 
+/// A file that comes and goes while the check looks (copied into the library, deleted with its
+/// folder) is no difference, in either look; a document missing on the way still is.
+#[test]
+fn a_file_arriving_during_the_check_is_no_difference() {
+    let mut r = Rng(12);
+    let dir = Folder::new();
+    let s = show(&dir.0, &mut r, 10);
+    let mut st = ShowState::initial(&s.data, None);
+    let content = &s.data.content;
+    let (asset, file) = (content.assets.values())
+        .filter(|a| a.kind == model::MediaKind::Image)
+        .find_map(|a| Some((a.id, content.asset_path(a.id).ok()?)))
+        .unwrap();
+    st.trigger_media(&s.data, asset, None, None).unwrap();
+    let pass = Pass {
+        data: Arc::new(s.data.clone()),
+        state: st,
+        programme: Default::default(),
+        clock: Clock::now(),
+    };
+    assert_eq!(pass.check(&mut Trip::default(), &mut |_| {}), []);
+
+    // It arrives and is gone again, each between the bundle and the plans.
+    std::fs::remove_file(&file).unwrap();
+    let mut looks = 0;
+    let bad = pass.check(&mut Trip::default(), &mut |_| {
+        looks += 1;
+        match looks {
+            1 => std::fs::write(&file, b"x").unwrap(),
+            2 => std::fs::remove_file(&file).unwrap(),
+            _ => {}
+        }
+    });
+    assert_eq!((bad, looks), (Vec::new(), 3));
+
+    // Not blind: the wrong file and a document left out are told, whatever files do.
+    std::fs::write(&file, b"x").unwrap();
+    let bad = pass.check(&mut Trip::default(), &mut |d| {
+        Arc::make_mut(&mut d.content).timers = Default::default();
+        d.screens.pop();
+    });
+    assert!(!bad.is_empty());
+    let bad = pass.check(&mut Trip::default(), &mut |d| {
+        let c = Arc::make_mut(&mut d.content);
+        let mut paths = (**c.paths.as_ref().unwrap()).clone();
+        paths.insert(asset, Err("not here".into()));
+        c.paths = Some(Arc::new(paths));
+    });
+    assert!(bad.iter().any(|(k, _)| k == "play/media"), "{bad:?}");
+}
+
 /// A state with something in every field, written down and read back.
 #[test]
 fn a_full_state_is_the_same_once_read_back() {

@@ -455,7 +455,7 @@ impl Site {
             }
         }
         // Machines asking off site to join, and their requests ending: listed in (and taken
-        // off) Vesper Site Manager ▸ PCs before clients are told to read it again.
+        // off) Vesper Site Manager ▸ Devices before clients are told to read it again.
         for (entry, e) in entries.iter().zip(out.iter_mut()) {
             if let Some((token, fp, name, tags)) = events::join_waiting(entry)
                 && let Some(n) = self.offsite_asked(token, fp, name, tags, entry.at)

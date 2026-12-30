@@ -99,11 +99,11 @@ describe("Site Manager in a browser", () => {
   it("as the site's admin without pairing in a browser on the server machine", async () => {
     const asked = server({ local: true });
     app = new AppState(ORIGIN, 60_000);
-    await app.boot("#/pcs");
+    await app.boot("#/devices");
     expect(app.phase).toBe("ready");
     expect(app.local).toBe(true);
     expect(app.link.pairing).toBeNull();
-    expect(app.page).toBe("pcs");
+    expect(app.page).toBe("devices");
     // Never a pairing request, and no key sent.
     expect(asked.some((a) => a.path === "/pair")).toBe(false);
     expect(asked.every((a) => a.auth === null)).toBe(true);
@@ -162,15 +162,15 @@ describe("Site Manager's pages", () => {
 
   it("are in three groups, each at its own address", () => {
     expect(NAV.map((g) => g.name)).toEqual(["Site", "Library", "System"]);
-    expect(NAV[0]!.items.map((i) => i.id)).toEqual(["overview", "setup", "devices", "pcs", "codes", "join", "users", "security"]);
+    expect(NAV[0]!.items.map((i) => i.id)).toEqual(["overview", "setup", "devices", "users", "security"]);
     expect(NAV[1]!.items.map((i) => i.id)).toEqual(["codex", "collections", "backups", "cloud"]);
-    expect(NAV[2]!.items.map((i) => i.id)).toEqual(["updates", "remote", "machine", "outputs", "hardware", "logs"]);
+    expect(NAV[2]!.items.map((i) => i.id)).toEqual(["machine", "remote", "outputs", "logs"]);
     for (const g of NAV) for (const i of g.items) expect(pageFromHash(hashOf(i.id))).toBe(i.id);
     expect(pageFromHash("")).toBeNull();
     expect(pageFromHash("#/")).toBeNull();
     expect(pageFromHash("#/nope")).toBeNull();
-    expect(pageFromHash("#/pcs/extra")).toBe("pcs");
-    expect(pageName("hardware")).toBe("Storage, GPU & network");
+    expect(pageFromHash("#/devices/extra")).toBe("devices");
+    expect(pageName("machine")).toBe("Server Status");
   });
 
   it("list Setup only while the site isn't set up", () => {
@@ -180,8 +180,8 @@ describe("Site Manager's pages", () => {
   });
 
   it("show a page only where the server has it", () => {
-    const old = ids(facts({ has: (c) => c !== "codex" && c !== "updates" }));
-    for (const p of ["codex", "collections", "backups", "updates"]) expect(old).not.toContain(p);
+    const old = ids(facts({ has: (c) => c !== "codex" }));
+    for (const p of ["codex", "collections", "backups"]) expect(old).not.toContain(p);
     expect(old).toContain("machine");
     // A server in another server's site: the copies and remote access are that server's.
     const member = ids(facts({ siteServer: false }));
@@ -198,7 +198,7 @@ describe("Site Manager's pages", () => {
     expect(startPage(null, facts({ setup: "held" }))).toBe("setup");
     expect(startPage(null, facts())).toBe("overview");
     expect(startPage("setup", facts())).toBe("overview");
-    expect(startPage("updates", facts({ has: () => false }))).toBe("overview");
+    expect(startPage("codex", facts({ has: () => false }))).toBe("overview");
   });
 });
 
@@ -209,7 +209,7 @@ describe("the desktop app", () => {
     const connect = vi.spyOn(app.link, "connect").mockResolvedValue(undefined as never);
     await app.boot();
     expect(app.phase).toBe("connect");
-    expect(await app.followLink("vesper-site-manager://updates?server=192.0.2.10:5555")).toBe(true);
+    expect(await app.followLink("vesper-site-manager://devices?server=192.0.2.10:5555")).toBe(true);
     expect(connect).toHaveBeenCalledWith("192.0.2.10:5555", true);
     expect(await app.followLink("vesper-oriel://open")).toBe(false);
     app.stop();

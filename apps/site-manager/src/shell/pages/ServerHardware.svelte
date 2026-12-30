@@ -1,10 +1,9 @@
 <script lang="ts">
-  // System ▸ Storage, GPU & network: this Vesper (`GET /server/details`, the Launcher's
-  // health), its machine as the server reports it (`GET /server/machine`, admins): the GPU it
+  // Server Status ▸ the machine: this Vesper (`GET /server/details`), its machine as the server
+  // reports it (`GET /server/machine`, admins): the GPU it
   // renders on and video decoding, each volume holding its folders, the interfaces and the
   // ports; and the Codex's storage (`GET /codex/storage`).
   import { formatBytes } from "../../lib/format";
-  import { detailsLines, healthLine } from "@vesper/client/site";
   import { StatusDot } from "@vesper/ui";
   import type { AppState } from "../app.svelte";
   import { bindText, folderText, gpuLines, portText, shownInterfaces, volumeUse } from "../status";
@@ -12,22 +11,9 @@
   let { app }: { app: AppState } = $props();
   let d = $derived(app.details);
   let st = $derived(app.site.storage);
-  let health = $derived(app.machine.status?.launcher?.health ?? null);
   let m = $derived(app.machineDetails);
   let s = $derived(app.site.status);
 </script>
-
-<div class="st-head"><h1>Storage, GPU & network</h1></div>
-
-<section class="st-card" data-testid="status-server">
-  <h2>This server</h2>
-  {#if d}
-    {#each detailsLines(d) as line, i (i)}<span class:st-strong={i === 0}>{line}</span>{/each}
-  {:else}
-    <span class="st-empty">Reading…</span>
-  {/if}
-  {#if health}<span class="st-meta">{healthLine(health)}</span>{/if}
-</section>
 
 {#if app.machineProblem && !m}
   <p class="st-problem" data-testid="status-machine-problem">Couldn't read the machine's details: {app.machineProblem}</p>

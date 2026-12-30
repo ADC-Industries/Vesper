@@ -29,6 +29,10 @@ asset: MediaAssetId,
  */
 availability: MediaAvailability, 
 /**
+ * How much of a file on its way here (`copying`) has come, percent.
+ */
+percent?: number, 
+/**
  * Disabled items stay in the bin but should not be triggered.
  */
 enabled: boolean, 

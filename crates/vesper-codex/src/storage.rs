@@ -297,7 +297,9 @@ pub fn report(sh: &Shared, entries: &[TrashEntry]) -> CodexStorage {
         let missing = content
             .assets
             .keys()
-            .filter(|a| content.asset_path(**a).is_err())
+            .filter(|a| {
+                super::relink::availability(&content, **a).0 == protocol::MediaAvailability::Missing
+            })
             .count() as u32;
         collections.push(CollectionStorage {
             collection: id,

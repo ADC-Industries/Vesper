@@ -41,12 +41,26 @@ export interface RunStep {
   details?: string;
 }
 
+/** An app the server on this PC goes without for now (`run.missing`). */
+export interface MissingApp {
+  key: string;
+  product: string;
+  name: string;
+  what: string;
+  /** Why it isn't here and what happens next. */
+  note: string;
+  /** "Install now" was chosen, and it is under way. */
+  installing: boolean;
+}
+
 /** The run under way (installs and removals the setup asked for). */
 export interface RunView {
   state: string;
   products?: ProductProgress[];
   steps?: RunStep[];
   notes?: string[];
+  /** The apps the server here goes without for now. */
+  missing?: MissingApp[];
   at?: string | null;
   /** A restore from Google Drive waits for the person to sign in there. */
   google?: { url: string; busy: boolean; problem?: string } | null;

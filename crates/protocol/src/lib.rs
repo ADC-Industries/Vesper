@@ -49,6 +49,7 @@ pub mod bindings;
 pub mod cantor;
 pub mod cantor_voice;
 pub mod cloud_backup;
+pub mod cloud_library;
 pub mod cloud_restore;
 pub mod codex;
 pub mod command;
@@ -115,6 +116,7 @@ pub use cantor::{
 };
 pub use cantor_voice::*;
 pub use cloud_backup::*;
+pub use cloud_library::*;
 pub use cloud_restore::*;
 pub use codex::*;
 pub use command::*;

@@ -65,6 +65,35 @@ impl Cantor {
         desk.is_some_and(|d| is_recording(&d.console.state()))
     }
 
+    /// The recording the soundcheck plays now.
+    pub fn soundcheck(&self) -> Option<String> {
+        let desk = lock(&self.inner).desk.clone()?;
+        let state = desk.console.state();
+        state["soundcheck"]["name"].as_str().map(str::to_string)
+    }
+
+    /// A soundcheck with recording `name` needs its sound here: asked back when it is only in
+    /// the cloud, and refused until it has come.
+    pub(super) fn needs_sound(&self, name: &str) -> Result<(), ApiError> {
+        let items = self.host().library_items(&[library_path(name)]);
+        let Some(item) = items.into_iter().flatten().flatten().next() else {
+            return Ok(());
+        };
+        if !item.in_cloud {
+            return Ok(());
+        }
+        let back = self.host().library_bring_back(&item.id);
+        Err(ApiError::new(
+            ErrorCode::Conflict,
+            match back {
+                Ok(()) => format!(
+                    "\"{name}\" is in the cloud. It is on its way back: start the soundcheck again once it is here"
+                ),
+                Err(e) => format!("\"{name}\" is in the cloud and can't come back now: {e}"),
+            },
+        ))
+    }
+
     /// The desk's recordings, newest first, the one being made first (`problem` while the desk
     /// doesn't run), with the media library's titles and ids.
     pub fn recordings(&self) -> CantorRecordings {
@@ -170,6 +199,7 @@ impl Cantor {
             }
             r.library_id = Some(item.id);
             r.transcripts = item.transcripts;
+            r.in_cloud = item.in_cloud;
         }
         true
     }
@@ -376,7 +406,7 @@ fn find(c: &Console, name: &str) -> Result<Found, ApiError> {
 }
 
 /// A recording's library path: its folder in the library's `Recordings/`.
-fn library_path(name: &str) -> String {
+pub fn library_path(name: &str) -> String {
     format!("{}/{name}", idn_library::recording::FOLDER)
 }
 
@@ -416,6 +446,7 @@ fn from_facts(
         growing: facts["growing"].as_bool().unwrap_or(false),
         peaks: false,
         library_id: None,
+        in_cloud: false,
         transcripts: Vec::new(),
         markers: Vec::new(),
     }

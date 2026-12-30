@@ -374,3 +374,54 @@ async fn a_part_that_hangs_is_a_warning() {
         )]
     );
 }
+
+#[test]
+fn media_in_the_cloud_is_said_with_how_much_and_whether_it_can_come() {
+    let dir = std::env::temp_dir().join(format!("ready-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(dir.join("portable")).unwrap();
+    let d = ShowData::load(&dir).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let one = PlaylistItemMedia {
+        id: Default::default(),
+        state: PlaylistMediaState::Waiting,
+        files: 3,
+        here: 0,
+        missing: 0,
+        progress: 0.0,
+    };
+    let say = |cloud: CloudFiles| {
+        let found = media_findings(&d, &[], std::slice::from_ref(&one), &cloud);
+        let s: Vec<(ReadySeverity, String)> =
+            found.into_iter().map(|f| (f.severity, f.text)).collect();
+        s
+    };
+    let videos = |n, storage_silent| CloudFiles {
+        videos: n,
+        storage_silent,
+        ..CloudFiles::default()
+    };
+    assert_eq!(
+        say(videos(3, false)),
+        [(
+            ReadySeverity::Warning,
+            "3 videos are still coming from the cloud.".to_string()
+        )]
+    );
+    let silent = say(videos(1, true));
+    assert_eq!(silent[0].0, ReadySeverity::Problem);
+    assert!(
+        silent[0]
+            .1
+            .starts_with("1 video is only in the cloud, and the storage there doesn't answer"),
+        "{silent:?}"
+    );
+    let unneeded = say(videos(0, true));
+    assert_eq!(unneeded[0].0, ReadySeverity::Warning);
+    assert!(unneeded[0].1.contains("doesn't need it"), "{unneeded:?}");
+    let mixed = CloudFiles {
+        videos: 1,
+        pictures: 1,
+        ..CloudFiles::default()
+    };
+    assert_eq!(mixed.words().as_deref(), Some("2 files"));
+}

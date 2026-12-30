@@ -325,7 +325,14 @@ pub fn status(a: &StatusArgs, out: &mut dyn Write) -> anyhow::Result<StatusJson>
             })
             .collect(),
         admin_url: ov["adminUrl"].as_str().map(str::to_string),
-        notes: serde_json::from_value(ov["run"]["notes"].clone()).unwrap_or_default(),
+        notes: {
+            let run = &ov["run"];
+            let mut notes: Vec<String> =
+                serde_json::from_value(run["notes"].clone()).unwrap_or_default();
+            let missing = run["missing"].as_array().into_iter().flatten();
+            notes.extend(missing.filter_map(|m| Some(m["note"].as_str()?.to_string())));
+            notes
+        },
     };
     if a.json {
         writeln!(out, "{}", serde_json::to_string(&s)?)?;
@@ -642,7 +649,7 @@ pub fn join(a: &JoinArgs, out: &mut dyn Write) -> anyhow::Result<()> {
                 if !said {
                     writeln!(
                         out,
-                        "Waiting for an admin to approve \"Vesper Launcher – {}\" in Vesper Site Manager ▸ PCs at {}…",
+                        "Waiting for an admin to approve \"Vesper Launcher – {}\" in Vesper Site Manager ▸ Devices at {}…",
                         v["machineName"].as_str().unwrap_or_default(),
                         j["serverName"].as_str().unwrap_or_default()
                     )?;

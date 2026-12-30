@@ -1,12 +1,15 @@
 <script lang="ts">
   // The bottom bin's Media tab: the chosen bin's files as a grid or a list, in the operator's
-  // order (the sort button, listSort.ts; the bin's stored order isn't used) and filtered.
+  // order (the sort button, listSort.ts; the bin's stored order isn't used) and filtered. A video's
+  // (and a sound's) menu has its Transcript….
   import Plus from "lucide-svelte/icons/plus";
   import ArrowDown from "lucide-svelte/icons/arrow-down";
   import LayoutGrid from "lucide-svelte/icons/layout-grid";
   import List from "lucide-svelte/icons/list";
   import ListFilter from "lucide-svelte/icons/list-filter";
   import Alert from "lucide-svelte/icons/triangle-alert";
+  import Cloud from "lucide-svelte/icons/cloud";
+  import CloudDownload from "lucide-svelte/icons/cloud-download";
   import Film from "lucide-svelte/icons/film";
   import Music from "lucide-svelte/icons/music";
   import ImageIcon from "lucide-svelte/icons/image";
@@ -22,6 +25,7 @@
   import { drag } from "../../dnd.svelte";
   import { mediaDrops } from "./slideActions";
   import { shell } from "../../state/shell.svelte";
+  import { transcripts } from "../../state/transcripts.svelte";
   import { libraryPage } from "../../state/library.svelte";
   import SortControl from "../../components/SortControl.svelte";
   import { binTimes, sortBinItems, timeNote } from "../../listSort";
@@ -86,6 +90,13 @@
     drag.press(e, { kind: "media", id: it.asset, name: it.name }, mediaDrops);
   }
 
+  /** What a file not on the server yet says of itself (null: it is here, or missing). */
+  function away(it: MediaBinItemInfo): string | null {
+    if (it.availability === "cloud") return "In the cloud: it comes back when it is used";
+    if (it.availability === "copying") return it.percent != null ? `Coming to the server: ${it.percent}%` : "Waiting to come to the server";
+    return null;
+  }
+
   function trigger(it: MediaBinItemInfo) {
     // A drag released (or cancelled with Esc) over the tile it started on clicks it: not a pick.
     if (drag.consumeClick()) return;
@@ -101,6 +112,19 @@
     }
     if (it.kind === "video") showView.transportTarget = "video";
     void session.run({ type: "triggerMedia", asset: it.asset });
+  }
+
+  /** Right-click: the transcript of what has sound (a still has no menu). */
+  function itemMenu(e: MouseEvent, it: MediaBinItemInfo) {
+    if (!["video", "audio"].includes(it.kind) || it.availability === "missing" || !transcripts.offered) return;
+    e.preventDefault();
+    e.stopPropagation();
+    shell.popover = null;
+    shell.contextMenu = {
+      x: e.clientX,
+      y: e.clientY,
+      items: [{ type: "item", id: "transcript", label: "Transcript…", run: () => void transcripts.open(it.asset, it.name) }],
+    };
   }
 
   function isLive(it: MediaBinItemInfo): boolean {
@@ -135,16 +159,22 @@
               class:disabled={!it.enabled}
               onclick={() => trigger(it)}
               onpointerdown={(e) => cueDrag(e, it)}
-              title={`${it.name}${it.availability === "missing" ? " (missing on the server)" : ""} · drag onto a slide to add a media cue`}
+              oncontextmenu={(e) => itemMenu(e, it)}
+              title={`${it.name}${it.availability === "missing" ? " (missing on the server)" : ""}${away(it) ? ` · ${away(it)}` : ""} · drag onto a slide to add a media cue`}
               aria-current={isLive(it) ? "true" : undefined}
             >
               <span class="thumb">
-                {#if it.availability === "online"}
-                  {#key thumbW}
-                    <img alt="" draggable="false" decoding="async" {@attach (n: HTMLImageElement) => lazyImg(n, conn.rest.mediaThumbnailUrl(it.asset, thumbW))} />
+                {#if it.availability !== "online"}<span class="ph"><Icon size={26} strokeWidth={1.4} /></span>{/if}
+                {#if it.availability !== "missing"}
+                  <!-- (One not on the server has the picture kept of it, or none: the icon shows then.) -->
+                  {#key `${thumbW} ${it.availability === "online"}`}
+                    <img alt="" draggable="false" decoding="async" onerror={(e) => (e.currentTarget as HTMLImageElement).remove()} {@attach (n: HTMLImageElement) => lazyImg(n, conn.rest.mediaThumbnailUrl(it.asset, thumbW))} />
                   {/key}
-                {:else}
-                  <span class="ph"><Icon size={26} strokeWidth={1.4} /></span>
+                {/if}
+                {#if away(it)}
+                  <span class="away" role="img" aria-label={away(it)} data-testid="bin-away">
+                    {#if it.availability === "cloud"}<Cloud size={14} />{:else}<CloudDownload size={14} />{#if it.percent != null}{it.percent}%{/if}{/if}
+                  </span>
                 {/if}
                 {#if it.availability === "missing"}<span class="warn" title="Missing"><Alert size={15} /></span>{/if}
                 {#if it.kind !== "image"}<span class="kind"><Icon size={12} /></span>{/if}
@@ -165,12 +195,16 @@
               class:live={isLive(it)}
               onclick={() => trigger(it)}
               onpointerdown={(e) => cueDrag(e, it)}
+              oncontextmenu={(e) => itemMenu(e, it)}
             >
               <Icon size={14} />
               <span class="name">{it.name}</span>
               {#if when(it)}<span class="k" data-testid="row-time">{when(it)}</span>{/if}
               <span class="k">{it.kind}</span>
               {#if it.duration != null}<span class="k">{formatTime(it.duration)}</span>{/if}
+              {#if away(it)}
+                <span class="k awayrow" role="img" aria-label={away(it)} title={away(it)}>{#if it.availability === "cloud"}<Cloud size={14} />{:else}<CloudDownload size={14} />{#if it.percent != null}{it.percent}%{/if}{/if}</span>
+              {/if}
               {#if it.availability === "missing"}<span class="warn"><Alert size={14} /></span>{/if}
             </button>
           {/each}
@@ -255,6 +289,25 @@
     display: grid;
     place-items: center;
     color: var(--text-disabled);
+  }
+  .away {
+    position: absolute;
+    top: 4px;
+    left: 4px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 5px;
+    border-radius: 3px;
+    background: rgba(0, 0, 0, 0.72);
+    color: #fff;
+    font-size: var(--fs-xs);
+    font-variant-numeric: tabular-nums;
+  }
+  .awayrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
   }
   .cell:hover .thumb {
     border-color: var(--line-strong);

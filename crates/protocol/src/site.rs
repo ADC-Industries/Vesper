@@ -73,7 +73,7 @@ pub fn site_discovery_address(typed: &str) -> Result<String, String> {
 pub fn leave_elsewhere_message(server: &str) -> String {
     format!(
         "this server isn't the site's server: leave through the site's server (the machine at \
-         {server}), or an admin removes this PC in Vesper Site Manager ▸ PCs there"
+         {server}), or an admin removes this PC in Vesper Site Manager ▸ Devices there"
     )
 }
 
@@ -822,6 +822,11 @@ pub struct SiteDevice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub idn_compat: Option<IdnCompat>,
+    /// The PC of the site this machine is ([`crate::SitePc::id`]): it joined the site's link at
+    /// its Vesper Launcher's pairing. Absent: not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pc: Option<String>,
     /// Its link to the site's server, while it is reached over IDN's site link (IDN's
     /// `link.online`: speed, loss, round trip, "slow", the last link test). Absent: not on
     /// the link now.

@@ -164,16 +164,17 @@ pub fn availability(
     match c.asset_path(id) {
         Ok(_) => (MediaAvailability::Online, None),
         Err(e) => {
-            // A show box: in the site's library, not on this box yet.
-            let copying = c.assets.get(&id).is_some_and(|a| match &a.location {
-                AssetLocation::Library { id, .. } => c.library.copying(id),
-                _ => false,
+            // In the site's library, not on this box yet.
+            let item = c.assets.get(&id).and_then(|a| match &a.location {
+                AssetLocation::Library { id, .. } => Some(id),
+                _ => None,
             });
-            if copying {
-                (MediaAvailability::Copying, Some(e))
-            } else {
-                (MediaAvailability::Missing, Some(e))
-            }
+            let state = match item {
+                Some(id) if c.library.in_cloud(id) => MediaAvailability::Cloud,
+                Some(id) if c.library.copying(id) => MediaAvailability::Copying,
+                _ => MediaAvailability::Missing,
+            };
+            (state, Some(e))
         }
     }
 }

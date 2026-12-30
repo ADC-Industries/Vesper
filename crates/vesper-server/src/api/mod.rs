@@ -277,7 +277,7 @@ pub fn router(app: AppState) -> Router {
             header::HeaderName::from_static("x-client-id"),
             // A session of the site (an unlock, a sign-in): its token.
             header::HeaderName::from_static(protocol::SESSION_HEADER),
-            // Vesper Site Manager ▸ Updates: a package's signature (`POST /updates/packages`).
+            // Vesper Site Manager ▸ Devices: a package's signature (`POST /updates/packages`).
             header::HeaderName::from_static(vesper_launcher::api::SIGNATURE_HEADER),
         ])
         // (Content-Disposition and the note: an export's file name and what it holds.)

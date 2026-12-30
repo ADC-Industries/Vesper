@@ -8,20 +8,15 @@ export type PageId =
   | "overview"
   | "setup"
   | "devices"
-  | "pcs"
-  | "codes"
-  | "join"
   | "users"
   | "security"
   | "codex"
   | "collections"
   | "backups"
   | "cloud"
-  | "updates"
   | "remote"
   | "machine"
   | "outputs"
-  | "hardware"
   | "logs";
 
 export interface NavItem {
@@ -45,9 +40,6 @@ export const NAV: NavGroup[] = [
       { id: "overview", name: "Overview" },
       { id: "setup", name: "Setup" },
       { id: "devices", name: "Devices" },
-      { id: "pcs", name: "PCs" },
-      { id: "codes", name: "Pairing codes" },
-      { id: "join", name: "Join requests" },
       { id: "users", name: "Users" },
       { id: "security", name: "Security" },
     ],
@@ -64,11 +56,9 @@ export const NAV: NavGroup[] = [
   {
     name: "System",
     items: [
-      { id: "updates", name: "Updates", cap: "updates" },
+      { id: "machine", name: "Server Status" },
       { id: "remote", name: "Remote access", siteServer: true },
-      { id: "machine", name: "Server machine" },
       { id: "outputs", name: "Outputs" },
-      { id: "hardware", name: "Storage, GPU & network" },
       { id: "logs", name: "Logs" },
     ],
   },
@@ -99,7 +89,7 @@ export function visibleNav(f: NavFacts): NavGroup[] {
 
 /** The pages the server's events keep current (`siteChanged`, `codexChanged`): not read again
  *  every few seconds while the events socket is open. */
-export const EVENT_PAGES: readonly PageId[] = ["setup", "security", "pcs", "codes", "join", "users", "codex", "collections", "backups", "remote", "cloud"];
+export const EVENT_PAGES: readonly PageId[] = ["setup", "security", "users", "codex", "collections", "backups", "remote", "cloud"];
 
 /** Whether the poll reads `page` again (always while the events socket is closed). */
 export function polled(page: PageId, eventsLive: boolean): boolean {
@@ -111,7 +101,7 @@ export function pageOf(id: string): PageId | null {
   return ITEMS.has(id) ? (id as PageId) : null;
 }
 
-/** The page a URL hash names (`#/pcs`), or null. */
+/** The page a URL hash names (`#/devices`), or null. */
 export function pageFromHash(hash: string): PageId | null {
   const id = /^#\/?([^/?#]+)/.exec(hash)?.[1];
   return id ? pageOf(id) : null;

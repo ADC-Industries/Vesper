@@ -76,6 +76,7 @@ impl Host for Ear {
         fn library_root(&self) -> Option<std::path::PathBuf>;
         fn library_items(&self, p: &[String]) -> Option<Vec<Option<vesper_desk::LibraryItem>>>;
         fn library_rescan(&self) -> bool;
+        fn library_bring_back(&self, i: &str) -> Result<(), String>;
         fn library_set_title(&self, i: &str, t: &str) -> Result<(), String>;
         fn library_delete(&self, i: &str, b: &str) -> Result<(), String>;
     }

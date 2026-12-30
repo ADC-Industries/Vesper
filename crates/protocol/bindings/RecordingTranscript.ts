@@ -10,7 +10,7 @@ export type RecordingTranscript = {
  */
 item: string, 
 /**
- * The track it is of (null: the whole sound).
+ * The track it is of (null: a recording's whole sound, a file's first sound track).
  */
 track: number | null, 
 /**

@@ -99,6 +99,10 @@ pub struct ItemFile {
     pub size: u64,
     /// A restore from a backup is bringing its file back: listed, not here yet.
     pub coming: bool,
+    /// Its file is only in the cloud ([`super::cloud_library`]).
+    pub cloud: bool,
+    /// It is on its way back from there. (Kept so that clients are told when that starts.)
+    pub returning: bool,
 }
 
 impl ItemFile {
@@ -109,6 +113,8 @@ impl ItemFile {
             rev: it.rev,
             size: it.size,
             coming: it.coming.is_some(),
+            cloud: it.archived,
+            returning: it.archived && it.cloud.moving.is_some(),
         }
     }
 }
@@ -255,10 +261,31 @@ impl std::fmt::Display for LibraryRefusal {
     }
 }
 
+/// Where the file of the open library's item `i` is.
+fn item_state(i: &idn_library::Item) -> protocol::LibraryItemState {
+    use protocol::LibraryItemState as S;
+    match () {
+        _ if i.coming.is_some() => S::Waiting,
+        _ if !i.archived => S::Local,
+        _ if i.cloud.moving.as_deref() == Some("down") => S::Fetching,
+        _ if i.cloud.waiting => S::Waiting,
+        _ => S::Cloud,
+    }
+}
+
+/// How far the library that answered a show box is with bringing item `s` back from the cloud,
+/// 0 to 1 (`None`: it isn't).
+fn coming_back(s: &ItemState) -> Option<f32> {
+    let ItemState::Failed(e) = s else { return None };
+    let at = e.find(idn_library::RESTORING)?;
+    let (done, total) = idn_library::archive::restoring_progress(&e[at..])?;
+    Some(part(done, total))
+}
+
 /// The library's item `i` as the Codex tells clients.
 pub fn to_library_item(i: idn_library::Item) -> protocol::LibraryItem {
     protocol::LibraryItem {
-        state: protocol::LibraryItemState::Local,
+        state: item_state(&i),
         rev: i.rev,
         id: i.id,
         path: i.path,
@@ -268,6 +295,11 @@ pub fn to_library_item(i: idn_library::Item) -> protocol::LibraryItem {
         sha256: i.sha256,
         duration: i.duration,
     }
+}
+
+/// `p` (0 to 1) as percent, 100 only when it is all here.
+fn per_cent(p: f32) -> u8 {
+    (p * 100.0).clamp(0.0, 99.0) as u8
 }
 
 /// `done` of `total`, 0 to 1.
@@ -286,6 +318,7 @@ pub(crate) fn cache_state(s: &ItemState) -> protocol::LibraryItemState {
         ItemState::Fetching { .. } => S::Fetching,
         ItemState::Waiting => S::Waiting,
         ItemState::Missing => S::Missing,
+        ItemState::Failed(_) if coming_back(s).is_some() => S::Fetching,
         ItemState::Failed(_) => S::Failed,
         // (Any state newer than this server: not known to be here.)
         _ => S::NotLocal,
@@ -344,12 +377,12 @@ pub struct MediaLibrary {
     font_sink: OnceLock<FontSink>,
     /// What writes the library's sound out ([`MediaLibrary::set_transcriber`]).
     transcriber: OnceLock<Arc<dyn idn_library::Transcriber>>,
+    /// The library in the cloud ([`super::cloud_library`]).
+    pub cloud: super::cloud_library::Keeper,
 }
 
-/// A show box asks IDN's cache for this many of the planned items at a time: it copies the items
-/// asked for before the pinned ones, but says no order among them. One on its way and one
-/// waiting; a cue's item then waits for at most these.
-const PLANNED_AT_ONCE: usize = 2;
+/// The most items IDN's cache takes in its list of those to come first.
+const MAX_FIRST: usize = 1000;
 
 /// Whose turn it is to be copied here.
 #[derive(Default)]
@@ -359,10 +392,8 @@ struct Turns {
     /// The upcoming, marked and recently used playlists', in order (a restore; a show box is told anew every
     /// second).
     planned: Vec<String>,
-    /// The order IDN was last given for a restore.
+    /// The order IDN was last given, for a restore or a show box's cache.
     sent: Vec<String>,
-    /// The planned items a show box's cache was asked for.
-    wanted: Vec<String>,
 }
 
 impl Turns {
@@ -373,12 +404,23 @@ impl Turns {
     }
 }
 
-/// The item is on its way, or waits for its turn.
-fn pending(cache: &Cache, id: &str) -> bool {
-    matches!(
-        cache.state(id),
-        ItemState::Fetching { .. } | ItemState::Waiting
-    )
+/// Gives a show box's cache the order: what people asked for, then the planned items. (The
+/// cache keeps the list and works through it; it is told again when it changes.)
+fn first_to_cache(cache: &Cache, t: &mut Turns) {
+    t.asked.truncate(MAX_FIRST);
+    let mut seen = HashSet::new();
+    let now: Vec<String> = (t.asked.iter().chain(&t.planned))
+        .filter(|id| seen.insert(id.as_str()))
+        .take(MAX_FIRST)
+        .cloned()
+        .collect();
+    if t.sent == now {
+        return;
+    }
+    match cache.fetch_first(&now) {
+        Ok(_) => t.sent = now,
+        Err(e) => tracing::warn!("media first: {e}"),
+    }
 }
 
 /// Sets and items' data the library's feed told changed ([`MediaLibrary::take_changed`]).
@@ -450,6 +492,7 @@ impl MediaLibrary {
             fonts: RwLock::new(Vec::new()),
             font_sink: OnceLock::new(),
             transcriber: OnceLock::new(),
+            cloud: super::cloud_library::Keeper::default(),
         })
     }
 
@@ -502,7 +545,7 @@ impl MediaLibrary {
     /// The fonts of the open library `srv`, read again.
     fn refresh_fonts(&self, srv: &LibraryServer) {
         self.set_fonts(font_items(srv.catalog().items, |it| {
-            (protocol::LibraryItemState::Local, file_of(srv, it))
+            (item_state(it), file_of(srv, it))
         }));
     }
 
@@ -609,6 +652,9 @@ impl MediaLibrary {
                 // Not on this box: unavailable to play now, never read from the network.
                 return Err(match cache.state(id) {
                     ItemState::Missing => "not in the site's media library".to_string(),
+                    ref s if coming_back(s).is_some() => {
+                        "on its way back from the cloud".to_string()
+                    }
                     ItemState::Failed(e) => {
                         format!("copying it to this box failed ({e}); tried again")
                     }
@@ -620,6 +666,7 @@ impl MediaLibrary {
         }
         match self.item(id) {
             Some(f) if f.coming => Err("still coming back from the backup".into()),
+            Some(f) if f.cloud => Err("in the cloud, not on this server now".into()),
             Some(f) => Ok(f.path),
             None => Err(format!("item {id} {NOT_IN_LIBRARY}")),
         }
@@ -633,8 +680,22 @@ impl MediaLibrary {
         match &*read(&self.state) {
             State::Open(_) => {
                 let file = self.item(id);
+                let mut percent = None;
                 let (state, rev) = match &file {
                     Some(f) if f.coming => (S::Waiting, Some(f.rev)),
+                    Some(f) if f.cloud => {
+                        let state = match self.arrival(id) {
+                            Arrival::Here => S::Local,
+                            Arrival::Coming(p) => {
+                                percent = Some(per_cent(p));
+                                S::Fetching
+                            }
+                            Arrival::Waiting => S::Waiting,
+                            Arrival::Elsewhere => S::Cloud,
+                            Arrival::Missing => S::Failed,
+                        };
+                        (state, Some(f.rev))
+                    }
                     Some(f) => (S::Local, Some(f.rev)),
                     None => (S::Missing, None),
                 };
@@ -643,6 +704,7 @@ impl MediaLibrary {
                     size: file.as_ref().map(|f| f.size),
                     state,
                     rev,
+                    percent,
                 })
             }
             State::Remote(Some(cache)) => Some(protocol::LibraryItemStatus {
@@ -650,12 +712,14 @@ impl MediaLibrary {
                 state: cache_state(&cache.state(id)),
                 rev: None,
                 size: None,
+                percent: self.percent(id),
             }),
             State::Remote(None) => Some(protocol::LibraryItemStatus {
                 id: id.to_string(),
                 state: S::Waiting,
                 rev: None,
                 size: None,
+                percent: None,
             }),
             State::Closed | State::Failed(_) => None,
         }
@@ -875,6 +939,8 @@ impl MediaLibrary {
                     rev: e.rev,
                     size: e.size,
                     coming: false,
+                    cloud: false,
+                    returning: false,
                 },
             );
         }
@@ -1102,55 +1168,57 @@ impl MediaLibrary {
             return true;
         }
         cache.want(id);
-        crate::lock(&self.turns).ask(&[id.to_string()]);
+        let mut t = crate::lock(&self.turns);
+        t.ask(&[id.to_string()]);
+        first_to_cache(&cache, &mut t);
         false
     }
 
     /// Brings the files of items `ids` here before the others still on their way: copies on a
-    /// show box, files a restore from a backup fetches on the library's box. What was asked
-    /// for before comes right after them. Those here already are passed over.
+    /// show box; on the library's box files a restore from a backup fetches, and those only in
+    /// the cloud. What was asked for before comes right after them. Those here already are
+    /// passed over.
     pub fn bring_first(&self, ids: &[String]) {
         if let Some(cache) = self.cache() {
-            for id in ids {
-                if !matches!(cache.state(id), ItemState::Local(_)) {
-                    cache.want(id);
-                }
-            }
-            crate::lock(&self.turns).ask(ids);
+            let mut t = crate::lock(&self.turns);
+            t.ask(ids);
+            first_to_cache(&cache, &mut t);
             return;
         }
         if !self.is_open() {
             return;
         }
+        let ids: Vec<String> = ids.iter().map(|id| self.canonical(id)).collect();
+        let (cloud, ids): (Vec<String>, Vec<String>) =
+            (ids.into_iter()).partition(|id| self.item(id).is_some_and(|f| f.cloud));
+        self.cloud.ask(&cloud);
         let mut t = crate::lock(&self.turns);
-        t.ask(ids);
+        t.ask(&ids);
         self.send_turns(&mut t);
+    }
+
+    /// Item `id`'s file is about to be used from its path: it isn't sent off to the cloud just
+    /// now (on the library's box).
+    pub fn note_read(&self, id: &str) {
+        if let Some(server) = self.server() {
+            server.note_item_read(&self.canonical(id));
+        }
     }
 
     /// The files of items `ids` (the upcoming, marked and recently used playlists', [`super::keep`]) come in
     /// this order right after those people asked for ([`MediaLibrary::bring_first`]), before the
-    /// others. Call it again as they arrive: a show box's cache is asked for a few at a time.
+    /// others.
     pub fn bring_next(&self, ids: &[String]) {
         let mut t = crate::lock(&self.turns);
-        let Some(cache) = self.cache() else {
-            t.planned = ids.to_vec();
-            self.send_turns(&mut t);
-            return;
-        };
-        t.asked.retain(|id| pending(&cache, id));
-        t.wanted.retain(|id| pending(&cache, id));
-        if !t.asked.is_empty() {
-            return;
-        }
-        let next = ids
-            .iter()
-            .filter(|id| pending(&cache, id) || cache.state(id) == ItemState::NotLocal)
-            .take(PLANNED_AT_ONCE);
-        for id in next {
-            if !t.wanted.contains(id) {
-                cache.want(id);
-                t.wanted.push(id.clone());
+        t.planned = ids.to_vec();
+        match self.cache() {
+            Some(cache) => {
+                t.asked.retain(|id| {
+                    !matches!(cache.state(id), ItemState::Local(_) | ItemState::Missing)
+                });
+                first_to_cache(&cache, &mut t);
             }
+            None => self.send_turns(&mut t),
         }
     }
 
@@ -1195,6 +1263,7 @@ impl MediaLibrary {
         match &*read(&self.state) {
             State::Open(server) => match self.item(id) {
                 None => Arrival::Missing,
+                Some(f) if f.cloud => self.cloud_arrival(server, &self.canonical(id)),
                 Some(f) if !f.coming => Arrival::Here,
                 Some(_) => match server.item(&self.canonical(id)).and_then(|i| i.coming) {
                     None => Arrival::Here,
@@ -1208,23 +1277,62 @@ impl MediaLibrary {
                 ItemState::Local(_) => Arrival::Here,
                 ItemState::Fetching { done, total } => Arrival::Coming(part(done, total)),
                 ItemState::Waiting => Arrival::Waiting,
-                ItemState::Missing | ItemState::Failed(_) => Arrival::Missing,
+                ref s @ ItemState::Failed(_) => {
+                    coming_back(s).map_or(Arrival::Missing, Arrival::Coming)
+                }
+                ItemState::Missing => Arrival::Missing,
                 _ => Arrival::Elsewhere,
             },
             State::Closed | State::Failed(_) => Arrival::Missing,
         }
     }
 
+    /// How far item `id`, whose file is only in the cloud, is on its way back.
+    fn cloud_arrival(&self, server: &LibraryServer, id: &str) -> Arrival {
+        let Some(i) = server.item(id) else {
+            return Arrival::Missing;
+        };
+        if !i.archived {
+            return Arrival::Here;
+        }
+        if i.cloud.moving.as_deref() == Some("down") {
+            return Arrival::Coming(part(i.cloud.done, i.cloud.total));
+        }
+        if (i.cloud.failed.as_ref()).is_some_and(|f| super::cloud_library::lost(&f.code)) {
+            return Arrival::Missing;
+        }
+        if i.cloud.waiting || self.cloud.asked(id) {
+            return Arrival::Waiting;
+        }
+        Arrival::Elsewhere
+    }
+
+    /// How much of item `id`, on its way here now, has come, percent.
+    pub fn percent(&self, id: &str) -> Option<u8> {
+        match self.arrival(id) {
+            Arrival::Coming(p) => Some(per_cent(p)),
+            _ => None,
+        }
+    }
+
+    /// Item `id` is only in the cloud, and not on its way back.
+    pub fn in_cloud(&self, id: &str) -> bool {
+        self.is_open()
+            && self.item(id).is_some_and(|f| f.cloud)
+            && self.arrival(id) == Arrival::Elsewhere
+    }
+
     /// Item `id` is in the library but not on this box yet: on a show box being copied,
-    /// waiting, or copied when triggered; on the library's box still being restored.
+    /// waiting, or copied when triggered; on the library's box still being restored, or in the
+    /// cloud.
     pub fn copying(&self, id: &str) -> bool {
         match &*read(&self.state) {
             State::Remote(None) => true,
-            State::Remote(Some(cache)) => matches!(
-                cache.state(id),
-                ItemState::Fetching { .. } | ItemState::Waiting | ItemState::NotLocal
-            ),
-            State::Open(_) => self.item(id).is_some_and(|f| f.coming),
+            State::Remote(Some(cache)) => match cache.state(id) {
+                ItemState::Fetching { .. } | ItemState::Waiting | ItemState::NotLocal => true,
+                s => coming_back(&s).is_some(),
+            },
+            State::Open(_) => self.item(id).is_some_and(|f| f.coming || f.cloud),
             _ => false,
         }
     }
@@ -1665,16 +1773,34 @@ impl ProbeMemo {
             .ok()
         })?;
         let p = probed.ok()?;
+        let (audio_tracks, sound_tracks) = sound_tracks(path, p.has_audio);
         Some(json!({
             "duration": p.duration,
             "width": p.width,
             "height": p.height,
             "codec": p.codec,
             "alpha": p.has_alpha,
-            // (The media crate tells whether there is sound, not how many tracks.)
-            "audio_tracks": p.has_audio.map(u32::from),
+            "audio_tracks": audio_tracks,
+            "sound_tracks": sound_tracks,
         }))
     }
+}
+
+/// How many sound tracks the file at `path` has and what it says of each, as IDN's media
+/// worker reads them (a transcript can be of any). Our own probe only tells whether there is
+/// sound (`has`): without the worker's word, one track.
+fn sound_tracks(path: &Path, has: Option<bool>) -> (Value, Value) {
+    if has == Some(true) {
+        let stop = AtomicBool::new(false);
+        match idn_common::media_worker::facts(path, Duration::from_secs(30), &stop) {
+            Ok(mut f) if f["audio_tracks"].is_u64() => {
+                return (f["audio_tracks"].take(), f["sound_tracks"].take());
+            }
+            Ok(_) => {}
+            Err(e) => tracing::debug!("the sound tracks of {}: {e}", path.display()),
+        }
+    }
+    (json!(has.map(u32::from)), Value::Null)
 }
 
 /// The marks to hold, from the items the documents use (`ids`): the ones the library has

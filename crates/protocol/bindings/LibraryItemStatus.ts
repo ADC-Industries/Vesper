@@ -21,4 +21,8 @@ rev?: number,
 /**
  * Its file's bytes, where this box knows them (the library's box).
  */
-size?: number, };
+size?: number, 
+/**
+ * How much of a file on its way here (`fetching`) has come, percent.
+ */
+percent?: number, };

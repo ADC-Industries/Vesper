@@ -3974,6 +3974,16 @@ async fn a_new_site_is_named_once_and_a_named_one_keeps_its_name() {
 type Packages = Arc<std::sync::Mutex<Vec<(String, String, Vec<u8>, String)>>>;
 
 fn server_pc(root: &Path, signer: &TestSigner, desktop: bool) -> (Arc<Launcher>, Packages) {
+    server_pc_in_use(root, signer, desktop, Arc::default())
+}
+
+/// [`server_pc`], whose server says a service is on while `in_use`.
+fn server_pc_in_use(
+    root: &Path,
+    signer: &TestSigner,
+    desktop: bool,
+    in_use: Arc<std::sync::atomic::AtomicBool>,
+) -> (Arc<Launcher>, Packages) {
     let packages = Packages::default();
     let served = packages.clone();
     let (local, _) = fake_server(move |method, path, _, body| {
@@ -3988,9 +3998,10 @@ fn server_pc(root: &Path, signer: &TestSigner, desktop: bool) -> (Arc<Launcher>,
             }
         }
         match (method, path) {
-            ("GET", "/api/v1/server") => {
-                j(serde_json::json!({"name": "Booth Server", "version": "0.1.0"}))
-            }
+            ("GET", "/api/v1/server") => j(serde_json::json!({
+                "name": "Booth Server", "version": "0.1.0",
+                "inUse": in_use.load(std::sync::atomic::Ordering::SeqCst),
+            })),
             ("PUT", "/api/v1/site/name") => j(serde_json::json!({"name": body["name"]})),
             ("GET", "/api/v1/site/pairing-code") => {
                 j(serde_json::json!({"code": "123456", "expiresInSeconds": 60}))
@@ -4060,6 +4071,16 @@ fn new_site(role: &str, ticks: &[(&str, bool)]) -> vesper_launcher::machine::Cho
     .unwrap()
 }
 
+/// The notes of the apps the server goes without, in a run.
+fn missing_notes(run: &serde_json::Value) -> Vec<String> {
+    run["missing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["note"].as_str().unwrap().to_string())
+        .collect()
+}
+
 /// An app never fails a server's setup: with no package of any of the four, the setup ends
 /// done, names each in a note, isn't started again, and gets them once they can be had.
 #[tokio::test(flavor = "multi_thread")]
@@ -4097,9 +4118,7 @@ async fn a_servers_setup_goes_on_without_its_apps_and_gets_them_later() {
         assert_eq!(state(step), "skipped", "{run}");
         assert_eq!(progress_of(&run, key)["phase"], "later", "{run}");
     }
-    let notes = |run: &serde_json::Value| {
-        serde_json::from_value::<Vec<String>>(run["notes"].clone()).unwrap()
-    };
+    let notes = missing_notes;
     let n = notes(&run);
     assert_eq!(n.len(), 4, "{n:?}");
     assert!(n.iter().all(|n| n.contains("isn't installed yet")), "{n:?}");
@@ -4156,11 +4175,7 @@ async fn an_app_left_out_is_installed_at_night_or_when_asked() {
     let (l, packages) = server_pc(dir.path(), &signer, true);
     let version = |p: &str| l.installed(p).version;
     let (oriel, manager) = ("vesper-oriel", "vesper-site-manager");
-    let notes = || {
-        serde_json::from_value::<Vec<String>>(run_of(&l)["notes"].clone())
-            .unwrap()
-            .join("\n")
-    };
+    let notes = || missing_notes(&run_of(&l)).join("\n");
     l.set_machine(new_site("both", &[]), None, None).unwrap();
     l.act_on_roles_at(march(1, 9, 0)).await;
     assert_eq!(run_of(&l)["state"], "done", "{}", run_of(&l));
@@ -4218,6 +4233,101 @@ async fn an_app_left_out_is_installed_at_night_or_when_asked() {
     }
 }
 
+/// "Install now": an app the server goes without is installed in the day, alone; asked again
+/// while a service is on; a failure says why and leaves the night's try; the server is never
+/// restarted for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_left_out_is_installed_with_install_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let signer = TestSigner::generate();
+    let in_use = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (l, packages) = server_pc_in_use(dir.path(), &signer, true, in_use.clone());
+    let version = |p: &str| l.installed(p).version;
+    let (oriel, manager) = ("vesper-oriel", "vesper-site-manager");
+    l.set_machine(new_site("both", &[]), None, None).unwrap();
+    l.act_on_roles_at(march(1, 9, 0)).await;
+    assert_eq!(run_of(&l)["state"], "done", "{}", run_of(&l));
+    l.set_setup(None, Some(true)).unwrap();
+    // What the server's service was told so far: nothing more may come.
+    let calls = || {
+        std::fs::read_to_string(dir.path().join("db/systemctl"))
+            .unwrap()
+            .lines()
+            .filter(|c| {
+                ["start", "stop", "restart"]
+                    .iter()
+                    .any(|v| c.starts_with(v))
+            })
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let before = calls();
+    let run_at = run_of(&l)["at"].clone();
+    let (api, _) = serve_api(&l);
+    let path = |p: &str| format!("/launcher/v1/products/{p}/install-now");
+    let settled = async |key: &str| {
+        for _ in 0..600 {
+            let run = run_of(&l);
+            let m = run["missing"].as_array().unwrap().clone();
+            if m.iter()
+                .all(|m| m["key"] != key || m["installing"] == false)
+            {
+                return run;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("still installing: {}", run_of(&l));
+    };
+
+    // No package of it anywhere: said in its note, still waiting.
+    let (s, run) = api_json(api, "POST", &path(oriel), "{}").await;
+    assert_eq!(s, 202, "{run}");
+    let run = settled("oriel").await;
+    let notes = missing_notes(&run);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("Oriel isn't installed yet") && n.contains("Install now")),
+        "{notes:?}"
+    );
+    assert_eq!(progress_of(&run, "oriel")["phase"], "later", "{run}");
+    assert_eq!(version(oriel), None);
+
+    // A service is on: asked first, then installed at once, alone.
+    publish(&packages, &signer, oriel);
+    publish(&packages, &signer, manager);
+    in_use.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (s, r) = api_json(api, "POST", &path(oriel), "{}").await;
+    assert_eq!((s, &r["error"]["code"]), (409, &"confirm".into()), "{r}");
+    assert_eq!(version(oriel), None);
+    let (s, r) = api_json(api, "POST", &path(oriel), r#"{"confirm": true}"#).await;
+    assert_eq!(s, 202, "{r}");
+    let run = settled("oriel").await;
+    assert_eq!(version(oriel).as_deref(), Some("1.0.0"), "{run}");
+    assert_eq!(version(manager), None);
+    assert_eq!(run["at"], run_at, "no run of its own: {run}");
+    in_use.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    // Here now, or never such an app.
+    let (s, r) = api_json(api, "POST", &path(oriel), "{}").await;
+    assert_eq!((s, &r["error"]["code"]), (409, &"conflict".into()), "{r}");
+    let (s, _) = api_json(api, "POST", &path("vesper"), "{}").await;
+    assert_eq!(s, 404);
+
+    // The one that wasn't asked for has its night as before; the server ran on throughout.
+    // (A look that comes while the Launcher still ends the install does nothing; it looks
+    // again every minute.)
+    for _ in 0..100 {
+        l.act_on_roles_at(march(2, 2, 10)).await;
+        if version(manager).is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(version(manager).as_deref(), Some("1.0.0"));
+    assert_eq!(calls(), before);
+}
+
 /// A server without a desktop doesn't get Site Manager by itself (its pages' address is said
 /// instead) unless someone ticks it; one that is here stays when the desktop goes.
 #[tokio::test(flavor = "multi_thread")]
@@ -4240,6 +4350,7 @@ async fn a_server_without_a_desktop_gets_site_manager_only_when_ticked() {
     let run = run_of(&l);
     assert_eq!(run["state"], "done", "{run}");
     assert!(run["notes"].as_array().unwrap().is_empty(), "{run}");
+    assert!(missing_notes(&run).is_empty(), "{run}");
     assert_eq!(l.installed("vesper-site-manager").version, None);
     let view = serde_json::to_value(l.machine_view().await).unwrap();
     assert_eq!(view["desktop"], false);
@@ -4772,7 +4883,7 @@ async fn updates_are_installed_by_themselves_as_the_setting_says() {
     assert!(l.auto_update_at(at(1, 15)).await.is_empty());
 }
 
-/// The site's "Local control of updates" off (Vesper Site Manager ▸ Updates, with the report's
+/// The site's "Local control of updates" off (Vesper Site Manager ▸ Devices, with the report's
 /// answer): a person at the PC can't start an update or a rollback (the local API refuses it,
 /// with one sentence), the PC's own "Install updates" setting does nothing, and the updates
 /// Oriel queues still run; an admin's action the site's server on this PC passes on runs too.
@@ -6087,7 +6198,7 @@ async fn the_command_line_shows_the_site_and_status_and_leaves_it() {
     assert!(!out.contains("removed this PC"), "{out}");
     assert!(
         out.contains("Note: the site's server wasn't told")
-            && out.contains("Vesper Site Manager ▸ PCs"),
+            && out.contains("Vesper Site Manager ▸ Devices"),
         "{out}"
     );
     assert!(booth.site().is_none());

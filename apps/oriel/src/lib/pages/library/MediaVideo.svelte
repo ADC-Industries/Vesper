@@ -21,9 +21,13 @@
   // Whether the Codex has a copy (asked again when the item's revision changes; no answer
   // within PREVIEW_ASK_MS: Play takes the original).
   let hasCopy = $state<boolean | null>(null);
+  // (The ID and revision alone: the list is read again while files come back from the cloud,
+  // which must not stop a video being watched.)
+  let assetId = $derived(media.asset.id);
+  let revision = $derived(media.revision);
   $effect(() => {
     const url = preview;
-    void media.revision;
+    void revision;
     hasCopy = null;
     if (!url) return;
     const ctl = new AbortController();
@@ -37,7 +41,7 @@
   // The player comes only with Play (another video picked: its poster again).
   let playing = $state(false);
   $effect(() => {
-    void media.asset.id;
+    void assetId;
     playing = false;
   });
 </script>

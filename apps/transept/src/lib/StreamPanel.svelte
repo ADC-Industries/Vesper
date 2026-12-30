@@ -4,6 +4,7 @@
   // left, the encoder and a clock. Go live needs a ~0.5 s hold (as Fade to black); ending the
   // stream and stopping the recording ask first. Operators and admins use it.
   import { onMount } from "svelte";
+  import Check from "lucide-svelte/icons/check";
   import AlertTriangle from "lucide-svelte/icons/triangle-alert";
   import OctagonX from "lucide-svelte/icons/octagon-x";
   import Pause from "lucide-svelte/icons/pause";
@@ -14,7 +15,7 @@
   import type { TranseptDestination, TranseptStreamStatus } from "$protocol";
   import { session } from "./session.svelte";
   import { hasStreams, streams } from "./streams.svelte";
-  import { airClock, alertAbout, cantGoLive, clock, diskLeft, liveIds, recordingState, sortedAlerts, streamNumbers, streamState, streamWhy, toGoLive, type Tone } from "./streams";
+  import { airClock, alertAbout, cantGoLive, clock, diskLeft, isosText, liveIds, recordingState, sortedAlerts, streamNumbers, streamState, streamWhy, toGoLive, type Tone } from "./streams";
   import HoldButton from "./HoldButton.svelte";
 
   let { enabled }: { enabled: boolean } = $props();
@@ -87,9 +88,9 @@
     {#if alerts.length}
       <ul class="alerts" aria-label="Alerts" data-testid="stream-alerts">
         {#each alerts as a (a.about + a.text)}
-          <li class={`alert ${a.level}`} role="alert">
-            {#if a.level === "error"}<OctagonX size={14} aria-hidden="true" />{:else}<AlertTriangle size={14} aria-hidden="true" />{/if}
-            <span><b>{alertAbout(a, names)}:</b> {a.text} <span class="since">for {clock((now.getTime() - a.sinceMs) / 1000)}</span></span>
+          <li class={`alert ${a.level}`} role={a.level === "ok" ? "status" : "alert"}>
+            {#if a.level === "error"}<OctagonX size={14} aria-hidden="true" />{:else if a.level === "ok"}<Check size={14} aria-hidden="true" />{:else}<AlertTriangle size={14} aria-hidden="true" />{/if}
+            <span><b>{alertAbout(a, names)}:</b> {a.text}{#if a.level !== "ok"}{" "}<span class="since">for {clock((now.getTime() - a.sinceMs) / 1000)}</span>{/if}</span>
           </li>
         {/each}
       </ul>
@@ -137,10 +138,10 @@
         <div class="drow"><span class="dname">Recording</span><span class={`state ${recState.tone}`}>{recState.text}</span></div>
         {#if rec}
           <span class="stat" title={rec.file}>{rec.file}</span>
-          {#if rec.isos.length}<span class="stat">+ {rec.isos.length} {rec.isos.length === 1 ? "camera" : "cameras"} (ISO)</span>{/if}
+          {#if rec.isos.length}<span class="stat">+ {isosText(rec.isos)}</span>{/if}
           {#if streamWhy(rec)}<span class="why">{streamWhy(rec)}</span>{/if}
         {:else}
-          <span class="stat">{settings.recording.container.toUpperCase()}{settings.recording.iso ? " + each camera" : ""}</span>
+          <span class="stat">{settings.recording.container.toUpperCase()}{settings.recording.iso ? " + cameras" : ""}</span>
         {/if}
         {#if disk}<span class="stat" class:low={disk.low} data-testid="disk-left">{disk.text}</span>{/if}
         {#if disk?.warn}<span class="why low" role="alert" data-testid="disk-warn">{disk.warn}</span>{/if}
@@ -275,6 +276,11 @@
     background: #2a2614;
     border: 1px solid #4a4220;
     color: #e4d27a;
+  }
+  .alert.ok {
+    background: var(--surface-sunk);
+    border: 1px solid var(--line-strong);
+    color: var(--text-2);
   }
   .alert b {
     color: var(--text-strong);

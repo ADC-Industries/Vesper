@@ -16,6 +16,8 @@ media = { path = "../media" }
 # The site media library, the box-to-Codex channel and the Site Manager's backup format.
 idn-site-manager = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
 idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
+# The media worker's word on a file's sound tracks.
+idn-common = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
 idn-library = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
 # The site's pushes to a box over the link (`SiteManager::open_stream`'s class).
 idn-link = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }

@@ -164,7 +164,7 @@
   {#if shell.showVersions}<VersionHistoryDialog />{/if}
   {#if shell.showTranscript && transcripts.sound}
     {@const s = transcripts.sound}
-    <TranscriptDialog item={s.item} title={s.name} src={s.src} watch={transcripts.watch} onclose={() => (shell.showTranscript = false)} />
+    <TranscriptDialog item={s.item} title={s.name} watch={transcripts.watch} onclose={() => (shell.showTranscript = false)} />
   {/if}
   {#if shell.exportDialog}{#key shell.exportDialog}<ExportDialog kind={shell.exportDialog} />{/key}{/if}
   {#if sitePage.ask}<UnlockDialog ask={sitePage.ask} onreply={(v) => sitePage.reply(v)} />{/if}

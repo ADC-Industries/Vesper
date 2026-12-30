@@ -10,8 +10,8 @@
 //! | `GET /transcripts/items/{item}/transcript[?language=L][&track=T][&format=txt\|srt]` | `RecordingTranscript`, or the file; `404` none |
 //! | `POST /transcripts/items/{item}/transcript` | `MakeTranscript` → `202` with its `TranscriptJob`, or `204` when one is kept already; `409` while a service is on, or the speech model isn't here |
 //! | `DELETE /transcripts/items/{item}/transcript[?language=L][&track=T]` | deleted → `TranscriptItem` |
-//! | `GET /transcripts/items/{item}/sound` | `TranscriptSound`: a desk recording to listen to on the client's computer |
-//! | `GET /transcripts/items/{item}/sound/{index}[?track=T]` | a piece of it, Ogg Opus |
+//! | `GET /transcripts/items/{item}/sound` | `TranscriptSound`: its sound (a video's too) to listen to on the client's computer |
+//! | `GET /transcripts/items/{item}/sound/{index}[?track=T]` | a piece of it, a sound file of its own: Ogg Opus of a desk recording, WAV of a file |
 //! | `DELETE /transcripts/jobs/{job}` | stopped (`204`) |
 //! | `POST`, `DELETE /transcripts/models/{name}` | a speech model downloaded; its download stopped (`204`) |
 

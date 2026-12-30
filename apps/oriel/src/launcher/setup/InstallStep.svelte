@@ -213,4 +213,7 @@
     </div>
   {/if}
   {#each run?.notes ?? [] as n, i (i)}<p class="p">{n}</p>{/each}
+  {#if run?.missing?.length}
+    <p class="p">Not installed yet: {run.missing.map((m) => m.name).join(", ")}. The server runs without {run.missing.length > 1 ? "them" : "it"}. The last page says why, and has a button to try again.</p>
+  {/if}
 {/if}

@@ -2,7 +2,7 @@
 // the audio panel (its selected bin or audio playlist, what that holds, the known lengths of audio
 // assets) with its actions. The core session fetches the bin tree with its first lists
 // (`setBins`) and tells this module when the playlist tree changed (`playlistsChanged`); bin
-// changes are refetched here (`attach`).
+// changes are refetched here (`attach`), and where the files of the bin shown are.
 
 import type { MediaBinDetail, MediaBinNode, PlaylistDetail, PlaylistItem, PlaylistOp } from "$protocol";
 import { type Connection, ApiRequestError, errorText } from "@vesper/client";
@@ -31,9 +31,31 @@ class MediaState {
 
   /** Called once per connection (session.begin): follows bin and asset changes. */
   attach(): () => void {
-    return changes.on("documentChanged", (e) => {
+    const offDoc = changes.on("documentChanged", (e) => {
       if (e.kind === "mediaBin" || e.kind === "mediaAsset") void session.refetch(e.kind, (conn) => this.refetchBins(conn));
     });
+    // Files came to the server, or left it for the cloud.
+    const offCodex = changes.on("codexChanged", (e) => {
+      if (e.parts.includes("media")) void this.readBinAgain();
+    });
+    // How far those on their way are.
+    const poll = setInterval(() => {
+      if (this.mediaBin?.items.some((i) => i.percent != null)) void this.readBinAgain();
+    }, 2000);
+    return () => {
+      offDoc();
+      offCodex();
+      clearInterval(poll);
+    };
+  }
+
+  /** The bin shown, read again without a word: where its files are. */
+  private async readBinAgain() {
+    const conn = session.conn;
+    const id = this.mediaBinId;
+    if (!conn || !id) return;
+    const bin = await conn.rest.mediaBin(id).catch(() => null);
+    if (bin && session.conn === conn && this.mediaBinId === id) this.mediaBin = bin;
   }
 
   /** Forgets the audio panel's selection (on disconnect). */

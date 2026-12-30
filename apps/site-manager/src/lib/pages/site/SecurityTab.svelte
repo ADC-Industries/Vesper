@@ -4,7 +4,7 @@
   // Operator PCs + admin password, Full users), the admin password, this window's unlock or
   // sign-in, the API keys that belong to no PC (Stream Deck, Companion) with
   // Revoke, this server's membership of another site (join, leave) and the audit list. The PCs
-  // and their keys are under PCs, the site's users under Users.
+  // and their keys are under Devices, the site's users under Users.
   import type { AccessSetup, SiteApiKey } from "$protocol";
   import { Button } from "@vesper/ui";
   import { useSite } from "../../site/host";
@@ -63,7 +63,7 @@
     if (!(await sitePage.confirm("Leave that site?", "This server runs its own site again; computers paired through that site pair again here.", "Leave"))) return;
     await sitePage.act("Leaving the site", (s) => s.leave(), sitePage.loadStatus);
   }
-  // The PCs' own keys are under PCs (Remove revokes them all).
+  // The PCs' own keys are under Devices (Remove revokes them all).
   let keys = $derived(sitePage.apiKeys.filter((k) => !k.pc).sort((a, b) => Number(a.revoked) - Number(b.revoked)));
 </script>
 
@@ -128,7 +128,7 @@
           <td class="actions">{#if !k.revoked && isAdmin}<Button size="sm" onclick={() => revoke(k)}>Revoke</Button>{/if}</td>
         </tr>
       {:else}
-        <tr><td colspan="5" class="st-empty">No other keys. The PCs' own keys are under PCs.</td></tr>
+        <tr><td colspan="5" class="st-empty">No other keys. The PCs' own keys are under Devices.</td></tr>
       {/each}
     </tbody>
   </table>

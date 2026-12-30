@@ -19,6 +19,7 @@
 use crate::api::AppState;
 use crate::codex::data::InputProblem;
 use crate::codex::disk::DiskSpace;
+use crate::codex::mirror::CloudFiles;
 use crate::data::ShowData;
 use crate::wire::{Ask, Sources};
 use chrono::{DateTime, Utc};
@@ -127,7 +128,9 @@ pub async fn check(app: &AppState, id: model::PlaylistId) -> Result<ReadyCheck, 
                 crate::codex::mirror::playlist_media_first(&d.content, &its);
             });
         }
-        let mut found = media_findings(&d, &its, &media);
+        let mut cloud = crate::codex::mirror::cloud_files(&d.content, &its);
+        cloud.storage_silent = crate::codex::cloud_library::storage_answers(&*sh) == Some(false);
+        let mut found = media_findings(&d, &its, &media, &cloud);
         found.extend(font_findings(&d, &its, |uses| {
             crate::fonts_missing::report(&sh, uses)
         }));
@@ -245,6 +248,7 @@ fn media_findings(
     d: &ShowData,
     items: &[PlaylistItem],
     media: &[PlaylistItemMedia],
+    cloud: &CloudFiles,
 ) -> Vec<ReadyFinding> {
     use ReadyArea::Media;
     if media.is_empty() {
@@ -269,9 +273,30 @@ fn media_findings(
             problem(Media, format!("{what} of “{}” can't be found.", name(m.id))).item(m.id)
         })
         .collect();
+    let from_cloud = cloud.words();
+    if let Some(files) = &from_cloud {
+        let one = cloud.files() == 1;
+        let (is, them) = if one { ("is", "it") } else { ("are", "them") };
+        found.push(if cloud.storage_silent {
+            problem(
+                Media,
+                format!("{files} {is} only in the cloud, and the storage there doesn't answer. Vesper gets {them} as soon as it does."),
+            )
+        } else {
+            warning(
+                Media,
+                format!("{files} {is} still coming from the cloud."),
+            )
+        });
+    } else if cloud.storage_silent {
+        found.push(warning(
+            Media,
+            "The cloud storage of the media library doesn't answer. This playlist doesn't need it.",
+        ));
+    }
     let coming: Vec<&PlaylistItemMedia> = media
         .iter()
-        .filter(|m| m.state > PlaylistMediaState::Missing)
+        .filter(|m| from_cloud.is_none() && m.state > PlaylistMediaState::Missing)
         .collect();
     if let Some(first) = coming.first() {
         let list: Vec<String> = coming.iter().map(|m| name(m.id)).collect();

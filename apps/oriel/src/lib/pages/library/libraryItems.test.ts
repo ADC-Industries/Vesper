@@ -24,6 +24,9 @@ describe("item states", () => {
     expect(itemBadge({ availability: "online", library: { id: "i", state: "local", rev: 1 } })).toBeNull();
     expect(itemBadge({ availability: "missing", library: { id: "i", state: "notLocal" } })?.text).toBe("Not on this box");
     expect(itemBadge({ availability: "copying" })?.text).toBe("Fetching");
+    expect(itemBadge({ availability: "cloud", library: { id: "i", state: "cloud" } })).toMatchObject({ text: "In the cloud", warn: false });
+    expect(itemBadge({ availability: "cloud" })?.text).toBe("In the cloud");
+    expect(itemBadge({ availability: "copying", library: { id: "i", state: "fetching", percent: 40 } })?.text).toBe("Fetching 40%");
     expect(itemBadge({ availability: "missing", library: { id: "i", state: "fetching" } })?.text).toBe("Fetching");
     expect(itemBadge({ availability: "missing", library: { id: "i", state: "failed" } })?.long).toContain("tried again");
     expect(itemBadge({ availability: "missing" })).toMatchObject({ text: "File missing", warn: true });

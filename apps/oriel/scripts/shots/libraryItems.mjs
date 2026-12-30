@@ -23,6 +23,12 @@ export default async function ({ page, stub, openPage, shot, settle, step }) {
     await settle(800);
     await page.mouse.move(5, 300);
     await shot("page-library-item-states");
+    await node("Videos").click();
+    await settle(800);
+    await page.mouse.move(5, 300);
+    await shot("page-library-item-in-the-cloud");
+    await node("Images").click();
+    await settle(800);
   });
 
   await step("a file's previous versions", async () => {

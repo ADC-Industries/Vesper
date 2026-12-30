@@ -108,7 +108,18 @@ export default async function ({ page, stub, openPage, shot, settle, step, esc }
     await tree.getByRole("button", { name: "Visuals" }).waitFor({ timeout: 3000 });
     await shot("undo-bin-folder-back");
   });
+
+  await step("files in the cloud, and on their way back", async () => {
+    binsStub.away = { "Slow Clouds": { availability: "cloud" }, "Ocean Shimmer": { availability: "copying", percent: 40 }, "Warm Glow": { availability: "copying" } };
+    changed();
+    await page.getByRole("list", { name: "Media bins" }).getByText("Backgrounds").click();
+    await page.getByTestId("bin-away").nth(2).waitFor({ timeout: 5000 });
+    await settle(600);
+    await page.mouse.move(5, 300);
+    await shot("show-bin-in-the-cloud");
+  });
   await esc();
+  binsStub.away = {};
   binsStub.reset();
   binsStub.on = false;
   changed();

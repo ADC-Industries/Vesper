@@ -644,6 +644,11 @@ impl Shared {
         codex::mirror::want(self, &assets);
         let missing: Vec<String> = assets
             .into_iter()
+            // (Those on their way, or in the cloud and asked for just now, aren't missing.)
+            .filter(|a| {
+                codex::relink::availability(&data.content, *a).0
+                    == protocol::MediaAvailability::Missing
+            })
             .filter_map(|a| data.content.asset_path(a).err())
             .collect();
         if missing.is_empty() {
@@ -1760,13 +1765,21 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
                 if restoring {
                     codex::keep::restore_order(&*sh);
                 }
-                sh.site.service_on(service_on::on(&sh), restoring);
+                // (Nor for a file from the cloud someone needs now.)
+                let coming = restoring || sh.library.cloud.needed();
+                sh.site.service_on(service_on::on(&sh), coming);
             });
             if let Err(e) = told.await {
                 tracing::warn!("pausing transfers for a service: {e}");
             }
         }
     });
+
+    // The media library in the cloud.
+    tokio::spawn(codex::cloud_library::run(
+        shared.codex_server(),
+        stx.subscribe(),
+    ));
 
     // Changes noted as pending in the collections' change logs (a stop between a write and
     // its log entry, a failed append, the start's migrations): logged now, for show boxes.

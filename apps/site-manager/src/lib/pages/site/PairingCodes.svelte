@@ -55,7 +55,7 @@
 </script>
 
 <section class="st-card" aria-labelledby="rolling-h" data-testid="rolling-code">
-  <h2 id="rolling-h">This server's pairing code</h2>
+  <h2 id="rolling-h">Code for the next device</h2>
   {#if code}
     {@const left = secondsLeft(code, readAt, now)}
     <div class="st-row">
@@ -69,17 +69,20 @@
   {:else}
     <span class="st-empty">Reading…</span>
   {/if}
-  <span class="st-meta">Type it in the Vesper Launcher, or in the app itself, on the new PC. It works once and for 10 minutes; 10 wrong codes make a new one.</span>
+  <ol class="how">
+    <li>Install Vesper Launcher on the new computer or display box and open it.</li>
+    <li>Choose to join this site.</li>
+    <li>Type this code. Without a code it asks, and shows up under Waiting to be let in.</li>
+  </ol>
 </section>
 
 <section class="st-card" aria-labelledby="minted-h" data-testid="minted-codes">
   <div class="st-row">
-    <h2 id="minted-h" class="st-grow">One-time codes</h2>
-    <span class="st-meta">New pairing code</span>
-    <Button size="sm" disabled={!canAdmin} onclick={() => onmint("operator")}>Operator</Button>
-    <Button size="sm" disabled={!canAdmin} onclick={() => onmint("admin")}>Admin</Button>
+    <h2 id="minted-h" class="st-grow">A code with a role you choose</h2>
+    <Button size="sm" disabled={!canAdmin} onclick={() => onmint("operator")}>New Operator code</Button>
+    <Button size="sm" disabled={!canAdmin} onclick={() => onmint("admin")}>New Admin code</Button>
   </div>
-  <span class="st-meta">A one-time code gives the role you choose, works once, and ends after 10 minutes. Wrong codes typed elsewhere don't burn it.</span>
+  <span class="st-meta">An Operator runs the show; an Admin may also change the site. The code works once, for 10 minutes.</span>
   {#if fresh}
     {@const left = secondsLeft(fresh, readAt, now)}
     <div class="fresh" data-testid="minted-code-new">
@@ -99,12 +102,16 @@
       <span class="st-grow"></span>
       {#if canAdmin}<Button size="sm" onclick={() => oncancel(c)}>Cancel</Button>{/if}
     </div>
-  {:else}
-    {#if !fresh}<span class="st-empty">No one-time codes are waiting.</span>{/if}
   {/each}
 </section>
 
 <style>
+  .how {
+    margin: 0;
+    padding-left: 20px;
+    color: var(--text-2);
+    line-height: 1.6;
+  }
   .digits {
     font-family: var(--mono);
     font-weight: 700;

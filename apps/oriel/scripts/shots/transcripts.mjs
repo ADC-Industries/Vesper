@@ -1,5 +1,5 @@
-// Shots of a sound's transcript (packages/ui TranscriptDialog; see scripts/shots.mjs for `ctx`)
-// from the Show page's Audio tab: the menu, asking (the model on the server; to download;
+// Shots of a sound's and a video's transcript (packages/ui TranscriptDialog; see scripts/shots.mjs for `ctx`)
+// from the Show page's Audio and Media tabs: the menu, asking (the model on the server; to download;
 // downloading; during a service), under way, paused, read (the line being heard, a search), the
 // server that can't make any. Synthetic (test/stub/routes/transcripts.mjs).
 
@@ -77,5 +77,37 @@ export default async function ({ page, stub, settle, shot, esc, step }) {
     await shot("transcript-unavailable");
     await esc();
     await set({ unavailable: null });
+  });
+  await step("transcript: a video in a media bin", async () => {
+    const bin = page.getByTestId("bottom-bin");
+    await bin.getByRole("tab", { name: "Media", exact: true }).click();
+    await page.getByText("Motion Loops", { exact: true }).first().click();
+    await settle(500);
+    const tile = (name) => bin.locator(".cell", { hasText: name });
+    const transcript = async (name) => {
+      await tile(name).click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Transcript…" }).click();
+      await dialog.waitFor({ timeout: 3000 });
+      await settle(300);
+    };
+    await tile("Particles Rising").click({ button: "right", timeout: 3000 });
+    await settle(200);
+    await shot("transcript-video-menu");
+    await esc();
+    await transcript("Particles Rising");
+    await page.getByLabel("Listen to").selectOption("Track 2: Spanish");
+    await shot("transcript-video-tracks");
+    await page.getByTestId("transcript-make").click();
+    await dialog.getByText("welcome").waitFor({ timeout: 8000 });
+    await dialog.getByText("They did not make a plan").click();
+    await dialog.locator(".line.here").getByText("They did not make a plan").waitFor({ timeout: 3000 });
+    await dialog.getByRole("button", { name: "Pause" }).click({ timeout: 3000 });
+    await shot("transcript-video-read");
+    await esc();
+    await transcript("Light Leaks");
+    await dialog.getByText("This video has no sound").waitFor({ timeout: 3000 });
+    if (await page.getByTestId("transcript-make").count()) throw new Error("Make is offered for a video without sound");
+    await shot("transcript-video-no-sound");
+    await esc();
   });
 }

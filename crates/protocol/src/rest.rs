@@ -39,6 +39,12 @@ pub struct ServerInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub site_id: Option<String>,
+    /// Something is on at this server: a service, a recording, a stream or live captions. What
+    /// can wait (installing an app on its machine) then does, or asks first. Left out when
+    /// nothing is, and for a request without a valid token.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub in_use: bool,
 }
 
 /// How a request was authenticated.
@@ -528,6 +534,10 @@ pub struct MediaBinItemInfo {
     pub asset: MediaAssetId,
     /// Whether the file is on this server.
     pub availability: MediaAvailability,
+    /// How much of a file on its way here (`copying`) has come, percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub percent: Option<u8>,
     /// Disabled items stay in the bin but should not be triggered.
     pub enabled: bool,
     /// Length of a video or audio file, seconds (`null` = still image or unknown).
@@ -552,8 +562,12 @@ pub enum MediaAvailability {
     /// The file cannot be found (not imported, drive not bound, deleted).
     Missing,
     /// On a show box: the file is in the site's Codex but not on this box yet (being copied,
-    /// or copied when triggered). Until it is here it behaves like missing media.
+    /// or copied when triggered), or on its way back from the cloud. Until it is here it behaves
+    /// like missing media.
     Copying,
+    /// The file is only in the cloud (the site's library is kept there): it comes back when a
+    /// cue wants it or its playlist is opened. Until then it behaves like missing media.
+    Cloud,
 }
 
 /// `POST /api/v1/presentations/{id}/thumbnails?w=320` response: rendering continues in the

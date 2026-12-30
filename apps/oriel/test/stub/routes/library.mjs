@@ -219,7 +219,7 @@ function mediaTimes(i, added) {
 }
 
 /** Booth A's media whose library item isn't simply here: [state, availability]. */
-const LIB_STATES = { "Soft Bokeh": ["notLocal", "missing"], "Meadow Haze": ["fetching", "copying"] };
+const LIB_STATES = { "Soft Bokeh": ["notLocal", "missing"], "Meadow Haze": ["fetching", "copying", 40], "Slow Clouds": ["cloud", "cloud"] };
 
 function boothAMedia(fx) {
   const out = [];
@@ -243,7 +243,7 @@ function boothAMedia(fx) {
         availability: LIB_STATES[it.name]?.[1] ?? it.availability,
         ...mediaTimes(out.length, it.addedAt),
         ...(it.lastUsedAt ? { lastUsedAt: it.lastUsedAt } : {}),
-        library: { id: uuid(`item:${hash}`), state: LIB_STATES[it.name]?.[0] ?? (it.availability === "missing" ? "missing" : "local"), rev: 7 },
+        library: { id: uuid(`item:${hash}`), state: LIB_STATES[it.name]?.[0] ?? (it.availability === "missing" ? "missing" : "local"), rev: 7, ...(LIB_STATES[it.name]?.[2] != null ? { percent: LIB_STATES[it.name][2] } : {}) },
         colours: ["#1E2A55", "#5B8DEF", out.length],
       });
     }

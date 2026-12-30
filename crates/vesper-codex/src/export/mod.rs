@@ -397,6 +397,7 @@ pub(crate) async fn make(
             std::fs::create_dir_all(&codex_dir)?;
             let mut total = 0u64;
             std::fs::copy(layout.codex_json(), codex_dir.join("codex.json"))?;
+            crate::cloud_library::export_to(&layout, &codex_dir)?;
             for id in ids {
                 copy_tree(
                     &layout.collection(id),
@@ -500,6 +501,8 @@ pub struct Opened {
     pub backups: Files,
     /// The Site Manager's folder (an IDN site backup), when it holds one.
     pub site: Option<Vec<u8>>,
+    /// Where its media library is in the cloud ([`crate::cloud_library`]), when it was.
+    pub cloud_library: Option<Vec<u8>>,
 }
 
 /// Opens an export (`400` with `field: passphrase` for a wrong passphrase or a damaged file;
@@ -521,6 +524,7 @@ pub fn open(data: &[u8], passphrase: &str) -> Result<Opened, ApiError> {
     let mut collections: BTreeMap<CollectionId, Files> = BTreeMap::new();
     let mut backups = Vec::new();
     let mut site = None;
+    let mut cloud_library = None;
     for (rel, bytes) in files {
         if rel == MANIFEST {
             manifest = Some(
@@ -533,6 +537,8 @@ pub fn open(data: &[u8], passphrase: &str) -> Result<Opened, ApiError> {
             );
         } else if rel == SITE_FILE {
             site = Some(bytes);
+        } else if rel.strip_prefix("codex/") == Some(crate::cloud_library::FILE) {
+            cloud_library = Some(bytes);
         } else if let Some(rest) = rel.strip_prefix("codex/collections/") {
             let Some((id, inner)) = rest.split_once('/') else {
                 continue;
@@ -578,6 +584,7 @@ pub fn open(data: &[u8], passphrase: &str) -> Result<Opened, ApiError> {
         collections,
         backups,
         site,
+        cloud_library,
     })
 }
 

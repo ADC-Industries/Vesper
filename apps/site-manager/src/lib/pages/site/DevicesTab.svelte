@@ -1,144 +1,131 @@
 <script lang="ts">
-  // Devices: the site's view of each machine (health, problems, version) with
-  // Identify, Restart (a picker of the device's services as its Node reports them, or the
-  // service's id typed when it reports none), Logs and Remove from site (confirmed in place, as
-  // drawn). Vesper's own
-  // services on the site's server (the Codex, the sound desk: `builtIn`) are no machines: listed
-  // under the server, not counted. A pairing relay (a Vesper box the
-  // site's server marked itself, IDN Beta11) says "Relays pairings"; an admin can turn that off
-  // or on (Relay off / Relay on) for the rare manual case: Relay on only for a Vesper box
-  // (M-6: the server refuses any other machine), Relay off for any machine marked. G9: "This Vesper" (version, OS, CPU,
-  // GPU, uptime, products: `GET /server/details`) above the table, and under each machine's
-  // name its products (the services its Node reports) and its details as its Node reports them
-  // (`SiteDevice.machine`: system, CPU, GPUs, memory, uptime; in the same words as "This
-  // Vesper"). A device whose Node doesn't report them (an older Node, no Node) shows none.
-  // A display machine (Vesper Mosaic) has "Display machine": its program, address and
-  // diagnostics (`lib/displays`), and one never reached is listed with its address. A machine reached over the site's link shows its link (in use
-  // up/down, loss, round trip), a "Slow link" warning with IDN's reasons and the last link test
-  // with its time; "Test link" (operators and admins) runs IDN's test (at most 16 MiB or 5 s
-  // each way), refused plainly while the link is busy. The site's need of a link is one line
-  // above the table. `site_link_slow` / `site_link_tested` refetch the devices; while a test
-  // runs the list is read again every 2 s as well.
-  import type { DeviceService, SiteDevice } from "$protocol";
+  // Devices: every computer, server and display box of the site in one list (`machines.ts` puts
+  // the site's machines, its paired PCs and the Vesper Launchers together): how it is, its
+  // programs, what it may do (its role) and Update. Details opens the rest under it: its
+  // programs one by one (`MachineApps`), its own report with Identify, Restart, Logs and its
+  // link (`MachineDevice`), Rename and Remove. Above the list: who is waiting to
+  // be let in, Add a device (its button opens it) and the server with its own services in the site;
+  // below, display machines never reached and removed devices, then the update settings.
+  import type { PcRole, SiteDevice } from "$protocol";
+  import { onDestroy, onMount } from "svelte";
   import { Button, StatusDot } from "@vesper/ui";
+  import { updateFor } from "@vesper/client/site";
   import { useSite } from "../../site/host";
-  import { HEALTH, formatWhen, canRestartService, connectionText, deviceKindLine, deviceSummary, healthText, idnCompatBadge, linkLine, needText, relayToggle, serviceState, slowText, testLine } from "./logic";
-  import { errorText } from "@vesper/client";
-  import { machineLines, productName } from "@vesper/client/site";
   import AddressForm from "../../displays/AddressForm.svelte";
-  import DisplayUpkeep from "../../displays/DisplayUpkeep.svelte";
-  import { boxSummary, notReached } from "../../displays/displays";
-  import DeviceLogs from "./DeviceLogs.svelte";
-  import BoxCodexPicker from "./BoxCodexPicker.svelte";
+  import { notReached } from "../../displays/displays";
+  import { PC_ROLE_NAME, displayOnly, pcApps, removePcText } from "./access";
+  import { HEALTH, formatWhen, healthText, needText } from "./logic";
+  import { machineKind, machineStatus, machines, machinesSummary, readyUpdates, type Machine } from "./machines";
+  import AddDevice from "./AddDevice.svelte";
+  import MachineApps from "./MachineApps.svelte";
+  import MachineDevice from "./MachineDevice.svelte";
+  import WaitingDevices from "./WaitingDevices.svelte";
+  import UpdateSettings from "./UpdateSettings.svelte";
 
-  const { page: sitePage, displays } = useSite();
+  let {
+    here = null,
+    elsewhere = null,
+  }: {
+    /** This server in lines (`detailsLines`), null: not shown. */
+    here?: string[] | null;
+    /** The site's server, when this one is part of another server's site. */
+    elsewhere?: string | null;
+  } = $props();
+  const { page: site, displays, updates } = useSite();
 
-  let { here = null }: { /** "This Vesper" in lines (`detailsLines` of `GET /server/details`), null: not shown. */ here?: string[] | null } = $props();
-  let displayOpen = $state<string | null>(null);
-  let unreached = $derived(notReached(displays.state));
-  /** Who installs a machine's updates, when another program carries its IDN Node. */
-  const updatesNote = (d: SiteDevice): string | null => (d.updateManagedBy ? `Carried by ${productName(d.updateManagedBy)}` : null);
-  const facts = (d: SiteDevice): string[] =>
-    d.machine ? machineLines(d.machine, { online: d.health !== "offline" && d.health !== "removed", nodeStartedAt: d.nodeStartedAt }) : [];
-  const products = (d: SiteDevice): string => (d.services ?? []).map((s) => s.name).filter((n) => n).join(", ");
-
-  let identifying = $state<Record<string, boolean>>({});
-  let logsOpen = $state<string | null>(null);
-  let removeAsk = $state<string | null>(null);
-  let restartOpen = $state<string | null>(null);
-
-  let list = $derived(sitePage.devices.filter((d) => d.health !== "removed" && !d.builtIn));
-  /** The server's own services in its site. */
-  let own = $derived(sitePage.devices.filter((d) => d.health !== "removed" && d.builtIn));
-
-  // The link test: operators and admins; a refusal (busy) shown on the device's row.
-  let canTest = $derived(!!sitePage.status?.you && sitePage.status.you.role !== "viewer");
-  let testing = $state<Record<string, boolean>>({});
-  let testRefused = $state<Record<string, string>>({});
-  let anyOnLink = $derived(list.some((d) => d.link));
-  let running = $derived(list.some((d) => d.link?.test?.state === "running"));
+  let hasUpdates = $derived(site.has("updates"));
   let now = $state(Date.now());
-  // Read again every 2 s while a link is tested, else every 15 s: a device can go without the
-  // site telling an event.
-  $effect(() => {
-    const t = setInterval(() => void sitePage.loadDevices(), running ? 2000 : 15_000);
+  onMount(() => {
+    if (hasUpdates) updates.open();
+    // A device can go without the site telling an event.
+    const t = setInterval(() => ((now = Date.now()), void site.loadDevices()), 15_000);
     return () => clearInterval(t);
   });
-  $effect(() => {
-    if (sitePage.devices) now = Date.now();
-  });
-  async function testLink(d: SiteDevice) {
-    const s = sitePage.client();
-    if (!s) return;
-    testing = { ...testing, [d.fingerprint]: true };
-    testRefused = Object.fromEntries(Object.entries(testRefused).filter(([k]) => k !== d.fingerprint));
-    try {
-      await s.linkTest(d.fingerprint);
-    } catch (e) {
-      testRefused = { ...testRefused, [d.fingerprint]: errorText(e) };
-    } finally {
-      testing = { ...testing, [d.fingerprint]: false };
-      void sitePage.loadDevices();
-    }
-  }
-  let removed = $derived(sitePage.devices.filter((d) => d.health === "removed"));
+  onDestroy(() => updates.close());
 
-  async function identify(d: SiteDevice) {
-    const ok = await sitePage.act(`Identifying ${d.name}`, (s) => s.identify(d.fingerprint, { seconds: 10 }));
-    if (!ok) return;
-    identifying = { ...identifying, [d.fingerprint]: true };
-    setTimeout(() => (identifying = { ...identifying, [d.fingerprint]: false }), 10_000);
+  let you = $derived(site.status?.you);
+  let canAdmin = $derived(you?.role === "admin");
+  let list = $derived(machines(site.devices, site.pcs, hasUpdates ? updates.launchers : []));
+  let own = $derived(site.devices.filter((d) => d.health !== "removed" && d.builtIn));
+  let removed = $derived(site.devices.filter((d) => d.health === "removed"));
+  let unreached = $derived(notReached(displays.state));
+
+  let adding = $state(false);
+  let open = $state<string | null>(null);
+  let renaming = $state<string | null>(null);
+  let draft = $state("");
+
+  function startRename(m: Machine) {
+    renaming = m.key;
+    draft = m.name;
   }
-  async function identifyAll() {
-    for (const d of list) if (d.node && d.health !== "offline") void identify(d);
+  function commit(m: Machine) {
+    if (renaming !== m.key) return;
+    const n = draft.trim();
+    renaming = null;
+    if (m.pc && n && n !== m.pc.name) void site.putPc(m.pc, { name: n }, `Renaming ${m.pc.name}`);
   }
-  const services = (d: SiteDevice): DeviceService[] => d.services ?? [];
-  async function restart(d: SiteDevice) {
-    if (services(d).length) {
-      removeAsk = null;
-      logsOpen = null;
-      restartOpen = restartOpen === d.fingerprint ? null : d.fingerprint;
-      return;
-    }
-    // No services reported: ask for the service's id.
-    const service = await sitePage.askText(`Restart a service on ${d.name}`, "", "Restart", "Service");
-    if (!service) return;
-    await sitePage.act(`Restarting ${d.name}`, (s) => s.restart(d.fingerprint, { service }), sitePage.loadDevices);
-  }
-  async function restartService(d: SiteDevice, s: DeviceService) {
-    const ok = await sitePage.act(`Restarting ${s.name} on ${d.name}`, (c) => c.restart(d.fingerprint, { service: s.id }), sitePage.loadDevices);
-    if (ok) restartOpen = null;
-  }
-  function toggleLogs(d: SiteDevice) {
-    removeAsk = null;
-    restartOpen = null;
-    logsOpen = logsOpen === d.fingerprint ? null : d.fingerprint;
-  }
-  async function remove(d: SiteDevice) {
-    removeAsk = null;
-    await sitePage.act(`Removing ${d.name}`, (s) => s.removeDevice(d.fingerprint), () => Promise.all([sitePage.loadDevices(), sitePage.loadEvents()]));
-  }
-  async function setRelay(d: SiteDevice, on: boolean) {
-    await sitePage.act(on ? `Letting ${d.name} relay pairings` : `Stopping ${d.name} relaying pairings`, (s) => s.setRelay(d.fingerprint, { on }), sitePage.loadDevices);
+  const focus = (node: HTMLInputElement) => queueMicrotask(() => node.select());
+  const setRole = (m: Machine, role: PcRole) => m.pc && site.putPc(m.pc, { role }, `Making ${m.name} an ${PC_ROLE_NAME[role]} PC`);
+
+  async function remove(m: Machine) {
+    const mine = !!m.pc && m.pc.id === you?.pc?.id;
+    const text = m.pc ? removePcText(m.pc, mine) : "It stops working with the site right away and will need to join again.";
+    if (!(await site.confirm(`Remove ${m.name}?`, text, "Remove"))) return;
+    const { device, pc } = m;
+    if (pc) await site.removePc(pc);
+    // (A PC that joined at its Launcher's pairing leaves with its row: `SiteDevice.pc`.)
+    if (device && !(pc && device.pc === pc.id)) await site.act(`Removing ${m.name}`, (s) => s.removeDevice(device.fingerprint), () => Promise.all([site.loadDevices(), site.loadEvents()]));
   }
   async function allow(d: SiteDevice) {
-    await sitePage.act(`Letting ${d.name} ask again`, (s) => s.allowDevice(d.fingerprint), sitePage.loadDevices);
+    await site.act(`Letting ${d.name} ask again`, (s) => s.allowDevice(d.fingerprint), site.loadDevices);
+  }
+  async function update(m: Machine) {
+    if (!m.launcher) return;
+    for (const u of readyUpdates(m.launcher)) if (!(await updates.queue(m.launcher.report.machineId, { type: "update", product: u.product, version: u.version }))) return;
+  }
+  async function identifyAll() {
+    for (const { device: d } of list) if (d?.node && d.health !== "offline") void site.act(`Identifying ${d.name}`, (s) => s.identify(d.fingerprint, { seconds: 10 }));
+  }
+
+  interface Chip {
+    text: string;
+    /** `off`: not installed yet, or not running. */
+    tone: "ok" | "off" | "bad";
+    note?: string;
+  }
+  /** A machine's programs in short: its Launcher's report, else the keys its apps hold. */
+  function chips(m: Machine): Chip[] {
+    if (m.launcher)
+      return m.launcher.report.products.map((p) => {
+        const next = updateFor(m.launcher!, p.product);
+        return { text: p.version ? `${p.name.replace(/^Vesper (?=\S)/, "")} ${p.version}` : `${p.name.replace(/^Vesper (?=\S)/, "")}: not installed yet`, tone: p.state === "failed" ? "bad" : p.version ? "ok" : "off", note: next ? `→ ${next}` : undefined };
+      });
+    if (m.pc) return pcApps(m.pc).filter((a) => a.state === "ok").map((a) => ({ text: a.text, tone: "ok" }));
+    return (m.device?.services ?? []).filter((s) => s.state === "running").map((s) => ({ text: s.name, tone: "ok" }));
   }
 </script>
 
 <div class="st-head">
   <h1>Devices</h1>
-  <span class="sub">{deviceSummary(sitePage.devices)}</span>
+  <span class="sub" data-testid="devices-summary">{machinesSummary(list, now)}</span>
   <span class="st-grow"></span>
-  <Button size="sm" onclick={identifyAll} disabled={!list.some((d) => d.node && d.health !== "offline")}>Identify all</Button>
+  <Button size="sm" onclick={identifyAll} disabled={!list.some((m) => m.device?.node && m.device.health !== "offline")}>Identify all</Button>
+  {#if !elsewhere}<Button size="sm" variant={adding ? "secondary" : "primary"} onclick={() => (adding = !adding)} aria-expanded={adding}>{adding ? "Close" : "Add a device"}</Button>{/if}
 </div>
 
-{#if sitePage.problems.devices}<p class="st-problem">Couldn't read the devices: {sitePage.problems.devices}</p>{/if}
-
-{#if anyOnLink && sitePage.linkNeed}<p class="st-meta need" data-testid="site-link-need">{needText(sitePage.linkNeed)}</p>{/if}
+{#if elsewhere}
+  <p class="st-note" data-testid="site-elsewhere">This server is part of the site at {elsewhere}. The site's devices are looked after there: connect Vesper Site Manager to that server.</p>
+{/if}
+{#if adding && !elsewhere}<AddDevice />{/if}
+<WaitingDevices />
+{#if site.problems.devices}<p class="st-problem">Couldn't read the devices: {site.problems.devices}</p>{/if}
+{#if site.problems.pcs}<p class="st-problem">Couldn't read the computers: {site.problems.pcs}</p>{/if}
+{#if updates.problem}<p class="st-problem">Couldn't read the updates: {updates.problem}</p>{/if}
+{#if site.linkNeed && list.some((m) => m.device?.link)}<p class="st-meta need" data-testid="site-link-need">{needText(site.linkNeed)}</p>{/if}
 
 {#if here || own.length}
-  <section class="here" aria-label="This Vesper" data-testid="this-vesper">
+  <section class="here" aria-label="This server" data-testid="this-vesper">
     <span class="st-strong">{here?.[0] ?? "The site's server"}</span>
     {#if here}<span class="st-meta">{here.slice(1).join(" · ")}</span>{/if}
     {#if own.length}
@@ -157,123 +144,78 @@
 
 <div class="st-table-wrap">
   <table class="st" data-testid="site-devices">
-    <thead><tr><th class="dev">Device</th><th class="state">Status</th><th>Version</th><th aria-label="Actions"></th></tr></thead>
+    <thead><tr><th class="dev">Device</th><th class="state">Status</th><th>Programs</th><th>Role</th><th aria-label="Actions"></th></tr></thead>
     <tbody>
-      {#each list as d (d.fingerprint)}
-        {@const off = d.health === "offline" || d.health === "restarting" || !d.node}
-        {@const f = facts(d)}
-        {@const box = displays.of(d.fingerprint)}
-        <tr class:ident={identifying[d.fingerprint]}>
+      {#each list as m (m.key)}
+        {@const s = machineStatus(m, now)}
+        {@const ready = readyUpdates(m.launcher)}
+        <tr data-testid="site-device">
           <td>
-            <span class="st-two">
-              <span class="st-strong">{d.name}</span>
-              <span class="st-meta"
-                >{deviceKindLine(d)}{#if relayToggle(d)}
-                  <button
-                    type="button"
-                    class="relay"
-                    onclick={() => setRelay(d, !d.relay)}
-                    title={d.relay
-                      ? "Stop showing the site's pairing codes here: pairings through it wait for an admin's approval"
-                      : "Show the site's pairing codes here, so a computer typing one pairs without approval"}
-                    >{d.relay ? "Relay off" : "Relay on"}</button
-                  >{/if}</span
-              >
-              {#if products(d)}<span class="st-meta">Runs {products(d)}</span>{/if}
-              <BoxCodexPicker fingerprint={d.fingerprint} />
-              {#if box}<span class="st-meta" class:mwarn={!box.reachable} data-testid="device-display">{boxSummary(box)}</span>{/if}
-              {#if f.length}
-                <span class="st-meta facts" data-testid="device-machine" title={f.join("\n")}>
-                  {#each f as x, i (i)}<span class="fact">{x}{i < f.length - 1 ? " ·" : ""}</span>{" "}{/each}
-                </span>
-              {/if}
-            </span>
-            {#if d.link}
-              {@const slow = slowText(d.link, sitePage.linkNeed)}
-              <div class="link-block">
-                <div class="st-meta" data-testid="device-link">{linkLine(d.link)}</div>
-                {#if slow}<div class="slow" role="status" data-testid="device-link-slow">{slow}{d.link.slowSince ? ` (since ${formatWhen(d.link.slowSince, now)})` : ""}</div>{/if}
-                {#if d.link.test}{@const t = testLine(d.link.test, now)}<div class="test" data-testid="device-link-test"><StatusDot status={t.status} pulse={d.link.test.state === "running"} label={t.text} /></div>{/if}
-                {#if testRefused[d.fingerprint]}<div class="refused" role="alert" data-testid="device-link-refused">{testRefused[d.fingerprint]}</div>{/if}
-                {#if canTest}
-                  <div class="test-btn">
-                    <Button size="sm" onclick={() => testLink(d)} disabled={testing[d.fingerprint] || d.link.test?.state === "running"} title="Measure what this machine's link carries: at most 16 MiB or 5 s each way. Refused while the link is busy (over 2 Mbit/s).">{d.link.test?.state === "running" || testing[d.fingerprint] ? "Testing…" : "Test link"}</Button>
-                  </div>
-                {/if}
-              </div>
+            {#if renaming === m.key}
+              <input
+                use:focus
+                type="text"
+                class="rename"
+                maxlength={40}
+                aria-label="Device name"
+                bind:value={draft}
+                onkeydown={(e) => {
+                  if (e.key === "Enter") commit(m);
+                  if (e.key === "Escape") renaming = null;
+                }}
+                onblur={() => commit(m)}
+              />
+            {:else}
+              <span class="st-two">
+                <span class="st-strong">{m.name}{#if m.pc && m.pc.id === you?.pc?.id}<span class="tag">This PC</span>{/if}{#if m.pc?.setupHolder}<span class="tag setup">Sets up the site</span>{/if}</span>
+                <span class="st-meta">{machineKind(m)}</span>
+              </span>
             {/if}
           </td>
-          <td class="status">
-            <StatusDot status={HEALTH[d.health]?.status ?? "off"} label={healthText(d)} />
-            {#if connectionText(d)}<div class="st-meta" data-testid="device-connection">{connectionText(d)}</div>{/if}
-            {#each d.problems.filter((p) => p.text !== d.reason) as p (p.problem)}
-              <div class="st-meta problem">{p.text}</div>
-            {/each}
+          <td class="status"><StatusDot status={s.status} label={s.text} /></td>
+          <td>
+            <span class="apps">
+              {#each chips(m) as c (c.text)}
+                <span class="app {c.tone}">{c.text}{#if c.note}<span class="next">{" "}{c.note}</span>{/if}</span>
+              {/each}
+            </span>
           </td>
-          <td class="ver">
-            {d.version ?? "–"}
-            {#if idnCompatBadge(d)}{@const b = idnCompatBadge(d)!}<span class="compat" data-testid="device-idn-compat" title={b.title}>{b.label}</span>{/if}
-            {#if updatesNote(d)}<div class="st-meta managed" data-testid="device-updates" title="The application that carries this machine's IDN Node and installs its updates">{updatesNote(d)}</div>{/if}
+          <td>
+            {#if m.pc && !displayOnly(m.pc)}
+              <select aria-label={`Role of ${m.name}`} value={m.pc.role} disabled={!canAdmin} onchange={(e) => void setRole(m, e.currentTarget.value as PcRole)}>
+                <option value="operator">{PC_ROLE_NAME.operator}</option>
+                <option value="admin">{PC_ROLE_NAME.admin}</option>
+              </select>
+            {:else}<span class="st-meta">–</span>{/if}
           </td>
           <td class="actions">
-            {#if d.node}
-              <Button size="sm" onclick={() => identify(d)} disabled={off}>{identifying[d.fingerprint] ? "Identifying…" : "Identify"}</Button>
-              <Button size="sm" onclick={() => restart(d)} disabled={off} aria-expanded={services(d).length ? restartOpen === d.fingerprint : undefined}>Restart</Button>
-              <Button size="sm" onclick={() => toggleLogs(d)} aria-expanded={logsOpen === d.fingerprint}>Logs</Button>
+            {#if ready.length}
+              <Button size="sm" variant="primary" onclick={() => void update(m)} title={ready.map((u) => `${u.name} ${u.version}`).join(", ")}>{ready.length === 1 ? "Update" : `Update ${ready.length} programs`}</Button>
             {/if}
-            {#if box}<Button size="sm" onclick={() => (displayOpen = displayOpen === d.fingerprint ? null : d.fingerprint)} aria-expanded={displayOpen === d.fingerprint}>Display machine</Button>{/if}
-            <Button size="sm" onclick={() => ((removeAsk = removeAsk === d.fingerprint ? null : d.fingerprint), (logsOpen = null), (restartOpen = null))} aria-expanded={removeAsk === d.fingerprint}>Remove from site</Button>
+            <Button size="sm" onclick={() => (open = open === m.key ? null : m.key)} aria-expanded={open === m.key}>Details</Button>
           </td>
         </tr>
-        {#if restartOpen === d.fingerprint && services(d).length}
+        {#if open === m.key}
           <tr>
-            <td colspan="4" class="services">
-              <span class="st-strong">Restart a service on {d.name}</span>
-              <ul data-testid="device-services" aria-label={`Services of ${d.name}`}>
-                {#each services(d) as s (s.id)}
-                  {@const st = serviceState(d.restarting.includes(s.id) ? "restarting" : s.state)}
-                  <li>
-                    <span class="svc-name">{s.name}</span>
-                    <StatusDot status={st.status} label={st.label} />
-                    <Button size="sm" onclick={() => restartService(d, s)} disabled={!canRestartService(s, d.restarting)}>Restart</Button>
-                  </li>
-                {/each}
-              </ul>
-            </td>
-          </tr>
-        {/if}
-        {#if box && displayOpen === d.fingerprint}
-          <tr>
-            <td colspan="4" class="services"><DisplayUpkeep {box} {displays} /></td>
-          </tr>
-        {/if}
-        {#if logsOpen === d.fingerprint}
-          <tr>
-            <td colspan="4" class="logs">
-              <DeviceLogs device={d} />
-            </td>
-          </tr>
-        {/if}
-        {#if removeAsk === d.fingerprint}
-          <tr>
-            <td colspan="4">
-              <div class="st-confirm" role="alertdialog" aria-label={`Remove ${d.name} from the site`}>
-                <span class="st-two st-grow">
-                  <span class="st-strong">Remove {d.name} from the site?</span>
-                  <span class="st-meta">It stops working with the site right away and will need to join again.</span>
-                </span>
-                <Button size="sm" onclick={() => (removeAsk = null)}>Cancel</Button>
-                <Button size="sm" variant="danger" onclick={() => remove(d)}>Remove from site</Button>
+            <td colspan="5" class="details" data-testid="device-details">
+              {#if m.launcher}<MachineApps entry={m.launcher} {canAdmin} />{/if}
+              {#if m.device}{#key m.device.fingerprint}<MachineDevice device={m.device} />{/key}{/if}
+              <div class="st-row foot">
+                {#if m.pc}<span class="st-meta">Paired {formatWhen(m.pc.pairedAt, now)}{m.pc.via ? ` through ${m.pc.via}` : ""}</span>{/if}
+                <span class="st-grow"></span>
+                {#if canAdmin && m.pc}<Button size="sm" onclick={() => startRename(m)}>Rename</Button>{/if}
+                {#if canAdmin && (m.pc || m.device)}<Button size="sm" onclick={() => void remove(m)}>Remove from site…</Button>{/if}
               </div>
             </td>
           </tr>
         {/if}
       {:else}
-        <tr><td colspan="4" class="st-empty">No other machines in the site yet.</td></tr>
+        <tr><td colspan="5" class="st-empty">No other devices yet.</td></tr>
       {/each}
     </tbody>
   </table>
 </div>
+<p class="st-note">An Operator runs the show. An Admin may also change the site: how much that means is set under Security.</p>
 
 {#if displays.problem}<p class="st-problem">Couldn't read the display machines: {displays.problem}</p>{/if}
 {#if unreached.length}
@@ -298,121 +240,62 @@
   {/each}
 {/if}
 
-<p class="st-note">Each machine's details come from its IDN Node, which reports every 30 s; older Nodes don't report them. Roles appear here once the site reports them. A Vesper box that joins is set to relay pairings: it shows the site's pairing codes, so a computer typing one there pairs without approval.</p>
+{#if hasUpdates}<UpdateSettings />{/if}
 
 <style>
-  .mwarn {
-    color: var(--warn);
-  }
-  tr.ident {
-    background: #24223a;
-  }
-  .ver {
-    color: var(--text-2);
-    font-variant-numeric: tabular-nums;
-  }
-  .managed {
-    font-variant-numeric: normal;
-  }
-  /* A machine's IDN that doesn't work with the site's Site Manager. */
-  .compat {
-    display: inline-block;
-    margin-left: 6px;
-    padding: 0 6px;
-    border-radius: 999px;
-    border: 1px solid var(--warn);
-    color: var(--warn);
-    font-size: 11px;
-    line-height: 16px;
-    font-variant-numeric: normal;
-    white-space: nowrap;
-  }
-  .problem {
-    margin-top: 2px;
-  }
-  .slow {
-    margin-top: 2px;
-    color: var(--warn);
-    font-size: var(--fs-sm);
-  }
-  .refused {
-    margin-top: 2px;
-    color: var(--danger-text);
-    font-size: var(--fs-sm);
-  }
-  .test :global(.ui-status .label) {
-    white-space: normal;
-  }
-  .need {
-    margin: 0 0 10px;
-  }
-  .test-btn {
-    margin-top: 4px;
-  }
-  .link-block {
-    margin-top: 6px;
-  }
-  /* A machine's details: each fact whole on a line where it fits. */
-  .fact {
-    display: inline-block;
-    max-width: 100%;
-  }
-  /* (Room for them: the status's reason wraps instead.) */
   th.dev {
-    width: 36%;
+    width: 24%;
   }
   .state {
     min-width: 170px;
   }
-  /* A narrow window: the buttons go under each other instead of out of sight. */
-  @media (max-width: 1250px) {
-    :global(.st-page) td.actions {
-      white-space: normal;
-      min-width: 180px;
-    }
-    :global(.st-page) td.actions > :global(*) {
-      margin-top: 4px;
-    }
-  }
   td.status :global(.ui-status .label) {
     white-space: normal;
   }
-  .logs,
-  .services {
+  .tag {
+    margin-left: 8px;
+    padding: 1px 7px;
+    border-radius: 9px;
+    background: var(--accent-sel);
+    color: var(--text-strong);
+    font-size: var(--fs-xs);
+    font-weight: 600;
+  }
+  .tag.setup {
+    background: var(--surface-raised);
+  }
+  .apps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 14px;
+    font-variant-numeric: tabular-nums;
+  }
+  .app {
+    white-space: nowrap;
+  }
+  .app.off {
+    color: var(--text-label);
+  }
+  .app.bad {
+    color: var(--warn);
+  }
+  .next {
+    color: var(--accent-link);
+  }
+  .rename {
+    width: 100%;
+    max-width: 260px;
+  }
+  .details {
     background: var(--surface-sunk);
   }
-  .services ul {
-    list-style: none;
-    margin: 8px 0 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
+  .details > :global(* + *) {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
   }
-  .services li {
-    display: flex;
-    align-items: center;
-    gap: 16px;
-  }
-  .svc-name {
-    min-width: 160px;
-    color: var(--text);
-  }
-  .services li :global(.ui-status) {
-    min-width: 170px;
-  }
-  /* The relay toggle: a small link in the kind line (the actions stay one row at 1366). */
-  .relay {
-    margin-left: 8px;
-    padding: 0;
-    border: 0;
-    background: none;
-    font: inherit;
-    color: var(--accent-link);
-    cursor: pointer;
-  }
-  .relay:hover {
-    text-decoration: underline;
+  .need {
+    margin: 0 0 10px;
   }
   .own {
     display: flex;

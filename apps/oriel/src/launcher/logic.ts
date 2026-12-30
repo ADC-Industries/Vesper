@@ -6,7 +6,7 @@ import type { ErrorSite, LauncherLink, LauncherProduct, MachineHealth } from "$p
 import { ADMIN_PASSWORD_MIN, ago } from "@vesper/client/site";
 import { siteRunHereText } from "@vesper/client";
 import { LauncherError } from "./api";
-import type { CheckView, CloudForm, FoundSite, IdnSitesView, MachineProduct, Overview, ProductProgress, ReleaseChannel, RoleOffer, RunView, SiteChoice } from "./types";
+import type { CheckView, CloudForm, FoundSite, IdnSitesView, MachineProduct, MissingApp, Overview, ProductProgress, ReleaseChannel, RoleOffer, RunView, SiteChoice } from "./types";
 
 /** The products' tiles in the window and the flyout: letter and colour, by package ID. */
 export const TILES: Record<string, [string, string]> = {
@@ -246,7 +246,7 @@ export const UPDATE_CHOICES: [string, string][] = [
 ];
 
 /** What a PC says when its site manages its updates (the site's "Local control of updates" off). */
-export const MANAGED_WORDS = "Updates on this PC are managed by the site: an admin starts them in Vesper Site Manager ▸ Updates.";
+export const MANAGED_WORDS = "Updates on this PC are managed by the site: an admin starts them in Vesper Site Manager ▸ Devices.";
 
 /** Whether a person at this PC may start updates (`ov.localUpdates`; absent: yes). */
 export const localUpdates = (ov: { localUpdates?: boolean } | null | undefined): boolean => ov?.localUpdates !== false;
@@ -294,7 +294,7 @@ export const RELEASE_CHOICES: [string, string][] = [
 export const releaseChannelHint = (rc: ReleaseChannel | null | undefined, site: string | null): string => {
   const out = ["Beta gets new features earlier and may have more bugs. Going back to Stable doesn't downgrade what's installed: you stay on your version until a newer stable one comes out."];
   if (rc?.from === "config" && rc?.channel === "beta") out.push("Beta because this Launcher was installed from a beta release.");
-  if (site) out.push(`In ${site}, updates come from the site's server, which picks its releases in Vesper Site Manager › Updates. This choice counts when this PC looks on GitHub itself and for Add app.`);
+  if (site) out.push(`In ${site}, updates come from the site's server, which picks its releases in Vesper Site Manager › Devices. This choice counts when this PC looks on GitHub itself and for Add app.`);
   return out.join(" ");
 };
 
@@ -328,10 +328,10 @@ export const updateSource = (
     const gh = ov.channel?.github;
     const server = site ? `${site}'s server` : "the site's server";
     if (gh && !gh.enabled) {
-      from = `Updates come from ${server}; it doesn't check GitHub now (an admin turns that on in Vesper Site Manager ▸ Updates).`;
+      from = `Updates come from ${server}; it doesn't check GitHub now (an admin turns that on in Vesper Site Manager ▸ Devices).`;
     } else if (gh) {
       const when = gh.lastCheck ? `it last checked GitHub ${ago(gh.lastCheck, now)}` : "it hasn't checked GitHub yet";
-      from = `Updates come from ${server}; ${when} (every ${gh.intervalHours} h). An admin can check now in Vesper Site Manager ▸ Updates.`;
+      from = `Updates come from ${server}; ${when} (every ${gh.intervalHours} h). An admin can check now in Vesper Site Manager ▸ Devices.`;
     } else {
       const heard = ov.channel?.lastReached;
       from = `Updates come from ${server}${heard ? ` (last heard from ${ago(heard, now)})` : ""}.`;
@@ -411,6 +411,27 @@ export const progress = (p: Pick<ProductProgress, "phase" | "percent" | "action"
     default:
       return { text: "Waiting", pct: 0, bar: "work", failed: false };
   }
+};
+
+/** An app the server here goes without: its card's words, and whether it is being installed. */
+export const missingCard = (
+  m: MissingApp,
+  run: Pick<RunView, "products"> | null | undefined,
+  ui: { tried?: boolean; busy?: string },
+): { state: string; busy: boolean; pct: number; note: string; failed: boolean } => {
+  const p = run?.products?.find((x) => x.key === m.key);
+  const under = !!p && (p.phase === "downloading" || p.phase === "installing");
+  // (The Launcher fetching it by itself shows too; `waiting` alone may be another app's run.)
+  const busy = m.installing || !!ui.busy || under;
+  const failed = !busy && !!ui.tried;
+  const g = under ? progress(p) : null;
+  return {
+    state: busy ? (g?.text ?? "Waiting") : "Not installed yet",
+    busy,
+    pct: g?.pct ?? 0,
+    note: busy ? "The server keeps running while this installs." : failed ? "" : m.note,
+    failed,
+  };
 };
 
 export type RunPhase = "ready" | "run" | "fail" | "stopped" | "ok";

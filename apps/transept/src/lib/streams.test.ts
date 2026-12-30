@@ -17,7 +17,10 @@ import {
   fileLength,
   fileNameExample,
   goingOut,
+  hourOfRecording,
   hoursText,
+  isoCount,
+  isosText,
   kbpsText,
   keyPayload,
   keyText,
@@ -25,6 +28,7 @@ import {
   recordingFormFrom,
   recordingPayload,
   recordingState,
+  recordableInputs,
   scaledMbps,
   sortedAlerts,
   streamNumbers,
@@ -33,6 +37,7 @@ import {
   toGoLive,
   validateDest,
   validateRecording,
+  withId,
   withService,
 } from "./streams";
 
@@ -80,6 +85,7 @@ const rec = (over: Partial<TranseptRecordingStatus> = {}): TranseptRecordingStat
   skippedPictures: 0,
   encoder: "VA-API",
   isos: [],
+  isoPictures: "all",
   ...over,
 });
 
@@ -304,6 +310,41 @@ describe("the recording form", () => {
     expect(validateRecording({ ...f, splitMb: "x" }).splitMb).toBeTruthy();
     expect(validateRecording({ ...f, minFreeGb: "-1" }).minFreeGb).toBeTruthy();
     expect(validateRecording({ ...f, name: "" }).name).toBeTruthy();
+  });
+
+  it("records every camera but those unticked, and the other inputs ticked", () => {
+    const cameras = [{ id: "a" }, { id: "b" }, { id: "new" }];
+    const inputs = [
+      { id: "words", source: { kind: "screen" as const, screen: "s" } },
+      { id: "laptop", source: { kind: "network" as const, source: "X" } },
+      { id: "blue", source: { kind: "colour" as const, colour: "#0000ff" } },
+    ];
+    expect(recordableInputs(inputs).map((i) => i.id)).toEqual(["words", "laptop"]);
+    let f = { ...recordingFormFrom(recSettings), iso: true };
+    expect(isoCount(f, cameras, inputs)).toBe(3);
+    f = { ...f, isoWithout: withId(f.isoWithout, "b", true), isoInputs: withId(withId(f.isoInputs, "words", true), "gone", true) };
+    expect(isoCount(f, cameras, inputs)).toBe(3);
+    expect(isoCount({ ...f, iso: false }, cameras, inputs)).toBe(0);
+    expect(recordingPayload(f)).toMatchObject({ isoWithout: ["b"], isoInputs: ["gone", "words"] });
+    // Ticked again: as it was.
+    f = { ...f, isoWithout: withId(f.isoWithout, "b", false), isoInputs: [] };
+    expect(recordingPayload(f)).toEqual({ ...recSettings, iso: true });
+  });
+
+  it("works out the space as the server does", () => {
+    const f = recordingFormFrom(recSettings);
+    const at = { resolution: "1920x1080", fps: "30" } as const;
+    // 20 Mbit/s and its sound: 9.072 GB an hour.
+    expect(hourOfRecording(f, 0, at, true)).toEqual({ each: 9.072e9, all: 9.072e9 });
+    expect(hourOfRecording(f, 4, at, true).all).toBe(5 * 9.072e9);
+    expect(hourOfRecording({ ...f, vertical: true }, 0, { ...at, resolution: "3840x2160" }, true)).toEqual({ each: 36.072e9, all: 45.144e9 });
+    expect(hourOfRecording({ ...f, vertical: true }, 0, at, false).all).toBe(9.072e9);
+  });
+
+  it("names what is recorded on its own", () => {
+    expect(isosText([{}])).toBe("1 camera (ISO)");
+    expect(isosText([{}, {}, { input: "x" }])).toBe("2 cameras, 1 other (ISO)");
+    expect(isosText([{ input: "x" }, { input: "y" }])).toBe("2 inputs (ISO)");
   });
 
   it("shows an example file name with ISO and parts", () => {

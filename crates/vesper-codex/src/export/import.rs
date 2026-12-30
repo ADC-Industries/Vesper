@@ -603,6 +603,7 @@ impl Exports {
         let opened = self.open_upload(id, passphrase.clone()).await?;
         let keep = passphrase.clone();
         let m = opened.manifest;
+        let cloud_library = opened.cloud_library;
         if opened.site.is_none() && !without_site {
             return Err(ApiError::invalid(
                 "file",
@@ -625,6 +626,17 @@ impl Exports {
             )
             .await?;
         let mut problems = Vec::new();
+        // Its media library is where it was in the cloud (the site has the storage's sign-in).
+        if let Some(setting) = cloud_library.filter(|_| !without_site) {
+            let sh2 = sh.clone();
+            let took =
+                tokio::task::spawn_blocking(move || crate::cloud_library::take(&sh2, &setting))
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+            if let Err(e) = took {
+                problems.push(format!("its media library in the cloud: {e}"));
+            }
+        }
         if let Some(show_this) = m.active.filter(|a| *a != started_with) {
             match sh.codex_writer().assign(sh, show, show_this, true).await {
                 Ok(_) => {

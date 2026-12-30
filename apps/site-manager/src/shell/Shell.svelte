@@ -13,15 +13,12 @@
   import OverviewPage from "../lib/pages/overview/OverviewPage.svelte";
   import BackupsTab from "../lib/pages/site/BackupsTab.svelte";
   import CloudBackupTab from "../lib/pages/site/CloudBackupTab.svelte";
-  import CodesTab from "../lib/pages/site/CodesTab.svelte";
   import CodexTab from "../lib/pages/site/CodexTab.svelte";
   import DevicesTab from "../lib/pages/site/DevicesTab.svelte";
-  import JoinTab from "../lib/pages/site/JoinTab.svelte";
-  import PcsTab from "../lib/pages/site/PcsTab.svelte";
+  import { machineStatus, machines } from "../lib/pages/site/machines";
   import RemoteAccessTab from "../lib/pages/site/RemoteAccessTab.svelte";
   import SecurityTab from "../lib/pages/site/SecurityTab.svelte";
   import SetupWizard from "../lib/pages/site/SetupWizard.svelte";
-  import UpdatesTab from "../lib/pages/site/UpdatesTab.svelte";
   import UsersCard from "../lib/pages/site/UsersCard.svelte";
   import "@vesper/ui/cards.css";
   import type { AppState } from "./app.svelte";
@@ -29,7 +26,6 @@
   import LogsPage from "./pages/LogsPage.svelte";
   import OutputsPage from "./pages/OutputsPage.svelte";
   import ServerMachinePage from "./pages/ServerMachinePage.svelte";
-  import StatusPage from "./pages/StatusPage.svelte";
 
   let { app }: { app: AppState } = $props();
   let site = $derived(app.site);
@@ -54,14 +50,8 @@
 
   function badge(id: PageId): number {
     switch (id) {
-      case "pcs":
-        return site.pairings.length;
-      case "join":
-        return site.joinRequests.length;
       case "devices":
-        return site.devices.filter((d) => d.health === "needsAttention").length;
-      case "updates":
-        return attentionCount(app.updates.launchers);
+        return site.pairings.length + site.joinRequests.length + machines(site.devices, site.pcs, app.updates.launchers).filter((m) => machineStatus(m).status === "warn").length;
       case "backups":
         return site.restores.filter((r) => r.state === "queued" || r.state === "applying" || r.state === "failed").length;
       default:
@@ -113,13 +103,8 @@
           {#if app.page !== "security"}<Button size="sm" onclick={() => app.go("security")}>Open Security</Button>{/if}
         </div>
       {/if}
-      {#if siteServer && (app.page === "devices" || app.page === "join")}
-        <div class="st-head"><h1>{app.page === "devices" ? "Devices" : "Join requests"}</h1></div>
-        <p class="st-note" data-testid="site-elsewhere">
-          This server is part of the site at {siteServer}. The site's devices, join requests and site codes are looked after there: connect {APP_FULL_NAME} to that server.
-        </p>
-      {:else if app.page === "overview"}
-        <OverviewPage {here} />
+      {#if app.page === "overview"}
+        <OverviewPage {here} running={app.services} />
       {:else if app.page === "setup"}
         {#if site.status && setup !== "none"}
           <SetupWizard
@@ -139,13 +124,7 @@
           <p class="st-note" data-testid="set-up">This site is set up. Its access and admin password are in Security.</p>
         {/if}
       {:else if app.page === "devices"}
-        <DevicesTab {here} />
-      {:else if app.page === "pcs"}
-        <PcsTab />
-      {:else if app.page === "codes"}
-        <CodesTab />
-      {:else if app.page === "join"}
-        <JoinTab />
+        <DevicesTab {here} elsewhere={siteServer} />
       {:else if app.page === "users"}
         <div class="st-head"><h1>Users</h1><span class="sub">People who sign in with their own name and password when the site's access is Full users.</span></div>
         <UsersCard />
@@ -159,16 +138,12 @@
         <BackupsTab />
       {:else if app.page === "cloud"}
         <CloudBackupTab />
-      {:else if app.page === "updates"}
-        <UpdatesTab />
       {:else if app.page === "remote"}
         <RemoteAccessTab />
       {:else if app.page === "machine"}
         <ServerMachinePage {app} />
       {:else if app.page === "outputs"}
         <OutputsPage {app} />
-      {:else if app.page === "hardware"}
-        <StatusPage {app} />
       {:else if app.page === "logs"}
         <LogsPage {app} />
       {/if}

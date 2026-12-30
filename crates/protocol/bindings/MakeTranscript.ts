@@ -13,7 +13,7 @@ language?: string,
  */
 model?: string, 
 /**
- * One track of a recording (absent: the whole sound).
+ * One track (absent: a recording's whole sound, a file's first sound track).
  */
 track?: number, 
 /**

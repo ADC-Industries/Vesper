@@ -779,7 +779,7 @@ async fn control(a: Args, duty: Option<Duty>) -> anyhow::Result<()> {
     let data = data_dir.clone();
     let config = ServerConfig {
         update_keys,
-        // Vesper's releases on GitHub for the site's update channel (off in Vesper Site Manager ▸ Updates).
+        // Vesper's releases on GitHub for the site's update channel (off in Vesper Site Manager ▸ Devices).
         github_api: Some(vesper_releases::github::DEFAULT_API.to_string()),
         github_tick: std::time::Duration::from_secs(60),
         // Signage's weather and place search (Open-Meteo; no key).

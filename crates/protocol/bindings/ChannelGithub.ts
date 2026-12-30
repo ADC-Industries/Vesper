@@ -7,7 +7,7 @@
  */
 export type ChannelGithub = { 
 /**
- * The server checks GitHub (off: an admin turned it off in Vesper Site Manager ▸ Updates).
+ * The server checks GitHub (off: an admin turned it off in Vesper Site Manager ▸ Devices).
  */
 enabled: boolean, 
 /**

@@ -55,7 +55,7 @@ async function file(rest: RestClient, path: string, params: Record<string, strin
 export const transcriptFile = (rest: RestClient, item: string, k: TranscriptKept, format: "txt" | "srt"): Promise<Blob> =>
   file(rest, `${itemPath(item)}/transcript`, { ...which(k), format }).then((r) => r.blob());
 
-/** A piece of a recording's sound (Ogg Opus). */
+/** A piece of an item's sound (Ogg Opus or WAV). */
 export const soundPiece = (rest: RestClient, item: string, index: number, track: number | null): Promise<ArrayBuffer> =>
   file(rest, `${itemPath(item)}/sound/${index}`, track === null ? {} : { track }).then((r) => r.arrayBuffer());
 
@@ -137,11 +137,20 @@ export function markText(text: string, query: string): string[] {
   return out;
 }
 
+/** What to listen to: a recording's whole or a track, a file's sound tracks (its first is `""`, as it is kept). */
+export function trackChoices(item: TranscriptItem | null): { value: string; label: string }[] {
+  if (!item) return [];
+  const all = item.tracks.map((t) => ({ value: !item.recording && t.track === 0 ? "" : String(t.track), label: t.name }));
+  return item.recording ? [{ value: "", label: "Everything" }, ...all] : all;
+}
+
 /** A kept transcript's name: what it is of, and its language. */
 export function keptLabel(k: TranscriptKept, item: TranscriptItem | null, st: TranscriptsStatus | null): string {
   const language = st?.languages.find((l) => l.code === k.language)?.name ?? k.language;
-  if (!item?.recording) return language;
-  const of = k.track === null ? "Everything" : (item.tracks.find((t) => t.track === k.track)?.name ?? `Track ${k.track + 1}`);
+  if (!item || (!item.recording && item.tracks.length < 2 && k.track === null)) return language;
+  // (A file's first sound track is kept as the file's own.)
+  const track = k.track ?? (item.recording ? null : 0);
+  const of = track === null ? "Everything" : (item.tracks.find((t) => t.track === track)?.name ?? `Track ${track + 1}`);
   return `${of} · ${language}`;
 }
 

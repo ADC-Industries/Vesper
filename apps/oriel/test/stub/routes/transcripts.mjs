@@ -1,5 +1,6 @@
-// Transcripts of recordings (`/transcripts…`, protocol README), synthetic: any item is a sound;
-// those named in `recordings` are desk recordings with tracks. One made goes through its progress
+// Transcripts of recordings (`/transcripts…`, protocol README), synthetic: any item is a file;
+// those named in `recordings` are desk recordings with tracks, `videos` are videos (`tracks`: with
+// two sound tracks; `mute`: without sound). One made goes through its progress
 // by itself in about four seconds. Cantor's stub uses these routes too.
 //
 // Stub control (not part of the API): `POST /api/v1/__stub/transcripts` with any of
@@ -50,7 +51,11 @@ function wav(seconds) {
   return b;
 }
 
-export function transcriptsStub({ recordings = {}, sounds = {} } = {}) {
+const NO_SOUND = "This video has no sound, so there is nothing to write out.";
+const FILE_TRACKS = [{ track: 0, name: "Track 1: English" }, { track: 1, name: "Track 2: Spanish" }];
+
+export function transcriptsStub({ recordings = {}, sounds = {}, videos = {} } = {}) {
+  const files = { ...sounds, ...Object.fromEntries(Object.entries(videos).map(([id, v]) => [id, v.name])) };
   return ({ fx, json, apiError }) => {
     const server = fx.get("server");
     if (server && !server.capabilities.includes("transcripts")) server.capabilities.push("transcripts");
@@ -62,7 +67,7 @@ export function transcriptsStub({ recordings = {}, sounds = {} } = {}) {
         req.on("data", (d) => (body += d));
         req.on("end", () => ok(body ? JSON.parse(body) : {}));
       });
-    const item = (id) => ({ item: id, title: recordings[id] ?? sounds[id] ?? "Morning talk", recording: id in recordings, seconds: 80, tracks: id in recordings ? TRACKS : [], kept: c.kept[id] ?? [] });
+    const item = (id) => ({ item: id, title: recordings[id] ?? files[id] ?? "Morning talk", recording: id in recordings, seconds: 80, tracks: id in recordings ? TRACKS : videos[id]?.tracks ? FILE_TRACKS : [], kept: c.kept[id] ?? [], ...(videos[id]?.mute ? { problem: NO_SOUND } : {}) });
     const status = () => {
       for (const j of c.jobs) {
         if (j.state !== "running") continue;
@@ -91,14 +96,10 @@ export function transcriptsStub({ recordings = {}, sounds = {} } = {}) {
         });
         return true;
       }
-      const sound = path.match(/^\/media\/([^/]+)(\/file)?$/);
-      if (sound && sound[1] in sounds) {
-        if (!sound[2]) return json(res, 200, { asset: { schemaVersion: 2, id: sound[1], kind: "audio", name: sounds[sound[1]], status: "online", location: { type: "library", id: sound[1] } }, online: true }), true;
-        // (With ranges, as the server answers: a player only jumps with them.)
-        const b = wav(80);
-        const from = Number(req.headers.range?.match(/bytes=(\d+)-/)?.[1] ?? 0);
-        res.writeHead(206, { "Content-Type": "audio/wav", "Accept-Ranges": "bytes", "Content-Range": `bytes ${from}-${b.length - 1}/${b.length}`, "Content-Length": b.length - from });
-        return res.end(b.subarray(from)), true;
+      const file = path.match(/^\/media\/([^/]+)$/)?.[1];
+      if (file && file in files) {
+        const asset = { schemaVersion: 2, id: file, kind: file in videos ? "video" : "audio", name: files[file], status: "online", location: { type: "library", id: file } };
+        return json(res, 200, { asset, online: true }), true;
       }
       if (parts[0] !== "transcripts") return false;
       if (parts.length === 1) return json(res, 200, status()), true;
@@ -144,7 +145,8 @@ export function transcriptsStub({ recordings = {}, sounds = {} } = {}) {
   };
 }
 
-/** Oriel's: the walk-in music bin's files. */
+/** Oriel's: the walk-in music bin's files and the motion loops. */
 export default transcriptsStub({
   sounds: { "106ee9f3-d80a-4fab-b9ad-dc71bfc8be08": "Gentle Piano Loop", "1d638e5e-ee5d-49dc-8dad-dcdf78553bd7": "Acoustic Morning", "8d93225b-6592-4e9f-b553-add6d7879e97": "Quiet Strings" },
+  videos: { "fb858646-3e6e-4a8a-8ccd-4542e8ad348f": { name: "Particles Rising", tracks: true }, "05e38823-5b73-4cc9-b044-6045eba5f1a0": { name: "Light Leaks", mute: true } },
 });

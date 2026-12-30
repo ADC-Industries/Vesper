@@ -1,6 +1,6 @@
 //! Vesper Transept's **streams and recording**: the switcher's program sent live to RTMP,
-//! RTMPS and SRT destinations and recorded to the server's disk, the cameras on their own
-//! beside it (ISO) if asked. The REST routes are in `api/streams.rs`.
+//! RTMPS and SRT destinations and recorded to the server's disk, cameras and other video inputs
+//! on their own beside it (ISO) if asked. The REST routes are in `api/streams.rs`.
 //!
 //! - **How.** IDN's FFmpeg gateway (`idn_ffmpeg::gateway`), fed in this process: one
 //!   [`Gateway`] for the program, tapped from the engine ([`Transept::tap`] with
@@ -10,10 +10,22 @@
 //!   the same settings share one encode; an adaptive one has its own (its bit rate follows its
 //!   connection, never under [`ADAPTIVE_FLOOR_MBPS`]); the recording has its own rate, so its
 //!   own encode. The gateway reconnects each destination on its own thread, so one dead
-//!   server never holds up the others. Each ISO camera is a gateway of its own fed by
-//!   [`Feed::Camera`] (the engine's `tap_input`: every program frame, stamped as the program,
-//!   so the files line up). The program's gateway and tap exist only while something streams
-//!   or records.
+//!   server never holds up the others. Each camera or input on its own is a gateway of its own
+//!   fed by [`Feed::Camera`] or [`Feed::Input`] (the engine's `tap_input`: every program frame,
+//!   stamped as the program, so the files line up). The program's gateway and tap exist only
+//!   while something streams or records.
+//! - **Which are on their own:** every camera but those left out
+//!   ([`TranseptRecordingSettings::iso_without`]: a new camera is recorded), and the other
+//!   inputs chosen ([`TranseptRecordingSettings::iso_inputs`]). Chosen as the recording starts: a
+//!   camera added later is in the next one; one removed ends in its file there. One whose
+//!   engine input is replaced (a camera changed, the display started again) goes on in the same
+//!   file.
+//! - **The stream comes first** ([`crate::give_way`]): while the machine can't keep up, the
+//!   files on their own take fewer pictures.
+//! - **Start times:** all gateways count from one [`StartClock`]. Every file says when its first
+//!   picture was (`creation_time`, and a timecode: the time of day here), by the program frame
+//!   it belongs to: two files' timecodes are apart by the frames between their first pictures.
+//!   Each part of a split file says its own.
 //! - **Encoder.** The machine's H.264 encoder: the GPU's, else the CPU's (OpenH264, else
 //!   libx264 on Linux), as [`media::sending::encoder_for`] picks it for screen recordings;
 //!   its name is reported with each stream and recording. A GPU encoder that fails at run time
@@ -46,11 +58,13 @@
 //!   different live states; only the URL and key helpers are shared.
 
 use crate::again::{Again, Running};
+use crate::give_way::{self, GiveWay, Load, Sent};
 use crate::sound::TranseptSound;
 use crate::transept::{Feed, FrameTap, Transept};
 use idn_ffmpeg::Ffmpeg;
 use idn_ffmpeg::gateway::{
-    AddOptions, Container, Destination, DestinationStatus, Gateway, State, StreamSettings,
+    AddOptions, Container, Destination, DestinationStatus, Gateway, StartClock, State,
+    StreamSettings,
 };
 use idn_open_protocol::codec::Codec;
 use media::sending::{
@@ -62,14 +76,14 @@ use protocol::{
     ServerMessage, StreamCodec, StreamEncoder, StreamMix, StreamQuality, StreamService,
     TRANSEPT_DISK_LOW_S, TRANSEPT_DISK_RATE_AFTER_S, TRANSEPT_MAX_DESTINATIONS, TranseptAlert,
     TranseptDestination, TranseptDiskStatus, TranseptFormat, TranseptHealth, TranseptIngestStatus,
-    TranseptIsoStatus, TranseptRecordingFile, TranseptRecordingSettings, TranseptRecordingStatus,
-    TranseptResolution, TranseptStreamState, TranseptStreamStatus, TranseptStreamsSettings,
-    TranseptStreamsStatus, YOUTUBE_BACKUP_INGEST, YOUTUBE_INGEST,
+    TranseptIsoPictures, TranseptIsoStatus, TranseptRecordingFile, TranseptRecordingSettings,
+    TranseptRecordingStatus, TranseptResolution, TranseptStreamState, TranseptStreamStatus,
+    TranseptStreamsSettings, TranseptStreamsStatus, YOUTUBE_BACKUP_INGEST, YOUTUBE_INGEST,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
@@ -91,10 +105,15 @@ const AGAIN_CALM: Duration = Duration::from_secs(15);
 const MAX_NAME: usize = 64;
 /// How often the watcher looks while anything runs.
 const TICK: Duration = Duration::from_secs(1);
+/// How often it looks for inputs recorded on their own that moved ([`Transept::is_stale`]): a
+/// stop of half a second and more would be cut out of their files, and the rest be early.
+const MOVED: Duration = Duration::from_millis(200);
 /// How often it reads the recordings disk while recording.
 const DISK_EVERY: Duration = Duration::from_secs(5);
 /// How long an auto-record that didn't start stays an alert.
 const NOTE_FOR: Duration = Duration::from_secs(120);
+/// How long it is said that the files on their own have every picture again.
+const RESTORED_FOR: Duration = Duration::from_secs(60);
 /// Recordings listed at most.
 const MAX_LISTED: usize = 500;
 /// The audio bit rate of streams and recordings (kbit/s).
@@ -137,12 +156,24 @@ struct Program {
     tap: FrameTap,
     ff: Arc<Ffmpeg>,
     encoder: String,
-    /// When the engine last gave it a picture (or it was made, or tapped again).
-    fed: Fed,
+    fed: Arc<Fed>,
 }
 
-/// When a picture last came.
-type Fed = Arc<Mutex<Instant>>;
+/// The pictures the engine gave.
+struct Fed {
+    /// When the last one came (or the gateway was made, or tapped again).
+    last: Mutex<Instant>,
+    pictures: AtomicU64,
+}
+
+impl Default for Fed {
+    fn default() -> Fed {
+        Fed {
+            last: Mutex::new(Instant::now()),
+            pictures: AtomicU64::new(0),
+        }
+    }
+}
 
 /// A destination that is live.
 struct Live {
@@ -156,15 +187,31 @@ struct Live {
     started_ms: u64,
 }
 
-/// A camera recorded on its own.
+/// A camera, an input or the vertical version recorded on its own.
 struct Iso {
-    camera: String,
+    feed: Feed,
     name: String,
     file: String,
-    /// Its gateway, the destination and the tap feeding it (`None`: it couldn't start,
-    /// `error` says why).
-    run: Option<(Arc<Gateway>, u64, FrameTap)>,
+    /// `None`: it couldn't start, `error` says why.
+    run: Option<IsoRun>,
     error: Option<String>,
+}
+
+/// Its gateway, the destination and the tap feeding it.
+struct IsoRun {
+    gw: Arc<Gateway>,
+    dest: u64,
+    /// `None`: what it was fed by is no more.
+    tap: Option<FrameTap>,
+    /// The pictures the taps before this one went without.
+    skipped: u64,
+}
+
+impl IsoRun {
+    /// The pictures left out before its encoder.
+    fn skipped(&self) -> u64 {
+        self.skipped + self.tap.as_ref().map_or(0, FrameTap::skipped_pictures)
+    }
 }
 
 /// The folder whose disk is shown: `recording`'s while one runs, else the settings' one.
@@ -215,6 +262,10 @@ struct Inner {
     disk_read: Option<Instant>,
     /// When streams went on by themselves.
     again_at: Option<Instant>,
+    /// How many pictures the files on their own take.
+    give: GiveWay,
+    /// Since when that is what it is (ms), once it was fewer.
+    given: Option<(Instant, u64)>,
     sent: Option<TranseptStreamsStatus>,
 }
 
@@ -236,6 +287,8 @@ pub struct TranseptStreams {
     stopped: AtomicBool,
     /// What the next start goes on from, should this program end by itself.
     again: Arc<Again>,
+    /// What the timecodes of all files count from.
+    starts: Arc<StartClock>,
 }
 
 /// What streams (to these destinations) or records, in words; `None` when nothing does.
@@ -591,6 +644,7 @@ impl TranseptStreams {
             durations: Mutex::new(HashMap::new()),
             stopped: AtomicBool::new(false),
             again,
+            starts: Arc::default(),
         }
     }
 
@@ -727,6 +781,17 @@ impl TranseptStreams {
             .folder
             .map(|f| f.trim().to_string())
             .filter(|f| !f.is_empty());
+        // (Only what there is: what is gone is nobody's choice any more.)
+        let st = self.transept.status();
+        r.iso_without = (st.cameras.iter())
+            .map(|c| c.camera.id.clone())
+            .filter(|id| r.iso_without.contains(id))
+            .collect();
+        r.iso_inputs = (st.inputs.iter())
+            .filter(|i| i.input.source.is_video())
+            .map(|i| i.input.id.clone())
+            .filter(|id| r.iso_inputs.contains(id))
+            .collect();
         {
             let _ops = lock(&self.ops);
             let mut stored = lock(&self.inner).stored.clone();
@@ -748,7 +813,7 @@ impl TranseptStreams {
         let generation = self.transept.generation();
         let g = lock(&self.inner);
         (g.program.as_ref())
-            .is_some_and(|p| p.tap.generation == generation && lock(&p.fed).elapsed() > limit)
+            .is_some_and(|p| p.tap.generation == generation && lock(&p.fed.last).elapsed() > limit)
     }
 
     /// What streams or records, in words ("live to Main, recording"); `None` when nothing does.
@@ -781,8 +846,8 @@ impl TranseptStreams {
         }
         let (ff, encoder) = encoder_for(Codec::H264)
             .ok_or_else(|| conflict("this server has no H.264 encoder: nothing can be sent"))?;
-        let gw = Arc::new(Gateway::new(ff.clone()));
-        let fed: Fed = Arc::new(Mutex::new(Instant::now()));
+        let gw = self.new_gateway(&ff);
+        let fed: Arc<Fed> = Arc::default();
         let tap = match mix {
             StreamMix::Main => self.tap_program(&gw, &fed)?,
             StreamMix::Vertical => self.tap_vertical(&gw)?,
@@ -809,13 +874,21 @@ impl TranseptStreams {
         Ok((gw, ff))
     }
 
+    /// A gateway whose files line up with the others'.
+    fn new_gateway(&self, ff: &Arc<Ffmpeg>) -> Arc<Gateway> {
+        Arc::new(Gateway::with_start_clock(ff.clone(), self.starts.clone()))
+    }
+
     /// Taps the program's pictures for `gw`: its sound is the stream mix's
     /// ([`TranseptSound::attach`]) while that runs, the engine's own otherwise.
-    fn tap_program(&self, gw: &Arc<Gateway>, fed: &Fed) -> Result<FrameTap, ApiError> {
+    fn tap_program(&self, gw: &Arc<Gateway>, fed: &Arc<Fed>) -> Result<FrameTap, ApiError> {
         let (feed, sound, fed) = (gw.clone(), self.sound.clone(), fed.clone());
-        *lock(&fed) = Instant::now();
+        *lock(&fed.last) = Instant::now();
         self.transept.tap(Feed::Program, move |f| {
-            *lock(&fed) = Instant::now();
+            *lock(&fed.last) = Instant::now();
+            if f.width > 0 {
+                fed.pictures.fetch_add(1, Ordering::Relaxed);
+            }
             if let Some(p) = sound.picture_for_gateway(f) {
                 feed.send(&p);
                 sound.pictured(&feed, p.timecode);
@@ -1023,17 +1096,9 @@ impl TranseptStreams {
                 format!("the recordings folder can't be made: {e}"),
             )
         })?;
-        let cameras = if settings.iso {
-            self.transept.status().cameras
-        } else {
-            Vec::new()
-        };
+        let own = self.on_their_own(&settings);
         let record_vertical = settings.vertical && self.transept.vertical_mix().is_some();
-        let needed = needed_bytes(
-            &settings,
-            format,
-            cameras.len() + usize::from(record_vertical),
-        );
+        let needed = needed_bytes(&settings, format, own.len() + usize::from(record_vertical));
         if let Ok(space) = vesper_core::disk::space(&folder) {
             lock(&self.inner).free = Some(space.available);
             if space.available < needed {
@@ -1079,35 +1144,17 @@ impl TranseptStreams {
         if split_s > 0 || split_mb > 0 {
             gw.set_split(dest, split_s, split_mb);
         }
-        let mut isos = Vec::new();
-        for c in &cameras {
-            let name = format!("{stem} - {}.{ext}", file_safe(&c.camera.name));
-            let path = folder.join(&name);
-            let run = self.start_iso(
-                &ff,
-                Feed::Camera(c.camera.id.clone()),
-                Destination::File(path, container),
-                &stream_settings,
-                (split_s, split_mb),
-            );
-            let (run, error) = match run {
-                Ok(r) => (Some(r), None),
-                Err(e) => {
-                    tracing::warn!(camera = %c.camera.name, "Transept: no ISO recording: {e}");
-                    (None, Some(e))
-                }
-            };
-            isos.push(Iso {
-                camera: c.camera.id.clone(),
-                name: c.camera.name.clone(),
-                file: name,
-                run,
-                error,
-            });
-        }
+        let split = (split_s, split_mb);
+        let isos: Vec<Iso> = (own.into_iter())
+            .map(|(feed, name)| {
+                let file = format!("{stem} - {}.{ext}", file_safe(&name));
+                let to = Destination::File(folder.join(&file), container);
+                self.record_own(&ff, feed, name, file, to, &stream_settings, split)
+            })
+            .collect();
         // The vertical version beside it, at its own size's rate.
         let vertical = record_vertical.then(|| {
-            let name = format!("{stem} - Vertical.{ext}");
+            let file = format!("{stem} - Vertical.{ext}");
             let settings = StreamSettings {
                 video_mbps: video_mbps(
                     settings.quality,
@@ -1116,27 +1163,9 @@ impl TranseptStreams {
                 ),
                 ..stream_settings.clone()
             };
-            let run = self.start_iso(
-                &ff,
-                Feed::Vertical,
-                Destination::File(folder.join(&name), container),
-                &settings,
-                (split_s, split_mb),
-            );
-            let (run, error) = match run {
-                Ok(r) => (Some(r), None),
-                Err(e) => {
-                    tracing::warn!("Transept: the vertical version isn't recorded: {e}");
-                    (None, Some(e))
-                }
-            };
-            Iso {
-                camera: String::new(),
-                name: "Vertical".into(),
-                file: name,
-                run,
-                error,
-            }
+            let to = Destination::File(folder.join(&file), container);
+            let name = "Vertical".to_owned();
+            self.record_own(&ff, Feed::Vertical, name, file, to, &settings, split)
         });
         tracing::info!(file = %file.display(), isos = isos.len(), vertical = vertical.is_some(), "Transept: recording");
         let mut g = lock(&self.inner);
@@ -1153,39 +1182,94 @@ impl TranseptStreams {
             vertical,
         });
         g.disk_read = Some(Instant::now());
+        g.give = GiveWay::default();
+        g.given = None;
         Ok(())
     }
 
-    /// A file recorded on its own gateway (a camera's ISO recording, the vertical version):
-    /// its gateway, the destination and the tap feeding it.
-    fn start_iso(
+    /// What `r` records on its own: each camera and input with its name (none unless it says
+    /// so at all).
+    fn on_their_own(&self, r: &TranseptRecordingSettings) -> Vec<(Feed, String)> {
+        if !r.iso {
+            return Vec::new();
+        }
+        let st = self.transept.status();
+        let cameras = (st.cameras.into_iter())
+            .map(|c| c.camera)
+            .filter(|c| !r.iso_without.contains(&c.id))
+            .map(|c| (Feed::Camera(c.id), c.name));
+        let inputs = (st.inputs.into_iter())
+            .map(|i| i.input)
+            .filter(|i| i.source.is_video() && r.iso_inputs.contains(&i.id))
+            .map(|i| (Feed::Input(i.id), i.name));
+        cameras.chain(inputs).collect()
+    }
+
+    /// `feed` recorded into `to`, called `file`; one that can't be says why.
+    #[allow(clippy::too_many_arguments)]
+    fn record_own(
         &self,
         ff: &Arc<Ffmpeg>,
         feed: Feed,
-        dest: Destination,
+        name: String,
+        file: String,
+        to: Destination,
+        settings: &StreamSettings,
+        split: (u64, u64),
+    ) -> Iso {
+        let (run, error) = match self.start_own(ff, &feed, to, settings, split) {
+            Ok(r) => (Some(r), None),
+            Err(e) => {
+                tracing::warn!("Transept: {name} isn't recorded on its own: {e}");
+                (None, Some(e))
+            }
+        };
+        Iso {
+            feed,
+            name,
+            file,
+            run,
+            error,
+        }
+    }
+
+    /// `feed` on a gateway of its own.
+    fn start_own(
+        &self,
+        ff: &Arc<Ffmpeg>,
+        feed: &Feed,
+        to: Destination,
         settings: &StreamSettings,
         (split_s, split_mb): (u64, u64),
-    ) -> Result<(Arc<Gateway>, u64, FrameTap), String> {
-        let igw = Arc::new(Gateway::new(ff.clone()));
-        let d = igw
-            .add_with(dest, settings.clone(), false)
+    ) -> Result<IsoRun, String> {
+        let gw = self.new_gateway(ff);
+        let dest = gw
+            .add_with(to, settings.clone(), false)
             .map_err(|e| e.to_string())?;
         if split_s > 0 || split_mb > 0 {
-            igw.set_split(d, split_s, split_mb);
+            gw.set_split(dest, split_s, split_mb);
         }
-        let tap = if feed == Feed::Vertical {
+        let tap = self.tap_own(feed, &gw).map_err(|e| e.message)?;
+        if *feed == Feed::Vertical {
             // The vertical version carries the stream mix, as program does (mixed in
             // Cantor, maybe a desk bus of its own).
-            let tap = self.tap_vertical(&igw).map_err(|e| e.message)?;
-            self.sound.attach_vertical(&igw);
-            tap
-        } else {
-            let sink = igw.clone();
-            self.transept
-                .tap(feed, move |f| sink.send(f))
-                .map_err(|e| e.message)?
-        };
-        Ok((igw, d, tap))
+            self.sound.attach_vertical(&gw);
+        }
+        Ok(IsoRun {
+            gw,
+            dest,
+            tap: Some(tap),
+            skipped: 0,
+        })
+    }
+
+    /// Taps `feed` for `gw`.
+    fn tap_own(&self, feed: &Feed, gw: &Arc<Gateway>) -> Result<FrameTap, ApiError> {
+        if *feed == Feed::Vertical {
+            return self.tap_vertical(gw);
+        }
+        let gw = gw.clone();
+        self.transept.tap(feed.clone(), move |f| gw.send(f))
     }
 
     /// `POST /transept/recording/stop`: the files finished. `409` when not recording.
@@ -1206,17 +1290,26 @@ impl TranseptStreams {
             (g.recording.take(), g.program.as_ref().map(|p| p.gw.clone()))
         };
         let Some(rec) = rec else { return false };
+        // (Finishing a file takes a while: none goes on meanwhile.)
+        let mut own = Vec::new();
+        for iso in rec.isos.into_iter().chain(rec.vertical) {
+            if let Some(mut run) = iso.run {
+                let skipped = run.skipped();
+                if skipped > 0 {
+                    tracing::info!(name = %iso.name, skipped, "Transept: pictures left out of a recording on its own");
+                }
+                drop(run.tap.take());
+                own.push(run.gw);
+            }
+        }
         let mut file = rec.file.clone();
         if let Some(gw) = gw {
             file = written_to(&file, gw.status().iter().find(|s| s.id == rec.dest));
             gw.remove(rec.dest);
             finished(&gw, rec.dest, Duration::from_secs(5));
         }
-        for iso in rec.isos.into_iter().chain(rec.vertical) {
-            if let Some((igw, _, tap)) = iso.run {
-                drop(tap);
-                igw.close(Duration::from_secs(3));
-            }
+        for gw in own {
+            gw.close(Duration::from_secs(3));
         }
         tracing::info!(file = %file.display(), "Transept: recording stopped");
         self.release_program();
@@ -1246,8 +1339,8 @@ impl TranseptStreams {
                 gw.set_paused(rec.dest, paused);
             }
             for iso in rec.isos.iter().chain(&rec.vertical) {
-                if let Some((igw, d, _)) = &iso.run {
-                    igw.set_paused(*d, paused);
+                if let Some(run) = &iso.run {
+                    run.gw.set_paused(run.dest, paused);
                 }
             }
         }
@@ -1335,10 +1428,9 @@ impl TranseptStreams {
             let vertical = r.vertical.as_ref().map(iso_status);
             let mut health = s.health;
             let mut problem = s.problem.clone();
-            if isos.iter().any(|i| i.state == TranseptStreamState::Failed) {
+            if let Some(i) = (isos.iter()).find(|i| i.state == TranseptStreamState::Failed) {
                 health = worse(health, TranseptHealth::Warning);
-                problem
-                    .get_or_insert_with(|| "a camera's ISO recording isn't being written".into());
+                problem.get_or_insert_with(|| format!("{} isn't being recorded", i.name));
             }
             if vertical
                 .as_ref()
@@ -1365,15 +1457,13 @@ impl TranseptStreams {
                 skipped_pictures: s.skipped_pictures,
                 encoder: encoder.clone(),
                 isos,
+                iso_pictures: g.give.taking(),
                 vertical,
             }
         });
         let settings = &g.stored.recording;
-        let cams = (if settings.iso {
-            self.transept.status().cameras.len()
-        } else {
-            0
-        }) + usize::from(settings.vertical && self.transept.vertical_mix().is_some());
+        let cams = self.on_their_own(settings).len()
+            + usize::from(settings.vertical && self.transept.vertical_mix().is_some());
         let per_hour =
             bytes_per_hour(video_mbps(settings.quality, format, true)) * (1 + cams as u64);
         let disk = TranseptDiskStatus {
@@ -1422,6 +1512,18 @@ impl TranseptStreams {
         if let Some(r) = &recording {
             let text = r.problem.as_ref().map(|p| format!("Recording: {p}"));
             trouble("recording", r.health, text.as_ref());
+        }
+        if let Some(r) = &recording
+            && let Some((at, since_ms)) = g.given
+            && (r.iso_pictures != TranseptIsoPictures::All || at.elapsed() < RESTORED_FOR)
+        {
+            let (level, text) = given_words(r.iso_pictures, !streams.is_empty());
+            alerts.push(TranseptAlert {
+                level,
+                about: "recording".into(),
+                text,
+                since_ms,
+            });
         }
         if let Some((text, at, at_ms)) = &g.note
             && at.elapsed() < NOTE_FOR
@@ -1503,7 +1605,7 @@ impl TranseptStreams {
                     self.stop_all_locked();
                 }
             } else {
-                self.tap_again(generation);
+                self.tap_again();
             }
         }
         // The disk, off the locks.
@@ -1543,6 +1645,7 @@ impl TranseptStreams {
                 }
             }
         }
+        self.look_at_load();
         // Dropped packets since the last look, and how long each problem has lasted.
         {
             let mut g = lock(&self.inner);
@@ -1590,27 +1693,78 @@ impl TranseptStreams {
         self.publish();
     }
 
-    /// Taps the engine again when it was started again since (`ops` held).
-    fn tap_again(&self, generation: u64) {
+    /// The files on their own take fewer pictures while the program can't keep up, and more
+    /// again after ([`GiveWay`]).
+    fn look_at_load(&self) {
+        let rate = {
+            let (n, d) = self.format().fps.fraction();
+            f64::from(n) / f64::from(d)
+        };
         let mut g = lock(&self.inner);
-        let stale =
-            |p: &Option<Program>| p.as_ref().is_some_and(|p| p.tap.generation != generation);
-        let rec_stale = g.recording.as_ref().is_some_and(|r| {
-            r.isos.iter().chain(&r.vertical).any(|i| {
-                i.run
-                    .as_ref()
-                    .is_some_and(|(_, _, t)| t.generation != generation)
-            })
-        });
-        if !stale(&g.program) && !stale(&g.vertical) && !rec_stale {
+        let Some(rec) = g.recording.as_ref().filter(|r| !r.isos.is_empty()) else {
             return;
+        };
+        let sent = |s: &DestinationStatus, file: bool| Sent {
+            skipped: s.skipped_pictures,
+            file: file.then_some((s.lag_ms, s.disk_cuts)),
+        };
+        let mut load = Load::default();
+        for m in [StreamMix::Main, StreamMix::Vertical] {
+            for s in slot(&g, m).iter().flat_map(|p| p.gw.status()) {
+                let file = m == StreamMix::Main && s.id == rec.dest;
+                load.sent.insert(dkey(m, s.id), sent(&s, file));
+            }
         }
+        if let Some(v) = rec.vertical.as_ref().and_then(|v| v.run.as_ref()) {
+            for s in v.gw.status() {
+                load.sent.insert(u64::MAX, sent(&s, true));
+            }
+        }
+        load.pictures =
+            (g.program.as_ref()).map(|p| (p.fed.pictures.load(Ordering::Relaxed), rate));
+        let Some((taking, why)) = g.give.look(Instant::now(), load) else {
+            return;
+        };
+        g.given = Some((Instant::now(), now_ms()));
+        for run in (g.recording.iter().flat_map(|r| &r.isos)).filter_map(|i| i.run.as_ref()) {
+            if let Some(t) = &run.tap {
+                t.set_level(give_way::level(taking));
+            }
+        }
+        match why {
+            Some(why) => tracing::warn!(
+                pictures = ?taking,
+                "Transept: recordings of cameras and inputs on their own take fewer pictures so that the stream keeps up: {why}"
+            ),
+            None => tracing::info!(
+                pictures = ?taking,
+                "Transept: recordings of cameras and inputs on their own take more pictures again"
+            ),
+        }
+    }
+
+    /// Something recorded on its own is another input of the engine by now.
+    fn moved(&self) -> bool {
+        let g = lock(&self.inner);
+        (g.recording.iter().flat_map(|r| &r.isos)).any(|i| self.is_stale(i))
+    }
+
+    fn is_stale(&self, i: &Iso) -> bool {
+        let tap = i.run.as_ref().and_then(|r| r.tap.as_ref());
+        tap.is_some_and(|t| self.transept.is_stale(t, &i.feed))
+    }
+
+    /// Taps again what gives no more pictures: the engine was started again since, or an input
+    /// of it is another one (`ops` held).
+    fn tap_again(&self) {
+        let mut g = lock(&self.inner);
+        let mut again = false;
         for mix in [StreamMix::Main, StreamMix::Vertical] {
-            let p = match mix {
-                StreamMix::Main => g.program.as_mut(),
-                StreamMix::Vertical => g.vertical.as_mut(),
+            let (p, feed) = match mix {
+                StreamMix::Main => (g.program.as_mut(), Feed::Program),
+                StreamMix::Vertical => (g.vertical.as_mut(), Feed::Vertical),
             };
-            let Some(p) = p.filter(|p| p.tap.generation != generation) else {
+            let Some(p) = p.filter(|p| self.transept.is_stale(&p.tap, &feed)) else {
                 continue;
             };
             let gw = p.gw.clone();
@@ -1619,7 +1773,10 @@ impl TranseptStreams {
                 StreamMix::Vertical => self.tap_vertical(&gw),
             };
             match tap {
-                Ok(t) => p.tap = t,
+                Ok(t) => {
+                    p.tap = t;
+                    again = true;
+                }
                 Err(e) => tracing::warn!(
                     "Transept streams: the {} can't be tapped again: {}",
                     if mix == StreamMix::Main {
@@ -1631,31 +1788,44 @@ impl TranseptStreams {
                 ),
             }
         }
-        if let Some(r) = g.recording.as_mut() {
-            for iso in r.isos.iter_mut().chain(r.vertical.as_mut()) {
-                let Some((igw, _, tap)) = iso.run.as_mut() else {
-                    continue;
-                };
-                if tap.generation == generation {
-                    continue;
+        if again {
+            // (The pictures missed meanwhile are no sign of a slow machine.)
+            g.give.forget();
+        }
+        let level = give_way::level(g.give.taking());
+        let Some(r) = g.recording.as_mut() else {
+            return;
+        };
+        for iso in r.isos.iter_mut().chain(r.vertical.as_mut()) {
+            if !self.is_stale(iso) {
+                continue;
+            }
+            let Some(run) = iso.run.as_mut() else {
+                continue;
+            };
+            match self.tap_own(&iso.feed, &run.gw) {
+                Ok(t) => {
+                    if iso.feed != Feed::Vertical {
+                        t.set_level(level);
+                    }
+                    run.skipped = run.skipped();
+                    run.tap = Some(t);
+                    iso.error = None;
+                    tracing::info!(name = %iso.name, "Transept: a recording on its own goes on from its new input");
                 }
-                let feed = igw.clone();
-                let tapped = if iso.camera.is_empty() {
-                    self.tap_vertical(&feed)
-                } else {
-                    self.transept
-                        .tap(Feed::Camera(iso.camera.clone()), move |f| feed.send(f))
-                };
-                match tapped {
-                    Ok(t) => *tap = t,
-                    Err(e) => iso.error = Some(e.message),
+                Err(e) => {
+                    if e.code == ErrorCode::NotFound {
+                        // (Removed: it isn't coming back.)
+                        run.skipped = run.skipped();
+                        run.tap = None;
+                    }
+                    iso.error = Some(e.message);
                 }
             }
         }
-        tracing::info!(
-            generation,
-            "Transept streams: the engine started again, tapped again"
-        );
+        if again {
+            tracing::info!("Transept streams: the engine started again, tapped again");
+        }
     }
 
     /// `GET /transept/recordings`: the recordings folder's MP4 and MKV files, newest first.
@@ -1739,15 +1909,18 @@ impl TranseptStreams {
     }
 }
 
-/// How a file recorded on its own gateway (an ISO camera, the vertical version) is doing.
+/// How a file recorded on its own (a camera, an input, the vertical version) is doing.
 fn iso_status(i: &Iso) -> TranseptIsoStatus {
-    let st = i
-        .run
-        .as_ref()
-        .and_then(|(igw, d, _)| igw.status().into_iter().find(|s| s.id == *d));
+    let st = (i.run.as_ref()).and_then(|r| r.gw.status().into_iter().find(|s| s.id == r.dest));
     let ing = st.as_ref().map(|s| ingest(s, false));
+    let (camera, input) = match &i.feed {
+        Feed::Camera(id) => (id.clone(), None),
+        Feed::Input(id) => (String::new(), Some(id.clone())),
+        _ => (String::new(), None),
+    };
     TranseptIsoStatus {
-        camera: i.camera.clone(),
+        camera,
+        input,
         name: i.name.clone(),
         file: name_of(&written_to(Path::new(&i.file), st.as_ref())),
         state: ing
@@ -1757,7 +1930,33 @@ fn iso_status(i: &Iso) -> TranseptIsoStatus {
             .error
             .clone()
             .or(ing.as_ref().and_then(|x| x.error.clone())),
-        bytes: ing.map_or(0, |x| x.bytes),
+        bytes: ing.as_ref().map_or(0, |x| x.bytes),
+        skipped_pictures: ing.map_or(0, |x| x.skipped_pictures)
+            + i.run.as_ref().map_or(0, IsoRun::skipped),
+    }
+}
+
+/// What the operators are told of the files on their own taking `now`, once they took fewer
+/// (`streaming`: something is live); level `Ok`: it is over.
+fn given_words(now: TranseptIsoPictures, streaming: bool) -> (TranseptHealth, String) {
+    let first = if streaming {
+        "the stream keeps up"
+    } else {
+        "the program's recording keeps up"
+    };
+    match now {
+        TranseptIsoPictures::All => (
+            TranseptHealth::Ok,
+            "Camera recordings have every picture again".into(),
+        ),
+        TranseptIsoPictures::Half => (
+            TranseptHealth::Warning,
+            format!("Camera recordings use fewer pictures so {first}"),
+        ),
+        TranseptIsoPictures::None => (
+            TranseptHealth::Warning,
+            format!("Camera recordings take only sound for now so {first}"),
+        ),
     }
 }
 
@@ -1910,13 +2109,20 @@ fn remove_live(gw: &Gateway, l: &Live) {
 
 /// The watcher (see the module docs): once a second until the server stops.
 fn watch(me: Weak<TranseptStreams>) {
+    let mut ticked = Instant::now();
     loop {
-        std::thread::sleep(TICK);
+        std::thread::sleep(MOVED);
         let Some(s) = me.upgrade() else { return };
         if s.stopped.load(Ordering::Relaxed) {
             return;
         }
-        s.tick();
+        if ticked.elapsed() >= TICK {
+            ticked = Instant::now();
+            s.tick();
+        } else if s.moved() {
+            let _ops = lock(&s.ops);
+            s.tap_again();
+        }
     }
 }
 

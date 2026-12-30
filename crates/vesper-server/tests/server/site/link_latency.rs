@@ -254,17 +254,10 @@ async fn big_upload(addr: SocketAddr, auth: Option<&str>, collection: &str, size
 #[ignore = "latency probe: run by hand"]
 async fn link_latency_probe() {
     let fx = fixture("h4-latency");
-    let free_tcp = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    let free_udp = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let (link_http, link_quic) = link_ports();
     let site = SiteConfig {
-        link_http: free_tcp,
-        link_quic: free_udp,
+        link_http,
+        link_quic,
         ..SiteConfig::loopback()
     };
     let server = start_with(&fx, true, site).await;
@@ -284,7 +277,7 @@ async fn link_latency_probe() {
     let token = lan_first(
         got["linkToken"].as_str().unwrap(),
         // QUIC first, as production tokens carry it; the WebSocket URL is the fallback.
-        &lan_urls("127.0.0.1", http_port, free_udp.port()),
+        &lan_urls("127.0.0.1", http_port, link_quic.port()),
     )
     .unwrap();
     let oriel = got["appKeys"]

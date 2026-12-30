@@ -29,6 +29,10 @@ async fn server_info(
         Some(axum::Extension(super::KeyUnchecked(true))) => protocol::AuthStatus::Unchecked,
         _ => access.status(),
     };
+    let known = matches!(
+        auth,
+        protocol::AuthStatus::Local | protocol::AuthStatus::Paired
+    );
     ok(ServerInfo {
         id: id.id.to_string(),
         name: id.name,
@@ -49,6 +53,7 @@ async fn server_info(
             .collect(),
         auth,
         site_id: app.shared.site.handle().map(|h| h.authority().site_id()),
+        in_use: known && crate::transcripts::busy(&app.shared).is_some(),
     })
 }
 

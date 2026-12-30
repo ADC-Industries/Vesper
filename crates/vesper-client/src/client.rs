@@ -23,6 +23,8 @@ pub struct ServerIdentity {
     pub version: String,
     /// The site it is in (`ServerInfo.siteId`).
     pub site_id: Option<String>,
+    /// Something is on at it now: a service, a recording, … (`ServerInfo.inUse`).
+    pub in_use: bool,
 }
 
 /// A client of one Vesper server.

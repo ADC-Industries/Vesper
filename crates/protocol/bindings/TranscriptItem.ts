@@ -3,7 +3,7 @@ import type { TranscriptKept } from "./TranscriptKept";
 import type { TranscriptTrack } from "./TranscriptTrack";
 
 /**
- * `GET /transcripts/items/{item}`: a sound or recording of the media library, as its
+ * `GET /transcripts/items/{item}`: a sound, video or recording of the media library, as its
  * transcripts go.
  */
 export type TranscriptItem = { 
@@ -16,7 +16,7 @@ item: string,
  */
 title: string, 
 /**
- * A multitrack recording of the desk (else a sound file).
+ * A multitrack recording of the desk (else a sound or video file).
  */
 recording: boolean, 
 /**
@@ -24,7 +24,8 @@ recording: boolean,
  */
 seconds: number | null, 
 /**
- * A recording's tracks, for a transcript of one of them.
+ * A recording's tracks, or the sound tracks of a file with several, for a transcript of
+ * one of them. A file's first one's is kept with `track` null.
  */
 tracks: Array<TranscriptTrack>, 
 /**
@@ -32,6 +33,6 @@ tracks: Array<TranscriptTrack>,
  */
 kept: Array<TranscriptKept>, 
 /**
- * Why none can be made of it, in a sentence (its format).
+ * Why none can be made of it, in a sentence (a video without sound, a picture).
  */
 problem?: string, };

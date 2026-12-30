@@ -1,5 +1,5 @@
 //! Off-site join: a PC that can't come to the site's network first (another campus, a home
-//! office) joins with an **off-site join token** an admin made in Vesper Site Manager ▸ Pairing codes
+//! office) joins with an **off-site join token** an admin made in Vesper Site Manager ▸ Devices
 //! (`IDNJ1-…`, it carries the site's public addresses).
 //!
 //! 1. **The join step takes it** where the server's address goes (or the code): pasted, or the
@@ -12,7 +12,7 @@
 //!    addresses the token carries. The site makes these tokens as IDN's kind that waits: the
 //!    join is a request, the Node gets no certificate and nothing of the site, and IDN asks
 //!    again by itself every 10 s ([`vesper_link_client::node::LinkState::waiting`]). The PC is
-//!    listed in Vesper Site Manager ▸ PCs as asking to join, marked with the token's name. A failed join
+//!    listed in Vesper Site Manager ▸ Devices as asking to join, marked with the token's name. A failed join
 //!    keeps nothing (the Node's folder is removed); the reason is put in plain words
 //!    ([`enrol_problem`]).
 //! 3. **Answered at the site**: approved, IDN admits it and it joins at its next asking (this
@@ -75,13 +75,14 @@ const LOOK_EVERY: Duration = Duration::from_secs(2);
 const LOST_AFTER: Duration = Duration::from_secs(60);
 
 /// Said when a pairing code is typed with an off-site join token.
-pub const CODE_NOT_USED: &str = "From off site this PC asks to join, and someone at the site approves it in Vesper Site Manager › PCs: a pairing code can't be used. Choose \"Ask to join\" and paste the token again.";
+pub const CODE_NOT_USED: &str = "From off site this PC asks to join, and someone at the site approves it in Vesper Site Manager › Devices: a pairing code can't be used. Choose \"Ask to join\" and paste the token again.";
 
 /// The note of an off-site join whose pairing code wasn't right (it waits for an approval).
 pub const CODE_WRONG_NOTE: &str = "The pairing code wasn't right";
 
 /// Where to make a new token, said in each refusal.
-const NEW_TOKEN: &str = "Ask the site's administrator for a new one (Vesper Site Manager › Pairing codes › Off-site join).";
+const NEW_TOKEN: &str =
+    "Ask the site's administrator for a new one (Vesper Site Manager › Devices › Off-site join).";
 
 /// The Node joined with an off-site join token and wasn't paired yet (`dir`: the link's
 /// folder): taken up again after a restart.

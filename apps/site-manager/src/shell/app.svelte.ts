@@ -11,6 +11,7 @@
 // site's pages are read again when their events say so; the status pages (and every page while
 // it is closed) are read again every few seconds.
 
+import type { ServiceFacts } from "../lib/pages/overview/services";
 import type { CodexStatus, LogTail, MachineDetails, OutputReport, ServerDetails, ServerInfo } from "$protocol";
 import { PROTOCOL_VERSION } from "$protocol";
 import { LauncherKeys, ServerLink, windowSessions, RestClient, errorText, type SocketLike } from "@vesper/client";
@@ -52,6 +53,8 @@ export class AppState implements SiteHost {
   page = $state<PageId>("overview");
   codexStatus = $state.raw<CodexStatus | null>(null);
   details = $state.raw<ServerDetails | null>(null);
+  /** What the server runs, for Overview; null: not read yet. */
+  services = $state.raw<ServiceFacts | null>(null);
   /** The outputs and their live status (`GET /outputs/status`); null until read. */
   outputs = $state.raw<OutputReport[] | null>(null);
   outputsProblem = $state<string | null>(null);
@@ -73,7 +76,7 @@ export class AppState implements SiteHost {
   readonly displays: DisplaysState;
   /** The Codex's collections (made, renamed, deleted, restored). */
   readonly collections: CollectionsState;
-  /** The server machine (System ▸ Server machine), through the server's pass-through. */
+  /** The server machine (System ▸ Server Status), through the server's pass-through. */
   readonly machine: MachineState;
   /** Live updates (the events-only WebSocket). */
   readonly events: SiteEvents;
@@ -205,6 +208,7 @@ export class AppState implements SiteHost {
     this.site.close();
     this.codexStatus = null;
     this.details = null;
+    this.services = null;
     this.outputs = null;
     this.machineDetails = null;
     this.log = null;
@@ -241,7 +245,7 @@ export class AppState implements SiteHost {
     const jobs: Promise<unknown>[] = [s.loadStatus()];
     switch (this.page) {
       case "overview":
-        jobs.push(s.loadDevices(), s.loadJoin(), s.loadEvents(), s.loadBackups(), s.loadCloudBackup(), this.loadDetails());
+        jobs.push(s.loadDevices(), s.loadPcs(), s.loadJoin(), s.loadEvents(), s.loadBackups(), s.loadCloudBackup(), this.loadDetails(), this.loadServices());
         if (this.has("updates")) jobs.push(this.updates.load());
         break;
       case "setup":
@@ -249,16 +253,8 @@ export class AppState implements SiteHost {
         jobs.push(s.loadSettings(), s.loadSecurity(), s.loadPcs());
         break;
       case "devices":
-        jobs.push(s.loadDevices(), this.loadDetails(), this.displays.load());
-        break;
-      case "pcs":
-        jobs.push(s.loadPcs(), s.loadJoin());
-        break;
-      case "codes":
-        jobs.push(s.loadPairingCodes());
-        break;
-      case "join":
-        jobs.push(s.loadJoin(), s.loadJoinCode(), s.loadEvents());
+        // (The updates are read by the page, every few seconds while it is shown.)
+        jobs.push(s.loadDevices(), s.loadPcs(), s.loadJoin(), s.loadPairingCodes(), s.loadJoinCode(), s.loadEvents(), this.loadDetails(), this.displays.load());
         break;
       case "users":
         jobs.push(s.loadSecurity());
@@ -273,25 +269,19 @@ export class AppState implements SiteHost {
         jobs.push(s.loadBackups());
         break;
       case "cloud":
-        jobs.push(s.loadCloudBackup(), s.loadLocations());
+        jobs.push(s.loadCloudBackup(), s.loadLocations(), s.loadCloudLibrary());
         break;
       case "remote":
         jobs.push(s.loadRemoteAccess());
         break;
       case "machine":
-        jobs.push(this.machine.load());
+        jobs.push(this.loadDetails(), s.loadStorage(), this.loadMachineDetails(), this.machine.load());
         break;
       case "outputs":
         jobs.push(this.loadOutputs());
         break;
-      case "hardware":
-        jobs.push(this.loadDetails(), s.loadStorage(), this.loadMachineDetails(), this.machine.load());
-        break;
       case "logs":
         jobs.push(s.loadDevices(), this.loadLog());
-        break;
-      case "updates":
-        // (The Updates page reads its own, every few seconds while it is shown.)
         break;
     }
     await Promise.all(jobs);
@@ -316,6 +306,18 @@ export class AppState implements SiteHost {
       if (this.client === r) this.details = d;
     } catch {
       /* an older server */
+    }
+  }
+
+  async loadServices() {
+    const r = this.client;
+    if (!r) return;
+    try {
+      // (A server without Cantor or Transept has no such route.)
+      const [programs, cantor, transept] = await Promise.all([statusApi.programs(r), this.has("cantor") ? statusApi.cantor(r) : null, this.has("transept") ? statusApi.transept(r) : null]);
+      if (this.client === r) this.services = { programs, cantor, transept, codex: this.has("codex") };
+    } catch {
+      /* the last read stays; the page says when the server doesn't answer */
     }
   }
 

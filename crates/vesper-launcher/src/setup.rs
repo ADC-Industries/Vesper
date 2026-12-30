@@ -105,7 +105,7 @@ pub enum JoinState {
         /// Seconds until it ends unanswered (as of the last answer).
         expires_in_seconds: u64,
         /// The check code the site's server made for this request (6 digits): shown while it
-        /// waits, as Vesper Site Manager ▸ PCs shows it with the request. `None` from a
+        /// waits, as Vesper Site Manager ▸ Devices shows it with the request. `None` from a
         /// server before 0.3.0, which makes none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         check_code: Option<String>,
@@ -118,7 +118,7 @@ pub enum JoinState {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         off_site: bool,
         /// Off site, asking to join: the site has this PC's request and it is not on the site
-        /// at all until someone there approves it (Vesper Site Manager › PCs). No check code:
+        /// at all until someone there approves it (Vesper Site Manager › Devices). No check code:
         /// the request is marked with the token's name.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         asking: bool,

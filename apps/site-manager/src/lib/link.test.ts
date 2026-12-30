@@ -5,8 +5,8 @@ import { formatBytes, plural } from "./format";
 describe("Site Manager's links", () => {
   it("open the app, a page, at a server", () => {
     expect(parseLink("vesper-site-manager://open")).toEqual({ page: null, server: null });
-    expect(parseLink("vesper-site-manager://pcs/")).toEqual({ page: "pcs", server: null });
-    expect(parseLink("VESPER-SITE-MANAGER://updates?server=127.0.0.1:5555")).toEqual({ page: "updates", server: "127.0.0.1:5555" });
+    expect(parseLink("vesper-site-manager://devices/")).toEqual({ page: "devices", server: null });
+    expect(parseLink("VESPER-SITE-MANAGER://machine?server=127.0.0.1:5555")).toEqual({ page: "machine", server: "127.0.0.1:5555" });
   });
   it("are no other app's, nor an unknown page", () => {
     expect(parseLink("vesper-oriel://open")).toBeNull();

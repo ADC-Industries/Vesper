@@ -1498,7 +1498,7 @@ pub fn playlist_items(
 
 /// The library items of the playlists `kept`, those to come first in front (how many), and of
 /// the media bins.
-fn scheduled_items(
+pub(crate) fn scheduled_items(
     c: &crate::data::CollectionContent,
     kept: &super::keep::Kept,
 ) -> (Vec<String>, usize) {
@@ -1513,7 +1513,7 @@ fn scheduled_items(
 }
 
 /// The library items of what is live or open on this box.
-fn items_in_use(c: &crate::data::CollectionContent, used: &super::InUse) -> Vec<String> {
+pub(crate) fn items_in_use(c: &crate::data::CollectionContent, used: &super::InUse) -> Vec<String> {
     let mut g = Gathered::default();
     g.assets(c, used.assets.iter().copied());
     for p in used.presentations.iter().filter_map(|p| c.presentation(*p)) {
@@ -1523,6 +1523,7 @@ fn items_in_use(c: &crate::data::CollectionContent, used: &super::InUse) -> Vec<
         g.assets(c, named_assets(p));
     }
     g.playlists(c, &used.playlists);
+    g.items.extend(used.items.iter().cloned());
     g.items
 }
 
@@ -1579,6 +1580,61 @@ pub fn playlist_media(
             })
         })
         .collect()
+}
+
+/// The media files of a playlist that are only in the cloud ([`cloud_files`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CloudFiles {
+    /// Videos, pictures and sounds.
+    pub videos: usize,
+    pub pictures: usize,
+    pub sounds: usize,
+    /// The storage they are in doesn't answer now.
+    pub storage_silent: bool,
+}
+
+impl CloudFiles {
+    /// How many.
+    pub fn files(&self) -> usize {
+        self.videos + self.pictures + self.sounds
+    }
+
+    /// "3 videos", or "4 files" of more than one kind (`None`: none).
+    pub fn words(&self) -> Option<String> {
+        let n = self.files();
+        let what = match n {
+            0 => return None,
+            _ if n == self.videos => "video",
+            _ if n == self.pictures => "picture",
+            _ if n == self.sounds => "sound",
+            _ => "file",
+        };
+        Some(format!("{n} {what}{}", if n == 1 { "" } else { "s" }))
+    }
+}
+
+/// The library files the playlist items `items` use that are only in the cloud (on the
+/// library's own server).
+pub fn cloud_files(
+    c: &crate::data::CollectionContent,
+    items: &[model::PlaylistItem],
+) -> CloudFiles {
+    let mut seen = HashSet::new();
+    let mut out = CloudFiles::default();
+    for a in items.iter().flat_map(|it| playlist_item_assets(c, it)) {
+        let Some(id) = library_item(c, a) else {
+            continue;
+        };
+        if !c.library.item(&id).is_some_and(|f| f.cloud) || !seen.insert(id) {
+            continue;
+        }
+        match c.assets.get(&a).map(|a| a.kind) {
+            Some(model::MediaKind::Image) => out.pictures += 1,
+            Some(model::MediaKind::Audio) => out.sounds += 1,
+            _ => out.videos += 1,
+        }
+    }
+    out
 }
 
 /// Brings the media of playlist items `items` to this box before the rest, in their order.
@@ -2786,6 +2842,7 @@ fn wanted(lib: &super::library::MediaLibrary, id: &str) -> bool {
         return lib.want(id);
     }
     if !lib.copying(id) {
+        lib.note_read(id);
         return true;
     }
     lib.bring_first(&[id.to_string()]);

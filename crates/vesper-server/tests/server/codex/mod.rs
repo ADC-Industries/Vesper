@@ -27,7 +27,7 @@ mod previews;
 mod relink;
 mod scripture;
 mod search;
-mod showbox;
+pub(crate) mod showbox;
 mod showbox_backups;
 mod site_presence;
 mod versions;

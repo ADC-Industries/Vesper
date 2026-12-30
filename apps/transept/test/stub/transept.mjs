@@ -23,6 +23,7 @@ export function transeptControl() {
     role: "admin",
     /** `open`, `operatorPcs` or `users`. */
     access: "open",
+    starting: false,
     enabled: true,
     /** The server offers the video socket (`transeptVideo`). */
     video: true,
@@ -245,8 +246,9 @@ export function tallyOf(c, sw = c.switcher) {
 export function transeptStatus(c) {
   return {
     enabled: c.enabled,
-    running: c.enabled,
-    ...(c.enabled ? { programName: "Transept", runningFormat: c.runningFormat ?? c.format, switcher: { ...c.switcher, tally: tallyOf(c) }, compositor: c.compositor } : {}),
+    // (`starting`: on, its scenes not on the engine yet.)
+    running: c.enabled && !c.starting,
+    ...(c.enabled && !c.starting ? { programName: "Transept", runningFormat: c.runningFormat ?? c.format, switcher: { ...c.switcher, tally: tallyOf(c) }, compositor: c.compositor } : {}),
     programPublished: c.enabled,
     cameras: c.enabled ? c.cameras : [],
     scenes: scenesOf(c),
@@ -362,9 +364,18 @@ function diskOf(c, perHour) {
   return { ...disk, freeBytes: c.freeBytes, secondsLeft, atCurrentRate: current, low: c.freeBytes < neededBytes || secondsLeft < 600 };
 }
 
+/** What is recorded on its own: the cameras not left out, the inputs chosen. */
+function isosOf(c) {
+  const r = c.recordingSettings;
+  if (!r.iso) return [];
+  const cameras = c.cameras.filter((cam) => !(r.isoWithout ?? []).includes(cam.id));
+  const inputs = c.inputs.filter((i) => (r.isoInputs ?? []).includes(i.id));
+  return [...cameras.map((x) => ({ camera: x.id, name: x.name })), ...inputs.map((x) => ({ camera: "", input: x.id, name: x.name }))];
+}
+
 export function streamsStatus(c) {
   const r = c.recordingSettings;
-  const perHour = (RECORDING_MBPS[r.quality] * 1e6 * 3600) / 8 * (r.iso ? 1 + c.cameras.length : 1);
+  const perHour = (RECORDING_MBPS[r.quality] * 1e6 * 3600) / 8 * (1 + isosOf(c).length);
   return {
     streams: c.live,
     ...(c.recording ? { recording: c.recording } : {}),
@@ -395,7 +406,8 @@ export function recordingNow(c, over = {}) {
     videoKbps: RECORDING_MBPS[r.quality] * 1000,
     skippedPictures: 0,
     encoder: "VA-API",
-    isos: r.iso ? c.cameras.map((cam) => ({ camera: cam.id, name: cam.name, file: `${r.name} ${stamp} - ${cam.name}.${r.container}`, state: "live", bytes: 0 })) : [],
+    isos: isosOf(c).map((i) => ({ ...i, file: `${r.name} ${stamp} - ${i.name}.${r.container}`, state: "live", bytes: 0, skippedPictures: 0 })),
+    isoPictures: "all",
     ...over,
   };
 }

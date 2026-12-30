@@ -42,6 +42,10 @@ export default async function ({ page, openPage, shot, settle, step, esc }) {
     await page.mouse.up();
     await settle(300);
     await shot("page-library-media-trim");
+    // The list read again meanwhile (every 5 s while files come back from the cloud) keeps it.
+    await page.waitForResponse((r) => /\/collections\/[^/]+\/media/.test(r.url()), { timeout: 8000 });
+    await settle(300);
+    if (!(await page.getByTestId("media-trim").getByRole("button", { name: "Cancel" }).isVisible())) throw new Error("reading the list again threw the trim away");
     await page.getByTestId("media-trim").getByRole("button", { name: "Cancel" }).click();
     await settle(200);
   });

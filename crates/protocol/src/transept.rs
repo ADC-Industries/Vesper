@@ -263,9 +263,9 @@ pub struct TranseptCameraEntry {
 pub struct TranseptStatus {
     /// The Transept setting: its engine runs in this server.
     pub enabled: bool,
-    /// The engine runs.
+    /// The engine runs and can be operated. Not while it starts: its scenes aren't on it yet.
     pub running: bool,
-    /// Why the engine doesn't run while enabled.
+    /// Why the engine doesn't run while enabled (absent: it is starting).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub problem: Option<String>,
@@ -554,6 +554,17 @@ pub enum TranseptInputSource {
         /// 1–16.
         preset: u8,
     },
+}
+
+impl TranseptInputSource {
+    /// It shows moving pictures of its own: it can be recorded on its own
+    /// (`TranseptRecordingSettings::iso_inputs`).
+    pub fn is_video(&self) -> bool {
+        matches!(
+            self,
+            TranseptInputSource::Network { .. } | TranseptInputSource::Screen { .. }
+        )
+    }
 }
 
 /// How a title is laid out.
