@@ -64,7 +64,7 @@ export class UpdatesState {
       this.settings = s;
       this.problem = null;
     } catch (e) {
-      if (this.host.rest() === conn) this.problem = errorText(e);
+      if (this.host.rest() === conn && !this.sitePage.quiet) this.problem = errorText(e);
     } finally {
       this.loaded = true;
     }

@@ -112,6 +112,12 @@ pub trait Server: Send + Sync + 'static {
     fn presence_serve(&self, fingerprint: &str, kind: &str, payload: &[u8]) -> Reply;
     /// The site's presence list pushed by the Codex (on a show box).
     fn presence_pushed(&self, payload: &[u8]) -> Reply;
+    /// The site's server asks about this server's services, or switches one
+    /// ([`super::link::SERVICES`]; blocking).
+    fn services_asked(&self, payload: &[u8]) -> Reply;
+    /// The site's server asks what is wrong on this machine ([`super::link::FAULTS`];
+    /// blocking).
+    fn faults_asked(&self) -> Reply;
     /// This machine's network interfaces' addresses (for the REST addresses a box offers its
     /// own Codex at, [`super::site_codexes`]).
     fn lan_addresses(&self) -> Vec<std::net::IpAddr>;
@@ -262,6 +268,12 @@ impl<T: Server + ?Sized> Server for Arc<T> {
     }
     fn presence_pushed(&self, payload: &[u8]) -> Reply {
         (**self).presence_pushed(payload)
+    }
+    fn services_asked(&self, payload: &[u8]) -> Reply {
+        (**self).services_asked(payload)
+    }
+    fn faults_asked(&self) -> Reply {
+        (**self).faults_asked()
     }
     fn lan_addresses(&self) -> Vec<std::net::IpAddr> {
         (**self).lan_addresses()

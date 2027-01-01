@@ -14,8 +14,9 @@
 //!   file: tried again every [`SAVE_AGAIN`].
 //! - **What is wrong now** ([`CantorProblem`], the status's `problems`), from the desk's
 //!   `Console::problems` about twice a second: `state_not_saved`, `plugin_failed`,
-//!   `recorder_failed` with level `warning` (the recording goes on) and `disk_low` (told only
-//!   while the desk records). They end by themselves. IDN's `disk_low` keeps the free space of
+//!   `recorder_failed` with level `warning` (the recording goes on), `disk_low` (told only
+//!   while the desk records), `recorder_late` and what is wrong with the sound ([`SOUND`]).
+//!   They end by themselves. IDN's `disk_low` keeps the free space of
 //!   when it began, so Vesper reads what is free now.
 
 use super::behind::now_ms;
@@ -33,6 +34,17 @@ const LOOK_EVERY: Duration = Duration::from_millis(500);
 
 /// How long after a failed write of [`STOPPED_FILE`] it is tried again.
 const SAVE_AGAIN: Duration = Duration::from_secs(10);
+
+/// The desk's problems with its sound that a person can do something about, told in the desk's
+/// words. (Not `overloaded` and `clock_held`: being late is [`super::behind`]'s to tell.)
+const SOUND: &[&str] = &[
+    "sound_missing",
+    "source_clock_wrong",
+    "clock_here_wrong",
+    "clock_restarted",
+    "realtime_refused",
+    "plugins_late",
+];
 
 /// How [`STOPPED_FILE`] stands.
 #[derive(Default)]
@@ -83,6 +95,14 @@ pub fn problems_of(list: &[Value]) -> Vec<CantorProblem> {
                 free_bytes: free_at(Path::new(&text(p, "path")))
                     .or_else(|| p["free_bytes"].as_u64())
                     .map(rounded_down),
+            }),
+            // (Its own figures can stand still while the disk hangs: the state's are right.)
+            "recorder_late" => Some(CantorProblem::RecordingLate {
+                recording: text(p, "folder"),
+            }),
+            name if SOUND.contains(&name) => Some(CantorProblem::Sound {
+                problem: name.into(),
+                error: why(p),
             }),
             _ => None,
         })
@@ -353,6 +373,10 @@ mod tests {
             json!({"problem": "disk_low", "level": "warning", "folder": "Evening",
                    "path": "/no/such/folder/Evening", "free_bytes": 2_864_459_776_u64,
                    "free_gb": 2.9, "text": "the recording's disk is almost full (2.9 GB left)"}),
+            json!({"problem": "recorder_late", "level": "warning", "folder": "Evening",
+                   "path": "/x/Evening", "dropped_blocks": 0, "lag_s": 2.1, "text": "t"}),
+            json!({"problem": "source_clock_wrong", "level": "warning",
+                   "text": "the clock of STAGE is wrong by 40 ms"}),
         ];
         assert_eq!(
             problems_of(&list),
@@ -378,6 +402,13 @@ mod tests {
                 CantorProblem::DiskLow {
                     recording: "Evening".into(),
                     free_bytes: Some(2_800_000_000)
+                },
+                CantorProblem::RecordingLate {
+                    recording: "Evening".into()
+                },
+                CantorProblem::Sound {
+                    problem: "source_clock_wrong".into(),
+                    error: "the clock of STAGE is wrong by 40 ms".into()
                 },
             ]
         );

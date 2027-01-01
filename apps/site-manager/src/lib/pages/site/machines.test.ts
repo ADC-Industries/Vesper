@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LauncherEntry, SiteDevice, SitePc } from "$protocol";
-import { launcherProblem, machineKind, machineStatus, machines, machinesSummary, readyUpdates } from "./machines";
+import { groupFilters, launcherProblem, isServer, machineGroup, machineKind, machineStatus, machines, machinesSummary, ownServer, readyUpdates } from "./machines";
 
 const NOW = Date.parse("2026-12-29T12:00:00Z");
 const dev = (over: Partial<SiteDevice>): SiteDevice =>
@@ -40,6 +40,26 @@ describe("one row per machine", () => {
   });
 });
 
+describe("the Vesper servers", () => {
+  const box = dev({ fingerprint: "a", name: "Chapel (Vesper)" });
+  it("are known by their Launcher or their name in the site", () => {
+    expect(isServer(machines([box], [], [])[0]!)).toBe(true);
+    expect(isServer(machines([], [], [launcher("p1", "Booth")])[0]!)).toBe(true);
+    expect(isServer(machines([], [], [launcher("p1", "Booth", { products: [{ product: "vesper-oriel", name: "Oriel", version: "0.5.0", state: "installed", restarts: 0 }] })])[0]!)).toBe(false);
+    expect(isServer(machines([], [pc({})], [])[0]!)).toBe(false);
+  });
+  it("this app's own one is found by its Node, else by its name", () => {
+    const list = machines([box, dev({ fingerprint: "own", name: "booth-host" })], [], [launcher("p1", "Booth", { products: [] })]);
+    expect(ownServer(list, { fingerprint: "own", name: "Main server" })?.name).toBe("booth-host");
+    const named = machines([box], [], [launcher("p1", "Booth")]);
+    expect(ownServer(named, { fingerprint: "own", name: "booth" })?.name).toBe("Booth");
+    // Another server's row is never taken for it, nor a computer of its name.
+    expect(ownServer(named, { fingerprint: "own", name: "Chapel" })).toBeNull();
+    expect(ownServer(machines([], [pc({ name: "Booth" })], []), { fingerprint: null, name: "Booth" })).toBeNull();
+    expect(ownServer(named, { fingerprint: null, name: null })).toBeNull();
+  });
+});
+
 describe("a machine in words", () => {
   const one = (d: SiteDevice[], p: SitePc[], l: LauncherEntry[]) => machines(d, p, l)[0]!;
   it("says what it is", () => {
@@ -71,5 +91,29 @@ describe("a machine in words", () => {
     expect(readyUpdates(launcher("p1", "A", {}, { updates: u, online: false }))).toEqual([]);
     expect(readyUpdates(launcher("p1", "A", {}, { updates: u, pending: [{ type: "update", product: "vesper", version: "0.6.0" }] as LauncherEntry["pending"] }))).toEqual([]);
     expect(readyUpdates(null)).toEqual([]);
+  });
+});
+
+describe("the filters above the list", () => {
+  const server = dev({ fingerprint: "a", name: "Chapel (Vesper)" });
+  const screen = dev({ fingerprint: "b", name: "Lobby", kind: "output", health: "offline" });
+  const camera = dev({ fingerprint: "c", name: "Camera", kind: "input" });
+  it("puts each machine under one of them", () => {
+    const list = machines([server, screen, camera], [pc({}), pc({ id: "p2", name: "Office", browser: true })], [launcher("p3", "Booth")]);
+    expect(Object.fromEntries(list.map((m) => [m.name, machineGroup(m)]))).toEqual({ Chapel: "servers", Booth: "servers", Lobby: "screens", Camera: "other", "Booth PC": "computers", Office: "computers" });
+    // The app's own server is one, whatever its row says.
+    expect(machineGroup(list.find((m) => m.name === "Camera")!, true)).toBe("servers");
+  });
+  it("counts them and marks where something is wrong; one kind alone needs no filter", () => {
+    const ill = { ...server, faults: { errors: 0, warnings: 2 } } as SiteDevice;
+    const list = machines([ill, screen], [pc({ lastSeen: new Date(NOW).toISOString() })], []);
+    expect(groupFilters(list, null, NOW)).toEqual([
+      { value: "all", label: "All 3" },
+      { value: "servers", label: "Servers 1", dot: "warn", title: "1 needs attention" },
+      { value: "computers", label: "Computers 1", dot: undefined, title: undefined },
+      { value: "screens", label: "Screens 1", dot: "error", title: "1 needs attention" },
+    ]);
+    expect(groupFilters(machines([server], [], []), null, NOW)).toEqual([]);
+    expect(groupFilters([], null, NOW)).toEqual([]);
   });
 });

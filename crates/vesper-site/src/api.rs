@@ -537,14 +537,29 @@ async fn cancel_code(
 // ---- devices ----------------------------------------------------------------------------------
 
 async fn devices(State(app): State<AppState>) -> ApiResult<Vec<protocol::SiteDevice>> {
-    ok(blocking(&app, |s| s.devices()).await?)
+    ok(blocking(&app, |s| {
+        let mut all = s.devices();
+        s.fill_faults(&mut all);
+        all
+    })
+    .await?)
+}
+
+fn with_faults(
+    s: &Site,
+    d: Result<protocol::SiteDevice, ApiError>,
+) -> Result<protocol::SiteDevice, ApiError> {
+    d.map(|mut d| {
+        s.fill_faults(std::slice::from_mut(&mut d));
+        d
+    })
 }
 
 async fn device(
     State(app): State<AppState>,
     Path(fp): Path<String>,
 ) -> ApiResult<protocol::SiteDevice> {
-    ok(blocking(&app, move |s| s.device(&fp)).await??)
+    ok(blocking(&app, move |s| with_faults(s, s.device(&fp))).await??)
 }
 
 async fn remove_device(
@@ -568,7 +583,7 @@ async fn link_test(
     Path(fp): Path<String>,
 ) -> ApiResult<protocol::SiteDevice> {
     let a = actor(&app, access, peer);
-    ok(blocking(&app, move |s| s.link_test(&a, &fp)).await??)
+    ok(blocking(&app, move |s| with_faults(s, s.link_test(&a, &fp))).await??)
 }
 
 async fn off_site_joins(

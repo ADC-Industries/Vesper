@@ -37,7 +37,8 @@ pub use host::{
 
 use again::Again;
 use gateways::Gateways;
-use protocol::ServerMessage;
+use protocol::{ApiError, ServerMessage, StreamingStatus, TranseptStatus, TranseptStreamsStatus};
+use serde::{Deserialize, Serialize};
 use sound::TranseptSound;
 use std::path::Path;
 use std::sync::Arc;
@@ -46,6 +47,14 @@ use streams::TranseptStreams;
 use tokio::sync::broadcast;
 use transept::Transept;
 use video::{TranseptSource, VideoHub};
+
+/// What the switcher records and streams: Vesper's screens, and Transept's own.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Work {
+    pub screens: StreamingStatus,
+    pub transept: TranseptStreamsStatus,
+}
 
 /// The switcher whole (see the module docs).
 pub struct Service {
@@ -100,6 +109,34 @@ impl Service {
     /// Transept streams or records.
     pub fn busy(&self) -> bool {
         self.streams.busy()
+    }
+
+    /// What it records and streams now.
+    pub fn work(&self) -> Work {
+        Work {
+            screens: self.gateways.status(),
+            transept: self.streams.status(),
+        }
+    }
+
+    /// Turns Transept on or off (blocking). Off: its recording's files are finished and its
+    /// streams closed first.
+    pub fn set_enabled(&self, on: bool) -> Result<TranseptStatus, ApiError> {
+        if !on {
+            // (Neither is an error when there is nothing to stop.)
+            let _ = self.streams.stop_streams(None);
+            let _ = self.streams.stop_recording();
+        }
+        self.transept.set_enabled(on, &self.transept.discovery())
+    }
+
+    /// Ends the recording and the streams of Vesper's screens, the file finished (blocking).
+    pub fn stop_screens(&self) {
+        // (Neither is an error when one ended by itself meanwhile.)
+        for s in self.gateways.status().streams {
+            let _ = self.gateways.stop_stream(&s.id);
+        }
+        let _ = self.gateways.stop_recording();
     }
 
     /// Takes the settings a restore wrote (blocking).

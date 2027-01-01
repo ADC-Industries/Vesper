@@ -9,7 +9,6 @@
 // Stub control (not part of the API): `POST /api/v1/__stub/admin` with
 //   {"reset": true}           everything as at start
 //   {"reachable": false}      the machine's Launcher doesn't answer
-//   {"crashed": true}         the sound desk's program crashed
 
 import { stubSite } from "./site.mjs";
 
@@ -145,7 +144,6 @@ export default function adminRoutes(ctx) {
     if (path === "/__stub/admin" && m === "POST") {
       readBody(req, (b) => {
         if (b.reset) st = initial();
-        if (b.crashed !== undefined) st.crashed = b.crashed;
         if (b.reachable !== undefined) st.reachable = b.reachable;
         json(res, 200, { ok: true });
       });
@@ -154,16 +152,6 @@ export default function adminRoutes(ctx) {
     if (path === "/server/details" && m === "GET") {
       return json(res, 200, { name: "Booth A", version: "0.1.0", os: "Ubuntu 24.04", cpu: "Example CPU 8-Core", cpus: 16, gpu: "Example GPU 4070", uptimeSeconds: 3 * 86400 + 4 * 3600, products: ["vesper", "vesper-idn-node"] }), true;
     }
-    // The server's programs, Cantor on and Transept off; `{"crashed": true}`: the desk is down.
-    if (path === "/server/programs" && m === "GET") {
-      const since = new Date(Date.now() - 3 * 86400e3).toISOString();
-      const one = (role) => ({ role, state: "running", since, pid: 4000, restarts: 0 });
-      const desk = st.crashed ? { role: "desk", state: "down", since: new Date().toISOString(), restarts: 1, ended: { at: new Date().toISOString(), why: "ended by signal 11 (crashed)" } } : one("desk");
-      return json(res, 200, [one("node"), desk, one("display"), one("switcher"), one("control")]), true;
-    }
-    if (path === "/cantor" && m === "GET")
-      return json(res, 200, { status: { enabled: true, running: !st.crashed, problem: st.crashed ? "the sound desk's program stopped" : undefined }, desk: null }), true;
-    if (path === "/transept" && m === "GET") return json(res, 200, { enabled: false, running: false }), true;
     if (path === "/outputs/status" && m === "GET") return json(res, 200, outputs()), true;
     if (path === "/server/machine" && m === "GET") {
       if (!isAdmin(req)) return apiError(res, 403, "forbidden", "This PC isn't an admin: unlock admin with the admin password first."), true;

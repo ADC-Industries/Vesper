@@ -391,6 +391,11 @@ pub struct ImportResult {
     pub site_staged: bool,
     /// A restart of the server is needed (the site part).
     pub restart_needed: bool,
+    /// What else to stop before that restart, in words (a program that still uses the site's
+    /// folder). Absent: nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub stop_first: Option<String>,
     /// Always `false`.
     pub media_included: bool,
     /// [`MEDIA_NOTE`].

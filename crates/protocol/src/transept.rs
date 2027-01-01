@@ -1092,6 +1092,11 @@ pub struct FadeToBlack {
 pub struct PutTransept {
     /// Run the engine in this server.
     pub enabled: bool,
+    /// Turn it off although it is in use (else `409 liveShow`, as
+    /// [`crate::SetService::confirm`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub confirm: bool,
 }
 
 /// How to focus.

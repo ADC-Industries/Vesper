@@ -190,6 +190,32 @@ pub fn set(sh: &Shared, fingerprint: &str, codex: &str) -> Result<(), ApiError> 
     Ok(())
 }
 
+/// Sets the box `fingerprint` to show its own Codex, or the site server's (on the site's
+/// server).
+pub fn set_own(sh: &Shared, fingerprint: &str, own: bool) -> Result<(), ApiError> {
+    if !own {
+        return set(sh, fingerprint, &sh.auth().identity().id.to_string());
+    }
+    let seen = sh.codex_link().seen_boxes();
+    let id = (seen.iter().find(|(f, _)| f == fingerprint))
+        .and_then(|(_, b)| b.own.as_ref())
+        .map(|o| o.server_id.clone())
+        .or_else(|| known(sh).0.get(fingerprint).map(|s| s.server_id.clone()));
+    let Some(id) = id else {
+        return Err(ApiError::new(
+            ErrorCode::Unavailable,
+            "the site's server hasn't heard of that server's own library yet: try again in a minute",
+        ));
+    };
+    set(sh, fingerprint, &id)
+}
+
+/// The box `fingerprint` is a Vesper server that said hello to this one, now or before.
+pub fn is_vesper(sh: &Shared, fingerprint: &str) -> bool {
+    (sh.codex_link().seen_boxes().iter()).any(|(f, _)| f == fingerprint)
+        || known(sh).0.contains_key(fingerprint)
+}
+
 /// The site's Vesper boxes and the Codex each shows (on the site's server).
 pub fn boxes(sh: &Shared) -> Vec<BoxCodex> {
     if !is_site_server(sh) {

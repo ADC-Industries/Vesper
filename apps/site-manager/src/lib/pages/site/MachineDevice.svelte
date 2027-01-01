@@ -1,7 +1,7 @@
 <script lang="ts">
-  // One machine's own side under Devices: what its IDN Node reports (kind, services, system,
-  // the Codex a Vesper box shows, its display screens), its link to the site with IDN's test,
-  // and Identify, Restart (a service of it), Logs and Display machine. A relay mark can be
+  // One machine's own side under Devices: what its IDN Node reports (kind, services, system, its
+  // display screens), its link to the site with IDN's test, and Identify, Restart (a service of
+  // it; a Vesper server's are under Services), Logs and Display machine. A relay mark can be
   // turned off, or on for a Vesper box (M-6: the server refuses any other machine).
   import type { DeviceService, SiteDevice } from "$protocol";
   import { onMount } from "svelte";
@@ -13,9 +13,15 @@
   import DisplayUpkeep from "../../displays/DisplayUpkeep.svelte";
   import { boxSummary } from "../../displays/displays";
   import DeviceLogs from "./DeviceLogs.svelte";
-  import BoxCodexPicker from "./BoxCodexPicker.svelte";
 
-  let { device: d }: { device: SiteDevice } = $props();
+  let {
+    device: d,
+    server = false,
+  }: {
+    device: SiteDevice;
+    /** It is a Vesper server. */
+    server?: boolean;
+  } = $props();
   const { page: sitePage, displays } = useSite();
 
   let open = $state<"" | "restart" | "logs" | "display">("");
@@ -91,13 +97,11 @@
     <span class="st-grow"></span>
     {#if d.node}
       <Button size="sm" onclick={identify} disabled={off}>{identifying ? "Identifying…" : "Identify"}</Button>
-      <Button size="sm" onclick={restart} disabled={off} aria-expanded={services.length ? open === "restart" : undefined}>Restart</Button>
+      {#if !server}<Button size="sm" onclick={restart} disabled={off} aria-expanded={services.length ? open === "restart" : undefined}>Restart</Button>{/if}
       <Button size="sm" onclick={() => toggle("logs")} aria-expanded={open === "logs"}>Logs</Button>
     {/if}
     {#if box}<Button size="sm" onclick={() => toggle("display")} aria-expanded={open === "display"}>Display machine</Button>{/if}
   </div>
-  {#each d.problems.filter((p) => p.text !== d.reason) as p (p.problem)}<div class="st-meta">{p.text}</div>{/each}
-  <BoxCodexPicker fingerprint={d.fingerprint} />
   {#if box}<span class="st-meta" class:mwarn={!box.reachable} data-testid="device-display">{boxSummary(box)}</span>{/if}
   {#if facts.length}
     <span class="st-meta" data-testid="device-machine">{facts.join(" · ")}</span>

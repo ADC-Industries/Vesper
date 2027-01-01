@@ -4,6 +4,7 @@ import type { DeviceHealth } from "./DeviceHealth";
 import type { DeviceLink } from "./DeviceLink";
 import type { DeviceProblem } from "./DeviceProblem";
 import type { DeviceService } from "./DeviceService";
+import type { FaultCounts } from "./FaultCounts";
 import type { IdnCompat } from "./IdnCompat";
 import type { SiteDeviceMachine } from "./SiteDeviceMachine";
 
@@ -35,6 +36,12 @@ reason?: string,
  * Everything that needs attention on it now (empty: nothing).
  */
 problems: Array<DeviceProblem>, 
+/**
+ * How much is wrong on it, for a Vesper server of the site (the list itself:
+ * `GET …/{fingerprint}/faults`): this server's own now, another's up to about half a
+ * minute old. Absent: another kind of machine, offline, or not known (yet).
+ */
+faults?: FaultCounts, 
 /**
  * When it was last connected or last reported (RFC 3339): now while online; absent when
  * never seen.

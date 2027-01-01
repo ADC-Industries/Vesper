@@ -1,6 +1,6 @@
 // Transept's routes for Oriel's stub server (apps/oriel/test/stub/server.mjs, `addRoutes`): the
 // server says it has Transept (and its video socket), who this window is (`GET /site/session`),
-// Transept's status (`GET /api/v1/transept`; `PUT` turns it on or off) and the switcher's and
+// Transept's status (`GET /api/v1/transept`), its service (`/server/services`) and the switcher's and
 // cameras' operator routes (preview, program, cut, take, T-bar, fade to black, transition,
 // moves and presets), the program format (`PUT /api/v1/transept/format`, refused with `409` while
 // `formatLocked` is set), the cameras' setup (add, change, remove, with the server's field errors),
@@ -12,6 +12,7 @@
 // `transeptStreamsChanged` event), answered from `control`. The video socket itself is mocked by the shots
 // (`scripts/shots.mjs`, Playwright's `routeWebSocket`). Synthetic data only.
 
+import { ownServiceRoute } from "../../../oriel/test/stub/routes/services.mjs";
 import { soundControl, soundRoute, streamMixOf } from "./sound.mjs";
 
 const presets = (names = {}) => Array.from({ length: 16 }, (_, i) => ({ number: i + 1, name: names[i + 1] ?? "" }));
@@ -472,16 +473,9 @@ export const transeptRoutes = (c) => (ctx) => (req, res, { path }) => {
     ctx.json(res, 200, { access: c.access, role: c.role, signedIn: false, unlocked: false });
     return true;
   }
+  const service = () => ({ admin: c.role === "admin", enabled: c.enabled });
+  if (ownServiceRoute(ctx, req, res, path, "transept", service, (on) => ((c.enabled = on), changed()))) return true;
   if (path === "/transept") {
-    if (req.method === "PUT") {
-      void body(req).then((b) => {
-        if (c.role !== "admin") return ctx.apiError(res, 403, "forbidden", "Transept's setting is for the site's admins");
-        c.enabled = !!b.enabled;
-        changed();
-        ctx.json(res, 200, transeptStatus(c));
-      });
-      return true;
-    }
     ctx.json(res, 200, transeptStatus(c));
     return true;
   }

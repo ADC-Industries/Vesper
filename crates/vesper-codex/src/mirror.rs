@@ -364,6 +364,8 @@ impl Handler for MirrorHandler {
             && kind != link::RESTORE_QUEUED
             && kind != link::PRESENCE_CHANGED
             && kind != link::FOLLOW_CHANGED
+            && kind != link::SERVICES
+            && kind != link::FAULTS
         {
             return match self.served() {
                 Some(h) => h.on_request(from, kind, payload),
@@ -384,6 +386,17 @@ impl Handler for MirrorHandler {
         };
         if sender.as_deref() != Some(from.fingerprint.as_str()) {
             return Reply::Refused;
+        }
+        if kind == link::SERVICES {
+            let sh = crate::lock(&m.shared).as_ref().and_then(Weak::upgrade);
+            return match sh {
+                Some(sh) => sh.services_asked(&payload),
+                None => Reply::Unknown,
+            };
+        }
+        if kind == link::FAULTS {
+            let sh = crate::lock(&m.shared).as_ref().and_then(Weak::upgrade);
+            return sh.map_or(Reply::Unknown, |sh| sh.faults_asked());
         }
         if kind == link::PRESENCE_CHANGED {
             let sh = crate::lock(&m.shared).as_ref().and_then(Weak::upgrade);
@@ -864,6 +877,34 @@ impl Mirror {
             &serde_json::json!({ "v": link::VERSION }),
             ASK,
         )
+    }
+
+    /// Has the site's server set this box to show its own Codex, or the site's (blocking).
+    pub fn set_follow(&self, own: bool) -> Result<(), protocol::ApiError> {
+        let (channel, codex) = self.link()?;
+        let v = link::VERSION;
+        let ask = link::SetFollow { v, own };
+        ask_api::<serde_json::Value>(&channel, &codex, link::SET_FOLLOW, &ask, ASK)?;
+        // (It is told so too; whichever comes first.)
+        crate::lock(&self.linked).polled = None;
+        self.poke();
+        Ok(())
+    }
+
+    /// Asks the site's server whether `password` is the site's admin password; one that is
+    /// wrong is `403` (blocking).
+    pub fn check_admin_password(&self, password: &str) -> Result<(), protocol::ApiError> {
+        let (channel, codex) = self.link().map_err(|e| {
+            protocol::ApiError::new(
+                e.code,
+                "The site's admin password can't be checked: the site's server can't be reached from here now",
+            )
+        })?;
+        let ask = link::AdminPassword {
+            v: link::VERSION,
+            password: password.to_owned(),
+        };
+        ask_api::<serde_json::Value>(&channel, &codex, link::ADMIN_PASSWORD, &ask, ASK).map(drop)
     }
 
     /// The items pinned now.

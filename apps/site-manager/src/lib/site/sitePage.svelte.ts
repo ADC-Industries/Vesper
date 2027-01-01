@@ -53,7 +53,7 @@ import type {
   SiteStatus,
   SiteUser,
 } from "$protocol";
-import { ApiRequestError, errorText } from "@vesper/client";
+import { ApiRequestError, errorText, untilBack } from "@vesper/client";
 import { SiteAdmin, type SiteClient } from "@vesper/client/site";
 import { CodexAdmin } from "./codexAdmin";
 import { RECENT_EVENTS, withSiteEvent } from "../pages/site/logic";
@@ -98,6 +98,10 @@ export class SitePageState extends SiteAdmin {
   cloudBackup = $state.raw<CloudBackup | null>(null);
   /** The media library in the cloud (admins; the site's server only). */
   cloudLibrary = $state.raw<CloudLibrary | null>(null);
+  /** Devices opens this server's services (Overview asked for them). */
+  showServices = $state(false);
+  /** Devices opens this machine's details (its `Machine.key`; Overview asked for it). */
+  showDevice = $state<string | null>(null);
   /** The storage locations (admins). */
   locations = $state.raw<SiteStorage | null>(null);
 
@@ -129,6 +133,8 @@ export class SitePageState extends SiteAdmin {
     this.cloudLibrary = null;
     this.locations = null;
     this.linkRestart = null;
+    this.restarting = new Set();
+    this.quiet = false;
     if (this.shown) void this.loadAll();
   }
 
@@ -446,6 +452,26 @@ export class SitePageState extends SiteAdmin {
   /** The socket came back: what happened meanwhile wasn't sent, so read the lists again. */
   reconnected() {
     if (this.shown) void this.loadAll();
+  }
+
+  /** The servers whose Core restarts now, as asked for here, by device (`""`: the server
+   *  connected to, without one). */
+  private restarting = $state.raw<ReadonlySet<string>>(new Set());
+  /** That server's Core restarts: "Restarting…" until it answers again, no error. */
+  coreRestarts = (fingerprint: string | null) => this.restarting.has(fingerprint ?? "");
+  /** The server took the restart of its Core: follows it until it is back. */
+  async coreRestarted(fingerprint: string | null): Promise<void> {
+    const key = fingerprint ?? "";
+    const conn = this.host.rest();
+    this.restarting = new Set([...this.restarting, key]);
+    const own = !fingerprint || fingerprint === this.status?.idnNode.fingerprint;
+    if (own) this.quiet = true;
+    await untilBack(async () => this.host.rest() !== conn || !!(await this.client()?.services(fingerprint))?.reachable);
+    if (this.host.rest() !== conn) return;
+    this.restarting = new Set([...this.restarting].filter((k) => k !== key));
+    if (!own) return;
+    this.quiet = false;
+    this.reconnected();
   }
 
   codexChanged(parts: string[]) {

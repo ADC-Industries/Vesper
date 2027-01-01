@@ -11,6 +11,10 @@ pub(super) fn routes() -> Router<AppState> {
 }
 
 async fn sources(State(app): State<AppState>) -> ApiResult<LiveSourceList> {
+    if app.shared.display.is_off() {
+        // (The screens look for them: none are looked for.)
+        return ok(LiveSourceList::default());
+    }
     let now: Sources = app.shared.display.ask(Ask::Sources).await?;
     ok(LiveSourceList { sources: now.list })
 }

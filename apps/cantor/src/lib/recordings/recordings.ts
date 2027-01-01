@@ -19,6 +19,8 @@ export interface RecordNow {
   tracks: number;
   /** Blocks the recorder dropped (the disk too slow). */
   dropped: number;
+  /** How far the writing is behind now, seconds. */
+  lag: number;
   error: string | null;
 }
 
@@ -62,6 +64,7 @@ export function readRecord(desk: unknown): RecordNow | null {
     bytes: num(r.bytes),
     tracks: num(r.tracks),
     dropped: num(r.dropped_blocks),
+    lag: num(r.lag_s),
     error: str(r.error),
   };
 }

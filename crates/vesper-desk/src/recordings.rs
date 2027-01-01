@@ -65,6 +65,12 @@ impl Cantor {
         desk.is_some_and(|d| is_recording(&d.console.state()))
     }
 
+    /// The recording being made: its name and its length so far, seconds.
+    pub fn recording_now(&self) -> Option<(String, f64)> {
+        let desk = lock(&self.inner).desk.clone()?;
+        recording_now(&desk.console.state()).map(|r| (r.folder, r.seconds))
+    }
+
     /// The recording the soundcheck plays now.
     pub fn soundcheck(&self) -> Option<String> {
         let desk = lock(&self.inner).desk.clone()?;

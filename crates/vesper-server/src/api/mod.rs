@@ -91,6 +91,7 @@ mod docs;
 mod edit;
 mod exports;
 pub(crate) use exports::download_headers;
+mod faults;
 mod inputs;
 mod library;
 pub(crate) use library::item_name;
@@ -106,6 +107,7 @@ mod screens;
 mod scripture;
 mod server;
 mod server_machine;
+mod services;
 mod show;
 mod signage;
 mod songselect;
@@ -253,6 +255,7 @@ pub const CAPABILITIES: &[&str] = &[
     "cantorIdnHeadphones",
     "transcripts",
     "readyCheck",
+    "services",
 ];
 
 /// Builds the router.
@@ -317,6 +320,8 @@ pub fn router(app: AppState) -> Router {
         .merge(crate::cloud_restore::routes())
         .merge(updates::routes())
         .merge(server_machine::routes())
+        .merge(services::routes())
+        .merge(faults::routes())
         .merge(machine::routes())
         .merge(mosaic::routes())
         .merge(signage::routes())

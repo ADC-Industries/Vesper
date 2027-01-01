@@ -25,6 +25,8 @@ pub struct Duty {
     programs: watch::Receiver<Vec<Entry>>,
     /// The starter is gone.
     alone: Arc<AtomicBool>,
+    /// It is turned off.
+    off: Arc<AtomicBool>,
 }
 
 impl Duty {
@@ -46,6 +48,8 @@ impl Duty {
         let (stop_tx, stop) = watch::channel(false);
         let alone = Arc::new(AtomicBool::new(false));
         let gone = alone.clone();
+        let off = Arc::new(AtomicBool::new(false));
+        let turned_off = off.clone();
         let (programs_tx, programs) = watch::channel(Vec::new());
         std::thread::Builder::new()
             .name("starter".into())
@@ -66,6 +70,10 @@ impl Duty {
                         Ok(ToProgram::Stop) => {
                             stop_tx.send_replace(true);
                         }
+                        Ok(ToProgram::Off) => {
+                            turned_off.store(true, Ordering::SeqCst);
+                            stop_tx.send_replace(true);
+                        }
                         Ok(ToProgram::Hello(_)) | Err(_) => {}
                     }
                 }
@@ -79,6 +87,7 @@ impl Duty {
             stop,
             programs,
             alone,
+            off,
         })
     }
 
@@ -101,6 +110,11 @@ impl Duty {
     /// The starter is gone: this program stops, but nobody told it to.
     pub fn alone(&self) -> bool {
         self.alone.load(Ordering::SeqCst)
+    }
+
+    /// This program stops because it is turned off: there is no next run soon.
+    pub fn turned_off(&self) -> bool {
+        self.off.load(Ordering::SeqCst)
     }
 
     /// This program's work is over and it is about to end (also when this is dropped). Without
@@ -144,6 +158,16 @@ impl Duty {
     /// Where this program has pictures on the desktop from now on ([`FromProgram::Covers`]).
     pub fn covers(places: Vec<[i32; 4]>) {
         say(&FromProgram::Covers { places });
+    }
+
+    /// Control says which programs are turned off ([`FromProgram::Off`]).
+    pub fn switch_off(roles: Vec<Role>) {
+        say(&FromProgram::Off { roles });
+    }
+
+    /// Control has `role` stopped in order and started again ([`FromProgram::Restart`]).
+    pub fn restart(role: Role) {
+        say(&FromProgram::Restart { role });
     }
 
     /// The way to the program `role`, wherever it answers at the time.

@@ -2,15 +2,18 @@
   // A strip's plugin chain (a channel's inserts, or an FX bus's plugin effect): CLAP/VST3
   // plugins from the server's list, in order. Add, bypass, drag (or the arrows) to reorder,
   // remove; a plugin's parameters as plain sliders (no plugin windows: the server is
-  // headless). Blocks the plugins didn't finish in time show as a warning while their count
-  // grows. On an FX bus a plugin's dry/wet control gets a hint: the return must be all effect.
+  // headless). Each plugin shows its share of the time for a block of sound (the worst in its
+  // tooltip), marked when it is heavy; blocks the plugins didn't finish in time show as a
+  // warning while their count grows. On an FX bus a plugin's dry/wet control gets a hint: the return must be all effect.
   import GripVertical from "lucide-svelte/icons/grip-vertical";
   import ChevronUp from "lucide-svelte/icons/chevron-up";
   import ChevronDown from "lucide-svelte/icons/chevron-down";
   import X from "lucide-svelte/icons/x";
   import type { Ctl } from "./channel";
   import { type InsertView, type PluginParam, type PluginStrip, WET_HINT, insertCmd, isMixParam, lateText, moveOp, pluginSetCmd } from "./fx";
+  import { LOAD_POLL_MS, loadOf, loadTitle, pctText, pluginLoads } from "./pluginLoad";
   import { plugins } from "./plugins.svelte";
+  import { session } from "../session.svelte";
   import Param from "./Param.svelte";
   import Tog from "./Tog.svelte";
 
@@ -41,6 +44,14 @@
 
   $effect(() => {
     void plugins.load();
+  });
+  // What each plugin costs changes without an event: read again while there are any.
+  let loads = $derived(pluginLoads(session.desk));
+  let hasPlugins = $derived(inserts.length > 0);
+  $effect(() => {
+    if (!hasPlugins) return;
+    const t = setInterval(() => void session.reread(), LOAD_POLL_MS);
+    return () => clearInterval(t);
   });
   // The parameters close when the chain changes under them (a move, a removal elsewhere).
   let chainSig = $derived(inserts.map((p) => p.key).join("|"));
@@ -93,6 +104,7 @@
   </div>
   <ol class="list" aria-label={label}>
     {#each inserts as p, i (`${p.key}#${i}`)}
+      {@const load = loadOf(loads, strip, i)}
       <li
         class="item"
         class:bypassed={p.bypass}
@@ -123,6 +135,7 @@
           <span class="grip" aria-hidden="true" title="Drag to reorder"><GripVertical size={14} /></span>
           <span class="pos">{i + 1}</span>
           <span class="pname" title={p.key}>{p.name}</span>
+          {#if load && !p.bypass}<span class="load" class:heavy={load.heavy} title={loadTitle(load)} data-testid="plugin-load">{pctText(load.pct)}</span>{/if}
           <span class="fmt">{p.format}</span>
           <Tog label="Bypass" color="#9a5f1a" on={ctl.shownOn(`plug:${stripKey}:${i}:bypass`, p.bypass)} title="Bypassed: kept loaded, the sound passing round it" onclick={() => {
             const on = !ctl.shownOn(`plug:${stripKey}:${i}:bypass`, p.bypass);
@@ -239,6 +252,20 @@
     white-space: nowrap;
     font-size: 12.5px;
     font-weight: 600;
+  }
+  .load {
+    color: var(--text-label);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .load.heavy {
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: #4a2a12;
+    border: 1px solid #9a5f1a;
+    color: #f0c27a;
+    font-weight: 700;
   }
   .fmt {
     padding: 0 4px;

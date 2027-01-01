@@ -9,6 +9,7 @@
 import type { CantorCommand } from "$protocol";
 import { busDefaultName } from "./desk";
 import { busCmd, channelCmd } from "./commands";
+import { type NoiseView, readNoise } from "./noise";
 import { type SendDetail, type SendTap, TAPS, at } from "./channel";
 import { MATRIX_ORDER } from "./bus";
 import { OFF_DB } from "./law";
@@ -334,10 +335,7 @@ export interface ChannelFx {
   n: number;
   /** To FX 1–8, in order. */
   sends: SendDetail[];
-  /** Noise suppression. */
-  denoise: boolean;
-  /** % of the suppressed sound heard (0–100). */
-  denoiseAmount: number;
+  noise: NoiseView;
   deesser: DeEsserView;
   limiter: LimiterView;
   inserts: InsertView[];
@@ -372,8 +370,7 @@ export function readChannelFx(desk: unknown, n: number, count = 8): ChannelFx | 
   return {
     n,
     sends,
-    denoise: bool(o.denoise),
-    denoiseAmount: num(o.denoise_amount, 100),
+    noise: readNoise(desk, { kind: "channel", index: n }, o),
     deesser: { on: bool(d.on), freq: num(d.freq, 6000), threshold: num(d.threshold, -30), range: num(d.range, 6), split: d.split !== false },
     limiter: { on: bool(l.on), ceiling: num(l.ceiling, -1), release: num(l.release, 50) },
     inserts: readInserts(pairSecond ? prev.inserts : o.inserts),

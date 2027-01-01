@@ -10,6 +10,7 @@
   import Button from "@vesper/ui/Button.svelte";
   import { session } from "./session.svelte";
   import { mainState } from "./logic";
+  import { SERVICES_PLACE } from "@vesper/client";
   import { ADMIN_APP } from "./config";
   import TopBar from "./TopBar.svelte";
   import SwitcherPage from "./SwitcherPage.svelte";
@@ -77,9 +78,9 @@
             <p>{session.server?.name} runs Vesper {session.server?.version}, which has no Transept. Update the server, or connect to another one.</p>
             <div class="row"><Button onclick={() => session.disconnect()}>Choose another server</Button></div>
           {:else if view.kind === "off"}
-            <h1><Power size={20} aria-hidden="true" /> Transept is off on this server</h1>
+            <h1><Power size={20} aria-hidden="true" /> Transept is turned off on this server</h1>
             {#if view.canTurnOn}
-              <p>Turning it on starts the switcher engine in {session.server?.name}. Cameras, scenes and the stream run there, whichever computer controls them.</p>
+              <p>Turning it on starts the switcher engine in {session.server?.name}. Cameras, scenes and the stream run there, whichever computer controls them. An admin can also turn it on in {SERVICES_PLACE}.</p>
               {#if session.actionError}<p class="error" role="alert">{session.actionError}</p>{/if}
               <div class="row">
                 <Button onclick={() => session.disconnect()}>Choose another server</Button>
@@ -88,7 +89,7 @@
                 </Button>
               </div>
             {:else}
-              <p>A site admin turns Transept on for {session.server?.name}, here or in {ADMIN_APP}. This page goes on by itself once they do.</p>
+              <p>A site admin turns it on for {session.server?.name}, here or in {SERVICES_PLACE}. This page goes on by itself once they do.</p>
               <div class="row"><Button onclick={() => session.disconnect()}>Choose another server</Button></div>
             {/if}
           {:else if view.kind === "notAllowed"}

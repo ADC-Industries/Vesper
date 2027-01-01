@@ -75,8 +75,35 @@ fn fake_program() {
                 vesper_clock::to_ns(duty.epoch())
             ));
             duty.ready(Some(at));
+            if asked("switches").is_some() {
+                // What the test writes is what control says.
+                let (file, mut done) = (PathBuf::from(asked("notes=").unwrap()), 0);
+                let file = file.with_extension("say");
+                std::thread::spawn(move || {
+                    loop {
+                        let t = std::fs::read_to_string(&file).unwrap_or_default();
+                        for l in t.lines().skip(done) {
+                            done += 1;
+                            match l.split_once(' ') {
+                                Some(("restart", r)) => Duty::restart(r.parse().unwrap()),
+                                _ => Duty::switch_off(
+                                    l.split(' ').skip(1).map(|r| r.parse().unwrap()).collect(),
+                                ),
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                });
+            }
+            if asked("keeps").is_some() {
+                std::fs::write(duty.folder().join(format!("{name}-kept")), "x").unwrap();
+                note(&format!("folder {}", duty.folder().display()));
+            }
             duty.stopped().await;
             note(&format!("{name} told to stop"));
+            if duty.turned_off() {
+                note(&format!("{name} turned off"));
+            }
             if asked("hangs").is_some() {
                 std::thread::sleep(Duration::from_secs(600));
             }
@@ -140,6 +167,7 @@ fn options(plans: Vec<Plan>, log: Log) -> Options {
         },
         log: Box::new(log),
         cover: None,
+        off: Vec::new(),
     }
 }
 
@@ -288,6 +316,8 @@ fn a_killed_program_comes_back_with_what_it_started_gone() {
     assert_eq!(back.restarts, 1);
     let ended = back.ended.expect("how it ended");
     assert_eq!(ended.why, "ended by signal 9 (killed)");
+    let crashes: Vec<_> = back.crashes.iter().map(|c| (&c.at, &c.why)).collect();
+    assert_eq!(crashes, [(&ended.at, &ended.why)], "kept once it is back");
     assert!(back.text.is_none() && back.starts_again_at.is_none());
     assert!(!alive(child), "what it started is gone");
     assert_eq!(
@@ -331,6 +361,9 @@ fn one_that_keeps_failing_waits_longer_and_says_why() {
     let ended = st.ended.unwrap();
     assert_eq!(ended.why, "ended with exit code 3");
     assert!(ended.error.unwrap().ends_with("no luck"));
+    assert_eq!(st.crashes.len(), st.restarts as usize);
+    assert_eq!(st.crashes.last().map(|c| &c.at), Some(&ended.at));
+    assert!(st.crashes.iter().all(|c| c.error.is_none()));
     assert!(st.starts_again_at.is_some() && st.text.is_some());
     r.ready(Role::Control);
     // Stopped while one waits to be started again.
@@ -351,6 +384,104 @@ fn one_that_hangs_at_the_stop_is_killed_and_the_rest_still_stops() {
     assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
     assert!(r.notes().contains(&"node stopped".to_owned()));
     assert!(r.log().contains("control didn't stop within 500ms: killed"));
+}
+
+/// Control turns a program off and on: no crash either way. One off from the start is started
+/// when it is turned on; one started anew stops in order first.
+#[test]
+fn a_program_is_turned_off_and_on_and_started_anew_as_control_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let notes = dir.path().join("notes");
+    let mut o = options(
+        vec![
+            plan(Role::Desk, 1, &notes, &[]),
+            plan(Role::Display, 2, &notes, &["keeps"]),
+            plan(Role::Control, 3, &notes, &["switches"]),
+        ],
+        Log::default(),
+    );
+    o.off = vec![Role::Desk];
+    let s = Starter::new(o).unwrap();
+    let mut r = Running {
+        handle: s.handle(),
+        log: Log::default(),
+        notes,
+        thread: Some(std::thread::spawn(move || s.run())),
+        _dir: dir,
+    };
+    let mut said = String::new();
+    let mut say = |r: &Running, line: &str| {
+        said.push_str(&format!("{line}\n"));
+        // (Whole or not at all: it is read all the time.)
+        let new = r.notes.with_extension("new");
+        std::fs::write(&new, &said).unwrap();
+        std::fs::rename(new, r.notes.with_extension("say")).unwrap();
+    };
+    r.ready(Role::Control);
+    let first = r.ready(Role::Display).status.pid;
+    let desk = r.entry(Role::Desk).status;
+    assert_eq!((desk.state, desk.pid), (ProgramState::Off, None));
+
+    // The desk on, the display off.
+    say(&r, "off display");
+    r.ready(Role::Desk);
+    let off = until("the display is off", || {
+        Some(r.entry(Role::Display)).filter(|e| e.status.state == ProgramState::Off)
+    });
+    let st = off.status;
+    assert_eq!((st.pid, st.restarts, off.address), (None, 0, None));
+    assert!(st.text.is_none() && st.ended.is_none() && st.starts_again_at.is_none());
+    let notes = r.notes();
+    assert!(
+        notes.contains(&"display turned off".to_owned()),
+        "{notes:?}"
+    );
+    let folder = notes.iter().find_map(|l| l.strip_prefix("folder "));
+    assert!(!Path::new(folder.unwrap()).join("display-kept").exists());
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(r.entry(Role::Display).status.state, ProgramState::Off);
+
+    // And on again; control itself is never turned off.
+    say(&r, "off control");
+    let st = r.ready(Role::Display).status;
+    assert!(st.pid != first && st.restarts == 0);
+    assert_eq!(r.entry(Role::Control).status.state, ProgramState::Running);
+
+    // Started anew, in order.
+    let before = r.entry(Role::Desk).status.pid;
+    say(&r, "restart desk");
+    let st = until("the desk is back", || {
+        Some(r.entry(Role::Desk).status)
+            .filter(|s| s.state == ProgramState::Running && s.pid != before)
+    });
+    assert!(st.restarts == 0 && st.ended.is_none() && st.text.is_none());
+    assert_eq!(st.crashes, [], "a stop that was asked for is no crash");
+    assert!(r.notes().contains(&"desk stopped".to_owned()));
+
+    // The server stops with one of them off.
+    say(&r, "off desk");
+    until("the desk is off", || {
+        (r.entry(Role::Desk).status.state == ProgramState::Off).then_some(())
+    });
+    r.end();
+}
+
+/// Turned off and on while it still ends, and one that hangs is killed: off all the same.
+#[test]
+fn one_that_hangs_is_off_all_the_same() {
+    let mut r = run(|n| {
+        let mut d = plan(Role::Desk, 1, n, &["hangs"]);
+        d.time_to_stop = Duration::from_millis(500);
+        vec![d, plan(Role::Control, 3, n, &["switches"])]
+    });
+    r.ready(Role::Control);
+    r.ready(Role::Desk);
+    std::fs::write(r.notes.with_extension("say"), "off desk\n").unwrap();
+    let st = until("the desk is off", || {
+        Some(r.entry(Role::Desk).status).filter(|s| s.state == ProgramState::Off)
+    });
+    assert!(st.restarts == 0 && st.text.is_none());
+    r.end();
 }
 
 /// Not a test: a starter in a process of its own.

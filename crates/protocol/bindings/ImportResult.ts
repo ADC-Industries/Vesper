@@ -35,6 +35,11 @@ siteStaged: boolean,
  */
 restartNeeded: boolean, 
 /**
+ * What else to stop before that restart, in words (a program that still uses the site's
+ * folder). Absent: nothing.
+ */
+stopFirst?: string, 
+/**
  * Always `false`.
  */
 mediaIncluded: boolean, 

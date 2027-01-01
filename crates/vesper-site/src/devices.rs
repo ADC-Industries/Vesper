@@ -277,6 +277,7 @@ impl Site {
                         .then(|| problems.first().map(|p| p.text.clone()))
                         .flatten(),
                     problems,
+                    faults: None,
                     last_seen: seen.map(rfc3339),
                     node: version.is_some() || hh.is_some_and(|x| x.last_seen.is_some()),
                     restarting,
@@ -312,6 +313,23 @@ impl Site {
             .collect();
         out.sort_by_key(|d| (d.health == DeviceHealth::Removed, d.name.to_lowercase()));
         out
+    }
+
+    /// Where [`SiteDevice::faults`] comes from (the server).
+    pub fn report_faults(&self, report: crate::FaultsReport) {
+        *self.faults.write().unwrap_or_else(|p| p.into_inner()) = Some(report);
+    }
+
+    /// Notes how much is wrong on each of `devices`, which an app reads.
+    pub fn fill_faults(&self, devices: &mut [SiteDevice]) {
+        let report = self
+            .faults
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(fill) = report {
+            fill(devices);
+        }
     }
 
     /// One machine.

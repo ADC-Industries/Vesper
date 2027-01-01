@@ -496,8 +496,13 @@ podman exec "$name" bash -euc '
   new=""; for i in $(seq 30); do new="$(pid_of node)"; [ -n "$new" ] && [ "$new" != "$node" ] && hosted && break; sleep 1; done
   [ -n "$new" ] && [ "$new" != "$node" ] && hosted || fail "the node program is not back"
   test "$(pid_of control)" = "$control" || fail "the control program did not go on"
+  # A new server starts with Cantor off: no desk program until it is turned on.
+  [ -z "$(pid_of desk)" ] || fail "a desk program runs while Cantor is off"
+  vesper services enable cantor || fail "Cantor could not be turned on"
   # The desk program killed: the others go on, and it is back.
-  desk="$(pid_of desk)"; [ -n "$desk" ] || fail "no desk program"
+  desk=""; for i in $(seq 30); do desk="$(pid_of desk)"; [ -n "$desk" ] && break; sleep 1; done
+  [ -n "$desk" ] || fail "no desk program once Cantor is on"
+  echo "-- Cantor turned on: desk $desk"
   kill -KILL "$desk"
   again=""; for i in $(seq 30); do again="$(pid_of desk)"; [ -n "$again" ] && [ "$again" != "$desk" ] && break; sleep 1; done
   [ -n "$again" ] && [ "$again" != "$desk" ] || fail "the desk program is not back"

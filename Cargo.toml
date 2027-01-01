@@ -23,11 +23,26 @@ debug = false
 [profile.dev.package.idn-open-protocol]
 opt-level = 3
 
+# Its sound crates too: unoptimised, a listening phone takes 3.5–4.3 ms for each 5 ms of sound
+# (optimised 0.07 ms) and loses sound as soon as the machine is busy.
+[profile.dev.package.idn-iem]
+opt-level = 3
+[profile.dev.package.idn-audio]
+opt-level = 3
+[profile.dev.package.idn-sound]
+opt-level = 3
+[profile.dev.package.idn-dsp]
+opt-level = 3
+[profile.dev.package.idn-mixer]
+opt-level = 3
+[profile.dev.package.idn-common]
+opt-level = 3
+
 # IDN Open Protocol is tested with its own changed copies of these four crates. Cargo reads a
 # [patch] section only from the top workspace, so without this one the build silently takes the
 # unchanged crates from crates.io. Keep the tag the same as in every crate's Cargo.toml.
 [patch.crates-io]
-quinn-proto = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
-cpal = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
-whisper-rs-sys = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
-rubato = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
+quinn-proto = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
+cpal = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
+whisper-rs-sys = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
+rubato = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }

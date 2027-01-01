@@ -20,7 +20,7 @@
 use crate::api::Tokens;
 use idn_web::TokenCheck;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use vesper_idn_host::{Backend, Hosting, MachineNode, Mode, Options, SiteStatus};
 
@@ -46,7 +46,7 @@ pub type CheckSource = Arc<dyn Fn() -> Option<Arc<TokenCheck>> + Send + Sync>;
 /// no restart.
 pub struct SiteTokens {
     source: CheckSource,
-    check: OnceLock<Arc<TokenCheck>>,
+    check: Mutex<Option<Arc<TokenCheck>>>,
 }
 
 impl SiteTokens {
@@ -54,17 +54,20 @@ impl SiteTokens {
     pub fn new(source: CheckSource) -> SiteTokens {
         SiteTokens {
             source,
-            check: OnceLock::new(),
+            check: Mutex::default(),
         }
     }
 
-    /// The check, kept once the source has one.
+    /// The check, kept once the source has one; asked for again while it takes no tokens (the
+    /// Node was started again, the box isn't in a site).
     fn check_now(&self) -> Option<Arc<TokenCheck>> {
-        if let Some(c) = self.check.get() {
-            return Some(c.clone());
+        let mut kept = self.check.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.as_ref().is_none_or(|c| !c.available())
+            && let Some(c) = (self.source)()
+        {
+            *kept = Some(c);
         }
-        let c = (self.source)()?;
-        Some(self.check.get_or_init(|| c).clone())
+        kept.clone()
     }
 }
 

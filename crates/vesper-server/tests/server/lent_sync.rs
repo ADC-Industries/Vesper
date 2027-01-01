@@ -429,6 +429,7 @@ impl Programs {
                 pid: Some(c.id()),
                 restarts: 0,
                 ended: None,
+                crashes: Vec::new(),
                 starts_again_at: None,
                 text: None,
             },

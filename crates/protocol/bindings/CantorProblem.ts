@@ -41,7 +41,20 @@ recording: string,
  * Free space there now, bytes, rounded down (to 100 MB; under 1 GB to 10 MB), so that
  * it doesn't change all the time (absent: not known).
  */
-freeBytes?: number, } | { "kind": "waitingForNode", 
+freeBytes?: number, } | { "kind": "recordingLate", 
+/**
+ * The recording's name (its folder).
+ */
+recording: string, } | { "kind": "sound", 
+/**
+ * The desk's name for it: `sound_missing`, `source_clock_wrong`, `clock_here_wrong`,
+ * `clock_restarted`, `realtime_refused` or `plugins_late`.
+ */
+problem: string, 
+/**
+ * What it is.
+ */
+error: string, } | { "kind": "waitingForNode", 
 /**
  * The Node is there, but the desk couldn't take all of it yet (it tries again every
  * minute; turning Cantor off and on does it too).

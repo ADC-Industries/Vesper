@@ -89,6 +89,9 @@ import type {
   ScreenEntry,
   SearchResults,
   ServerInfo,
+  ServerServices,
+  ServiceId,
+  SetService,
   StateSnapshot,
   ThumbnailPrefetch,
   MessageEntry,
@@ -104,6 +107,7 @@ import type {
   TranslatePreview,
   TranslateJob,
 } from "$protocol";
+import { SERVICE_CHANGE_MS } from "./services";
 
 /** The stored documents behind the entries (an entry is the document plus `revision`). */
 export type TimerDoc = Omit<TimerEntry, "revision">;
@@ -311,6 +315,10 @@ export class RestClient {
   codex = () => this.get<CodexStatus>("/codex");
   /** This Vesper's version, OS, CPU, GPU, uptime and products (G9). */
   serverDetails = () => this.get<ServerDetails>("/server/details");
+  /** This server's services (Screens, Cantor, Transept, Codex, Core), each on or off. */
+  serverServices = () => this.get<ServerServices>("/server/services");
+  /** Turns one of them on or off (admins); one in use: `409 liveShow` without `confirm`. */
+  setServerService = (id: ServiceId, body: SetService) => this.request<ServerServices>("PUT", `/server/services/${id}`, body, undefined, { timeoutMs: SERVICE_CHANGE_MS });
   /**
    * Pairs with the code shown on the server (`PairResponse`), or, without one (or at a server
    * of the site that isn't the site's server), asks a site admin's approval (`PairPending`:

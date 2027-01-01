@@ -230,7 +230,7 @@ describe("ShowSocket", () => {
       globalLayers: [],
       multiview: [],
       multiviewLayout: "all" as const,
-      streamMix: { sources: [], masterDb: 0, masterMuted: false },
+      streamMix: { sources: [], masterDb: 0, masterMuted: false, outputLimiter: { on: false, ceilingDb: -1 } },
       vertical: { enabled: false, mode: "follow" as const, running: false, width: 1080, height: 1920, transition: { kind: "mix" as const, durationMs: 1000 } },
       rundowns: [],
       rundown: {},
@@ -245,7 +245,7 @@ describe("ShowSocket", () => {
     const t = setup({ onCantorChanged });
     t.socket.start();
     t.connect(1);
-    const cantor = { enabled: true, running: true, version: 7, snapshotFades: { Sunday: 0.5 }, vesperInput: 63, wedges: [], talkbackInput: 62, talker: false, layers: [], block: 64, recallScope: { channels: true, buses: true, outputs: true }, defaultFadeS: 0.2, configVersion: 0, offerStarters: false, feedback: [], autoMarkers: true, problems: [] };
+    const cantor = { enabled: true, running: true, version: 7, snapshotFades: { Sunday: 0.5 }, vesperInput: 63, wedges: [], talkbackInput: 62, talker: false, layers: [], block: 64, recallScope: { channels: true, buses: true, outputs: true }, defaultFadeS: 0.2, configVersion: 0, offerStarters: false, feedback: [], autoMarkers: true, outputLimiter: { on: false, ceilingDb: -1 }, problems: [] };
     t.last().receive({ type: "cantorChanged", cantor });
     expect(onCantorChanged).toHaveBeenCalledWith({ type: "cantorChanged", cantor });
   });

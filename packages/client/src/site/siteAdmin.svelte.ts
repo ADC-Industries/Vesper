@@ -36,6 +36,9 @@ export class SiteAdmin {
   problems = $state<Record<string, string>>({});
   /** The Codex box the Codex's routes go to (a show box's side connection), or null. */
   managedOn = $state.raw<CodexBox | null>(null);
+  /** The server is away for a moment, as asked for here (its Core restarts): a read that fails
+   *  meanwhile isn't shown as a problem. */
+  quiet = false;
   /** The admin password or sign-in question, while open. */
   ask = $state.raw<SiteAsk | null>(null);
   private answer: ((v: SiteAnswer | null) => void) | null = null;
@@ -61,7 +64,7 @@ export class SiteAdmin {
     return this.host.codex();
   }
   notice = (level: NoticeLevel, text: string, key?: string) => this.host.notice(level, text, key);
-  confirm = (title: string, message: string, confirm = "Delete", danger = true) => this.host.confirm(title, message, confirm, danger);
+  confirm = (title: string, message: string, confirm = "Delete", danger = true, list?: string[]) => this.host.confirm(title, message, confirm, danger, list);
   askText = (title: string, value = "", confirm = "OK", label = "Name") => this.host.askText(title, value, confirm, label);
 
   /** The site client of the main connection. */
@@ -100,7 +103,7 @@ export class SiteAdmin {
         this.problems = next;
       }
     } catch (e) {
-      if (this.host.rest() !== conn) return;
+      if (this.host.rest() !== conn || this.quiet) return;
       this.problems = { ...this.problems, [key]: errorText(e) };
     }
   }

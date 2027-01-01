@@ -156,6 +156,7 @@ mod tests {
                     rms: -13.0,
                 },
             ],
+            last: Vec::new(),
             buses,
             main,
             stream,

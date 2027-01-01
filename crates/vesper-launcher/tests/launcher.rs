@@ -4128,7 +4128,8 @@ async fn a_servers_setup_goes_on_without_its_apps_and_gets_them_later() {
     for (_, _, product) in apps {
         publish(&packages, &signer, product);
     }
-    l.act_on_roles().await;
+    // (In the day: at night it would get them.)
+    l.act_on_roles_at(march(1, 10, 0)).await;
     assert_eq!(run_of(&l), run);
     // Tried again while the first setup is open (this PC had its server before, which ends it):
     // all there also in the day, no note left, still that run.
@@ -6866,4 +6867,86 @@ async fn a_product_stopped_by_hand_shows_stopped_after_a_restart() {
     l.shutdown().await;
     let l = Launcher::open(fx.launcher.config().clone()).unwrap();
     assert!(!l.installed("fake").held);
+}
+
+/// The Services tab: what the server on this PC says, and a switch passed on to it, always with
+/// a password (an empty one when none was typed) and its answer as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_services_of_the_server_here_are_passed_on() {
+    let got: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let got2 = got.clone();
+    let server = fake_fn(move |method, path, body| {
+        got2.lock().unwrap().push(format!("{method} {path} {body}"));
+        let right = body.contains(r#""password":"right one""#);
+        match (method, path) {
+            ("GET", "/api/v1/server/services") => ("200 OK", r#"{"server":"Hall"}"#.into()),
+            ("PUT", "/api/v1/server/services/cantor") if right => {
+                ("200 OK", r#"{"server":"Hall","done":true}"#.into())
+            }
+            ("PUT" | "POST", p) if p.starts_with("/api/v1/server/services/") => (
+                "403 Forbidden",
+                r#"{"error":{"code":"forbidden","message":"wrong"}}"#.into(),
+            ),
+            _ => ("404 Not Found", "{}".into()),
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("manifest.json"),
+        r#"{"products":{"vesper":{"version":"0.5.0"}}}"#,
+    )
+    .unwrap();
+    let cfg: Config = serde_json::from_value(serde_json::json!({
+        "stateDir": state,
+        "listen": "127.0.0.1:0",
+        "keyDir": null,
+        "machineName": "test-box",
+        "uiDir": dir.path().join("ui"),
+        "products": [{
+            "product": "vesper",
+            "name": "Vesper",
+            "install": {"kind": "dir"},
+            "healthUrl": format!("http://{server}/api/v1/server"),
+        }],
+    }))
+    .unwrap();
+    let l = Launcher::open(cfg).unwrap();
+    let addr = serve(l.clone()).await;
+    let host = format!("127.0.0.1:{}", addr.port());
+    let ask = |method: &str, path: &str, headers: &str, body: &str| {
+        format!(
+            "{method} /launcher/v1/services{path} HTTP/1.0\r\nHost: {host}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let (s, body) = send(addr, &ask("GET", "", "", "")).await;
+    assert_eq!((s, body.contains("Hall")), (200, true), "{body}");
+    let off = r#"{"enabled":false}"#;
+    // Another site's page: refused, nothing sent.
+    let far = "Origin: http://attacker.example\r\n";
+    let (s, body) = send(addr, &ask("PUT", "/cantor", far, off)).await;
+    assert_eq!(s, 403, "{body}");
+    assert!(!got.lock().unwrap().iter().any(|r| r.starts_with("PUT")));
+    // No password: the server is told there is none, and refuses.
+    let (s, body) = send(addr, &ask("PUT", "/cantor", "", off)).await;
+    assert_eq!((s, body.contains("wrong")), (403, true), "{body}");
+    let sent = got.lock().unwrap().last().cloned().unwrap();
+    assert!(sent.contains(r#""password":"""#), "{sent}");
+    let (s, body) = send(addr, &ask("POST", "/cantor/restart", "", "{}")).await;
+    assert_eq!(s, 403, "{body}");
+    let with = r#"{"enabled":false,"password":"right one"}"#;
+    let (s, body) = send(addr, &ask("PUT", "/cantor", "", with)).await;
+    assert_eq!((s, body.contains("done")), (200, true), "{body}");
+    l.shutdown().await;
+
+    // No server on this PC.
+    let fx = fixture();
+    let addr = serve(fx.launcher.clone()).await;
+    let host = format!("127.0.0.1:{}", addr.port());
+    let ask = format!("GET /launcher/v1/services HTTP/1.0\r\nHost: {host}\r\n\r\n");
+    let (s, body) = send(addr, &ask).await;
+    assert_eq!((s, body.contains("isn't installed")), (404, true), "{body}");
+    fx.launcher.shutdown().await;
 }

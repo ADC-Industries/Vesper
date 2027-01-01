@@ -69,6 +69,8 @@ use idn_node::host::{self, Config, Handle, Place};
 /// A stream the site opened to a service the machine's Node offers ([`MachineNode::serve_link`]):
 /// its bytes, and for one relayed from another machine who opened it (`from_machine`).
 pub use idn_node::link::streams::Incoming as LinkIncoming;
+/// One thing that is wrong on the machine now ([`MachineNode::faults`]).
+pub use idn_node::panel_state::Fault;
 /// The sites the Node remembers (IDN's remembered sites, one active).
 pub use idn_node::server::{LinkConn, RememberedSite, SiteVia};
 pub use idn_open_protocol::discovery::site::SiteInfo;
@@ -694,6 +696,10 @@ pub trait HostedNode {
     fn link(&self) -> Option<idn_node::link::handle::LinkHandle> {
         None
     }
+    /// What is wrong on this machine now ([`Handle::faults`]).
+    fn faults(&self) -> Vec<Fault> {
+        Vec::new()
+    }
     /// A token check for `engine` following the Node's membership ([`Handle::token_check`]).
     fn token_check(&self, engine: &str) -> Arc<TokenCheck>;
     /// [`Handle::set_site`].
@@ -745,6 +751,9 @@ impl HostedNode for Handle {
     }
     fn link(&self) -> Option<idn_node::link::handle::LinkHandle> {
         Handle::link(self).cloned()
+    }
+    fn faults(&self) -> Vec<Fault> {
+        Handle::faults(self).list
     }
     fn token_check(&self, engine: &str) -> Arc<TokenCheck> {
         Handle::token_check(self, engine)
@@ -968,6 +977,34 @@ impl<B: Backend> MachineNode<B> {
         self.mode()
     }
 
+    /// Starts the Node hosted here again when it ended by itself ([`MachineNode::ended`]):
+    /// `true` when it had. The membership is kept (it is in the Node's folder), and the site
+    /// clock last heard goes on meanwhile (IDN's). For a program that gives the Node nothing
+    /// it would have to give again (a Mosaic display box); a Vesper server's node program
+    /// starts again as a whole instead.
+    pub fn revive(&self) -> bool {
+        let Some(why) = self.ended() else {
+            return false;
+        };
+        let gone = {
+            let mut inner = lock(&self.inner);
+            match &*inner {
+                Inner::Hosted(h) if h.ended().is_some() => {
+                    std::mem::replace(&mut *inner, Inner::Unavailable(why.clone()))
+                }
+                _ => return false,
+            }
+        };
+        tracing::warn!("idn-node: the IDN Node in this program ended ({why}): starting it again");
+        if let Inner::Hosted(h) = gone
+            && let Err(e) = h.stop()
+        {
+            tracing::debug!("idn-node: stopping the one that ended: {e}");
+        }
+        let _ = self.endpoint_now();
+        true
+    }
+
     /// The site clock (hosted: the Node's; a client: as last heard over this process's
     /// connection to its Node; `None` without).
     pub fn clock(&self) -> Option<ClockInfo> {
@@ -1019,6 +1056,16 @@ impl<B: Backend> MachineNode<B> {
         match &*lock(&self.inner) {
             Inner::Hosted(h) => h.ended(),
             _ => None,
+        }
+    }
+
+    /// What is wrong on this machine now, by the Node hosted here ([`Handle::faults`]): its own
+    /// problems, and those the machine's IDN programs hand it (the sound desk and the
+    /// switcher among them). Empty without one hosted here: IDN tells only its host.
+    pub fn faults(&self) -> Vec<Fault> {
+        match &*lock(&self.inner) {
+            Inner::Hosted(h) => h.faults(),
+            _ => Vec::new(),
         }
     }
 

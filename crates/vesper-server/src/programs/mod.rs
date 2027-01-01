@@ -59,9 +59,11 @@ fn reached(to: &local::Client) -> (impl Fn() -> Connecting + Send + Sync + 'stat
     (connect, key)
 }
 
-/// The server is being stopped, program `role` with it.
+/// The server is being stopped, program `role` with it. (Not when that one alone is turned off
+/// or restarted, [`crate::services`].)
 pub(crate) fn stops(sh: &Shared, role: ProgramRole) -> bool {
-    (statuses(sh).iter()).any(|p| p.role == role && p.state == ProgramState::Stopping)
+    !sh.services.stops_alone(role)
+        && (statuses(sh).iter()).any(|p| p.role == role && p.state == ProgramState::Stopping)
 }
 
 /// How the server's programs do, as the starter tells (`None`: one process does everything).
@@ -108,6 +110,11 @@ pub fn watch(sh: &Arc<Shared>) {
             let Some(sh) = weak.upgrade() else { return };
             for p in now.iter().filter(|p| p.role != ProgramRole::Control) {
                 let key = notice_key(p.role);
+                if p.state == ProgramState::Off && down.contains(&p.role) {
+                    // (Turned off while it was down.)
+                    down.retain(|r| *r != p.role);
+                    sh.drop_notice(&key);
+                }
                 match said_of(p, down.contains(&p.role)) {
                     Some(Said::Down(text)) => {
                         down.push(p.role);
@@ -166,6 +173,7 @@ mod tests {
             pid: None,
             restarts: 0,
             ended: None,
+            crashes: Vec::new(),
             starts_again_at: None,
             text: None,
         };
@@ -180,7 +188,9 @@ mod tests {
         p.text = None;
         assert!(matches!(said_of(&p, true), Some(Said::Back(_))));
         assert_eq!(said_of(&p, false), None);
-        p.state = ProgramState::Stopping;
-        assert_eq!(said_of(&p, false), None, "a stop is nothing to say");
+        for state in [ProgramState::Stopping, ProgramState::Off] {
+            p.state = state;
+            assert_eq!(said_of(&p, false), None, "a stop is nothing to say");
+        }
     }
 }

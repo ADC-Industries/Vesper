@@ -2,11 +2,13 @@
   // The connection banners under the header (docs/ORIEL-REDESIGN-PLAN.md 3.4): red while the
   // server can't be reached (attempt count, Retry now), green for 3.5 s once it is back.
   // Commands are never queued (a slide must not fire late), so the banner says they wait.
-  // A site that isn't set up yet: a quiet line saying where to finish it.
+  // Quiet lines: a site that isn't set up yet, and a server whose screens are turned off (its
+  // Screens service), each saying where that is changed.
   import { onDestroy } from "svelte";
   import Alert from "lucide-svelte/icons/triangle-alert";
-  import type { Connection } from "@vesper/client";
+  import { SERVICES_PLACE, type Connection } from "@vesper/client";
   import { session } from "../state/session.svelte";
+  import { servicesState } from "../state/services.svelte";
   import { siteState } from "../state/site.svelte";
 
   let { conn }: { conn: Connection } = $props();
@@ -61,6 +63,12 @@
   <div class="banner setup" role="status" data-testid="site-not-set-up">
     <strong>This site isn't set up yet.</strong>
     <span class="detail">Finish the setup in Vesper Site Manager.</span>
+  </div>
+{/if}
+{#if servicesState.screensOff && !offline}
+  <div class="banner setup" role="status" data-testid="screens-off">
+    <strong>The screens are turned off on this server.</strong>
+    <span class="detail">Slides and videos aren't shown anywhere. An admin turns them on in {SERVICES_PLACE}.</span>
   </div>
 {/if}
 

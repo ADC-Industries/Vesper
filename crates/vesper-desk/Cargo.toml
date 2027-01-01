@@ -11,13 +11,13 @@ description = "Vesper Cantor's sound desk: IDN's mixing engine with its settings
 vesper-core = { path = "../vesper-core" }
 protocol = { path = "../protocol" }
 # The desk's engine, its plugins in IDN's plugin host (a process of its own).
-idn-mixer = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
-idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
-idn-common = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
+idn-mixer = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
+idn-common = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
 # What a recording's folder holds (`idn_library::recording::facts`).
-idn-library = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
+idn-library = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
 # The phones' port (`iem_port`).
-idn-web = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92", features = ["http-client"] }
+idn-web = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94", features = ["http-client"] }
 anyhow = "1.0.104"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

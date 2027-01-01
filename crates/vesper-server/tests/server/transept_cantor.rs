@@ -234,6 +234,28 @@ async fn the_stream_is_mixed_in_cantor_while_it_runs() {
         .status,
         400
     );
+    // The limiter on the engine's own outputs (admins): off until turned on, taken by the
+    // running engine and kept; a ceiling out of range refused.
+    let mix = get_json(addr, "/api/v1/transept/sound").await;
+    assert_eq!(
+        mix["outputLimiter"],
+        json!({"on": false, "ceilingDb": -1.0})
+    );
+    let limiter = async |ceiling: f64| {
+        let body = json!({"on": true, "ceilingDb": ceiling});
+        call(
+            addr,
+            "PUT",
+            "/api/v1/transept/sound/output-limiter",
+            Some(body),
+        )
+        .await
+    };
+    let m = ok(&limiter(-3.0).await, 200, "the output limiter");
+    assert_eq!(m["outputLimiter"], json!({"on": true, "ceilingDb": -3.0}));
+    assert_eq!(limiter(2.0).await.status, 400);
+    let mix = get_json(addr, "/api/v1/transept/sound").await;
+    assert_eq!(mix["outputLimiter"]["ceilingDb"], -3.0, "{mix}");
 
     if get_json(addr, "/api/v1/transept/streams").await["encoder"]["codec"] != "h264" {
         eprintln!("SKIPPED (the recordings): no H.264 encoder on this machine");

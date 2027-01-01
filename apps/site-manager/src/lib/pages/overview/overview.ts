@@ -10,6 +10,8 @@ export interface OverviewFacts {
   /** Machines that need attention, and those out of reach. */
   needAttention: number;
   offline: number;
+  /** Machines something doesn't work on (`brokenMachines`), not counted in the others. */
+  broken: { key: string; name: string; problems: number }[];
   /** The server's own services that crashed or don't run. */
   crashed: number;
   /** Devices waiting to be let in. */
@@ -25,6 +27,8 @@ export interface AttentionItem {
   text: string;
   /** The button's words. */
   open: string;
+  /** The machine it is about, opened there (its `Machine.key`). */
+  machine?: string;
 }
 
 const RANK = { error: 0, warn: 1, info: 2 } as const;
@@ -37,6 +41,7 @@ export function attentionItems(f: OverviewFacts): AttentionItem[] {
   add(f.setup === "wizard", "setup", "warn", "This site isn't set up yet.", "Set up");
   add(f.setup === "held", "setup", "info", "This site is being set up on another computer.", "Open Setup");
   add(f.crashed, "logs", "error", `${plural(f.crashed, "service")} on this server ${f.crashed === 1 ? "isn't" : "aren't"} running.`, "Open Logs");
+  for (const m of f.broken) out.push({ page: "devices", tone: "error", text: `${m.name} has ${plural(m.problems, "problem")}.`, open: "Open Devices", machine: m.key });
   add(f.needAttention, "devices", "warn", `${plural(f.needAttention, "device")} ${f.needAttention === 1 ? "needs" : "need"} attention.`, "Open Devices");
   add(f.offline, "devices", "error", `${plural(f.offline, "device")} ${f.offline === 1 ? "is" : "are"} offline.`, "Open Devices");
   add(f.waiting, "devices", "info", `${plural(f.waiting, "device")} ${f.waiting === 1 ? "is" : "are"} waiting to be let in.`, "Open Devices");

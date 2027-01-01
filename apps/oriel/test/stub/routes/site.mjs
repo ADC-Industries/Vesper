@@ -20,6 +20,7 @@
 //   {"settingsDamaged": true|false} the server started from a damaged site.json (until a
 //                                    settings save, as on the server)
 //   {"idnNode": {…}}                the machine's IDN Node as the server has it (`idnNode`)
+//   {"ownNode": false}               this server has no IDN Node, so no device of its own
 //   {"setup": {setUp, youHold, holder?}} the set-up flag (`SiteStatus.setup`); `POST /site/setup`
 //                                    sets the site up, `…/take-over` makes this PC its holder
 //   {"local": true|false}           the requests come from the server machine itself (no PC:
@@ -31,6 +32,7 @@
 //   {"revoked": "Name"}             a machine of that name was just removed from the site (an event)
 
 import { remotePublic, remoteReset, remoteRoute } from "../remoteAccess.mjs";
+import { countsOf } from "./faults.mjs";
 import { cloudReset, cloudRoute, libraryPreset, libraryRoute, storageRoute } from "../cloudBackup.mjs";
 
 // Times count back from the moment the stub (or a reset) set the site up.
@@ -111,6 +113,8 @@ function initial() {
     devices: [
       { fingerprint: "fp-codex", name: "Codex", kind: "app", admin: false, health: "online", problems: [], restarting: [], services: [], node: false, builtIn: true, connections: ["lan"] },
       { fingerprint: "fp-cantor", name: "Cantor", kind: "app", admin: false, health: "online", problems: [], restarting: [], services: [], node: false, builtIn: true, connections: ["lan"] },
+      // This server's own IDN Node (`idnNode`): its machine, "Booth A" in routes/updates.mjs.
+      { fingerprint: "fp-booth", name: "Booth A", kind: "output", admin: false, health: "online", problems: [], version: "0.4.0-Beta39", connections: ["lan"], idnCompat: "ok", updateManagedBy: "vesper", restarting: [], services: [], node: true, nodeStartedAt: at(3 * 1440 + 240) },
       {
         fingerprint: "fp-chapel",
         // A Vesper box joins its site as "<name> (Vesper)".
@@ -154,7 +158,7 @@ function initial() {
         version: "0.4.0-Beta39",
         connections: ["lan"],
         idnCompat: "ok",
-        updateManagedBy: "vesper",
+        updateManagedBy: "vesper-mosaic-display",
         restarting: [],
         services: [
           { id: "display", name: "Display", state: "running" },
@@ -494,6 +498,10 @@ export default function siteRoutes(ctx) {
         if (b.settingsDamaged !== undefined) site.settingsDamaged = b.settingsDamaged;
         if (b.noAdminUser !== undefined) site.noAdminUser = b.noAdminUser;
         if (b.idnNode) site.idnNode = b.idnNode;
+        if (b.ownNode === false) {
+          site.devices = site.devices.filter((d) => d.fingerprint !== "fp-booth");
+          site.idnNode = { mode: "unavailable" };
+        }
         if (b.setup) {
           site.setup = b.setup;
           ctx.push({ type: "siteChanged", parts: ["status"] });
@@ -665,7 +673,7 @@ export default function siteRoutes(ctx) {
       });
       return true;
     }
-    if (path === "/site/devices" && m === "GET") return json(res, 200, site.devices), true;
+    if (path === "/site/devices" && m === "GET") return json(res, 200, site.devices.map((d) => ({ ...d, faults: d.health === "offline" ? undefined : countsOf(d.fingerprint) }))), true;
     if (path === "/site/off-site-joins" && m === "GET") return json(res, 200, site.offSiteJoins), true;
     if (path === "/site/off-site-joins" && m === "POST") {
       readBody(req, (b) => {

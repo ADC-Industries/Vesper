@@ -57,9 +57,9 @@ export default async function ({ page, go, reopen, ctl, settle, shot, step }) {
       await shot("site-devices-remove");
       await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
     });
-    await step("site devices: a Vesper box: its Codex, its relay, its programs", async () => {
+    await step("site devices: a Vesper box: its relay, its programs", async () => {
       await details("Chapel Box");
-      await panel.getByTestId("box-codex").waitFor({ timeout: 5000 });
+      if (await panel.getByTestId("machine-device").getByRole("button", { name: "Restart" }).count()) throw new Error("a Vesper server's Details offer Restart (its services have it)");
       await panel.scrollIntoViewIfNeeded();
       await settle(300);
       await shot("site-devices-vesper-box");

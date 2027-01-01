@@ -12,4 +12,9 @@ enabled: boolean,
  * Samples a block from the desk's next start (one of [`CANTOR_BLOCKS`]; absent:
  * unchanged). A running desk is restarted to take a new one (a moment of silence).
  */
-block?: number, };
+block?: number, 
+/**
+ * Turn it off although it is in use (else `409 liveShow`, as
+ * [`crate::SetService::confirm`]).
+ */
+confirm?: boolean, };

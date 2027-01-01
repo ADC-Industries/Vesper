@@ -600,8 +600,7 @@ fn plain(e: &str, code: Option<&str>, kind: &str) -> String {
             why[..1].make_ascii_uppercase();
             why + "."
         }
-        // (A job that failed on a damaged file says it in words only, with the file's place.)
-        c if c == Some("unsupported") || e.starts_with("the file can't be read") => {
+        Some("unsupported") => {
             tracing::info!("transcripts: {e}");
             "This file can't be read: it is damaged, or of a kind Vesper doesn't know.".into()
         }
@@ -1032,15 +1031,6 @@ mod tests {
         assert!(said.starts_with("This video has no sound"), "{said}");
         let said = plain("no such codec", Some("unsupported"), "sound");
         assert!(said.starts_with("This file can't be read"), "{said}");
-        let said = plain(
-            "the file can't be read: opening /a/b.mp3: no",
-            None,
-            "sound",
-        );
-        assert!(
-            said.starts_with("This file can't") && !said.contains("/a"),
-            "{said}"
-        );
         let said = plain("(idn-codec: not found)", Some("no_media_worker"), "sound");
         assert!(said.starts_with("A part of Vesper"), "{said}");
         assert_eq!(

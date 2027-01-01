@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use vesper_codex::link_stream::{LinkDuplex, LinkOpening};
 use vesper_idn_host::{
-    Hosting, MachineNode, Mode, RememberedSite, SiteInfo, SiteStatus, SiteVia, StreamClass,
+    Fault, Hosting, MachineNode, Mode, RememberedSite, SiteInfo, SiteStatus, SiteVia, StreamClass,
 };
 
 /// Everything the Node tells about itself.
@@ -175,6 +175,9 @@ pub trait OwnNode: Send + Sync + std::fmt::Debug {
     }
     /// Whether this machine is to have a Node, there now or not.
     fn awaited(&self) -> bool;
+    /// What is wrong on this machine now, by the Node ([`MachineNode::faults`]; empty while it
+    /// can't be asked).
+    fn faults(&self) -> Vec<Fault>;
     /// Counts up each time the Node is there again after it was gone.
     fn starts(&self) -> u64 {
         0
@@ -205,6 +208,10 @@ impl OwnNode for MachineNode {
 
     fn awaited(&self) -> bool {
         MachineNode::awaited(self)
+    }
+
+    fn faults(&self) -> Vec<Fault> {
+        MachineNode::faults(self)
     }
 
     fn connect(&self) -> Result<Node, String> {

@@ -8,6 +8,9 @@
 //! |---|---|
 //! | `…    /api/v1/transept…`, `/streaming…`, `/recording/…` | [`crate::api`] |
 //! | `POST /switcher/capture` | a capture action of the show ([`model::CaptureOperation`]) |
+//! | `GET  /switcher/work` | [`crate::Work`]: what it records and streams |
+//! | `POST /switcher/enabled` | `true` or `false`: Transept turned on, or off with its recording finished first → `TranseptStatus` |
+//! | `POST /switcher/stop-screens` | the screens' recording finished, their streams ended |
 //! | `POST /switcher/reload-restored` | takes the settings a restore wrote |
 //! | `GET  /switcher/sockets/{id}` | whether a socket of the apps' is open |
 //! | `POST /switcher/sockets/{id}/end` | closes it: its caller may no longer have it |
@@ -23,6 +26,9 @@ use vesper_core::http::{ApiResult, Error, ok};
 pub fn routes(api: &Api) -> Router {
     let own = Router::new()
         .route("/capture", post(capture))
+        .route("/work", get(work))
+        .route("/enabled", post(set_enabled))
+        .route("/stop-screens", post(stop_screens))
         .route("/reload-restored", post(reload_restored))
         .route("/sockets/{id}", get(socket_open))
         .route("/sockets/{id}/end", post(end_socket))
@@ -43,6 +49,24 @@ async fn capture(State(api): State<Api>, Json(op): Json<model::CaptureOperation>
     ok(blocking(move || s.gateways.run(&op))
         .await?
         .map_err(Error)?)
+}
+
+async fn work(State(api): State<Api>) -> ApiResult<crate::Work> {
+    let s = api.service().clone();
+    ok(blocking(move || s.work()).await?)
+}
+
+async fn set_enabled(
+    State(api): State<Api>,
+    Json(on): Json<bool>,
+) -> ApiResult<protocol::TranseptStatus> {
+    let s = api.service().clone();
+    ok(blocking(move || s.set_enabled(on)).await?.map_err(Error)?)
+}
+
+async fn stop_screens(State(api): State<Api>) -> ApiResult<()> {
+    let s = api.service().clone();
+    ok(blocking(move || s.stop_screens()).await?)
 }
 
 async fn reload_restored(State(api): State<Api>) -> ApiResult<()> {

@@ -47,6 +47,7 @@ import { screensState } from "./screens.svelte";
 import { shell } from "./shell.svelte";
 import { showDocsState } from "./showDocs.svelte";
 import { siteState } from "./site.svelte";
+import { servicesState } from "./services.svelte";
 import { showView } from "./show.svelte";
 import { presCache } from "../pages/show/presCache.svelte";
 import { stageState } from "./stage.svelte";
@@ -322,6 +323,7 @@ class Session {
       conn.onSiteEvent((m) => changes.emit({ type: "siteEvent", event: m.event })),
       changes.on("documentChanged", (e) => void this.documentChanged(e.kind, e.id, e.msg)),
       siteState.attach(),
+      servicesState.attach(),
       mediaState.attach(),
       showDocsState.attach(),
       timersState.attach(),

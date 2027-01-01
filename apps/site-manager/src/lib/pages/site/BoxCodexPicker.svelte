@@ -1,8 +1,7 @@
 <script lang="ts">
-  // Devices: which Codex a Vesper box shows (several Codexes in one site): the site
+  // Devices ▸ Services, under a Vesper box's Codex: which Codex it shows (several Codexes in one site): the site
   // server's (the default for a newly joined box), its own, or another box's own. Only for the
-  // boxes the site's server has heard from; nothing for other machines, or off the site's server.
-  import { onMount } from "svelte";
+  // boxes the site's server has heard from (`ServicesPanel` reads them).
   import { Select } from "@vesper/ui";
   import { useSite } from "../../site/host";
   import { boxCodexOf } from "../../site/boxCodex.svelte";
@@ -11,7 +10,6 @@
   let { fingerprint }: { fingerprint: string } = $props();
   const { page } = useSite();
   const bc = boxCodexOf(page);
-  onMount(() => void bc.load());
 
   let b = $derived(bc.of(fingerprint));
   let shown = $derived(b ? boxCodexState(b, bc.codexes) : null);
@@ -20,7 +18,7 @@
 
 {#if b && shown}
   <span class="codex" data-testid="box-codex">
-    <span class="lbl">Codex</span>
+    <span class="lbl">Library it shows</span>
     <Select
       label={`Codex ${b.name} shows`}
       {options}
@@ -34,10 +32,10 @@
 
 <style>
   .codex {
-    display: inline-flex;
-    gap: 8px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 8px;
     align-items: center;
-    margin-top: 4px;
   }
   .lbl {
     font-size: 12px;

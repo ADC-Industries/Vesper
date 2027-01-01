@@ -16,6 +16,7 @@ export function soundControl() {
       ],
       masterDb: -2,
       masterMuted: false,
+      outputLimiter: { on: false, ceilingDb: -1 },
     },
     /** Each source's meter (`master`, `monitor` too). */
     soundLevels: [
@@ -146,6 +147,13 @@ export function soundRoute(c, ctx, req, res, path, changed) {
       if (b.bus === null || b.bus === "matrix:1") delete mix.cantorVerticalBus;
       else if (/^(main|matrix:[1-8]|group:[1-8]|aux:([1-9]|1[0-6]))$/.test(b.bus ?? "")) mix.cantorVerticalBus = b.bus;
       else return err(res, ctx, 400, "badRequest", "the bus is main, aux:1–16, group:1–8 or matrix:1–8", "bus");
+      changed();
+      return ctx.json(res, 200, streamMixOf(c));
+    }
+    if (path === "/transept/sound/output-limiter" && req.method === "PUT") {
+      if (c.role !== "admin") return err(res, ctx, 403, "forbidden", "The output limiter is for the site's admins");
+      if (typeof b.on !== "boolean" || !(b.ceilingDb >= -24 && b.ceilingDb <= 0)) return err(res, ctx, 400, "badRequest", "the ceiling is -24 to 0 dBFS", "ceilingDb");
+      mix.outputLimiter = { on: b.on, ceilingDb: b.ceilingDb };
       changed();
       return ctx.json(res, 200, streamMixOf(c));
     }

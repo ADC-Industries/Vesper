@@ -240,6 +240,33 @@ service starts by itself (Mesa's software renderer, no GPU there), serves the UI
 `/run/idn-node`), the Launcher installs signed packages from its local API and has no IDN Node
 product, and `apt purge` keeps `/var/lib/vesper`.
 
+## Turning services off: `vesper services`
+
+One package has everything; what a server isn't meant for can be turned off, in Vesper Site
+Manager, in the Launcher, or on the machine:
+
+```sh
+vesper services                          # what it does, how each is, who uses it
+vesper services disable cantor           # refused while in use, saying by whom
+vesper services disable cantor --force   # all the same: a recording is finished and saved first
+vesper services enable cantor
+vesper services restart screens
+vesper services --json                   # for scripts
+```
+
+The names are `screens`, `cantor`, `transept`, `codex` and `core` (which can only be restarted).
+The command asks the server that runs, at `127.0.0.1:5555` (another port:
+`--server 127.0.0.1:6000`), and starts nothing; it exits with 1 when the server isn't running or
+refuses. It works from the server machine itself, not with `--no-trust-localhost`. On Windows it is
+`vesper.exe services`, from the server's folder. In a container:
+
+```sh
+podman exec <container> vesper services disable screens
+```
+
+The choice is kept in the data folder (`machine/services.json`, `machine/cantor.json`,
+`machine/transept.json`), so it lives through restarts, updates and a new container on the same data.
+
 ## Cloud backup: rclone
 
 Cloud backup (Vesper Site Manager ▸ Cloud backup) is IDN's: the Site Manager and each machine's Node

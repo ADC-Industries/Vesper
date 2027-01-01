@@ -139,7 +139,13 @@ impl SwitcherLink {
         match self {
             SwitcherLink::Here(s) => s.reload_restored(),
             SwitcherLink::There(r) => {
-                // (One that is away takes them as it starts.)
+                if !r.is_there() {
+                    if let Some(sh) = r.server.get().and_then(|(s, _)| s.upgrade()) {
+                        // (It takes them as it starts.)
+                        sh.services.look();
+                    }
+                    return;
+                }
                 let done = r.way.post::<()>("/switcher/reload-restored", &(), RESTORE);
                 if let Err(e) = wait(&r.rt, done) {
                     tracing::warn!("Transept: the restored settings: {}", e.message);
@@ -342,6 +348,7 @@ impl RemoteSwitcher {
 
     /// Tells the apps what is new for them.
     fn tell(&self, sh: &Shared) {
+        sh.services.look();
         let (status, streams) = {
             let mut k = lock(&self.known);
             let (status, streams) = (self.status_of(&k), Self::streams_of(&k));
@@ -385,16 +392,16 @@ impl RemoteSwitcher {
     }
 
     fn status_of(&self, k: &Known) -> TranseptStatus {
-        let last = k.status.clone().unwrap_or_else(|| TranseptStatus {
-            enabled: self.kept_on(),
-            ..TranseptStatus::default()
-        });
-        if k.here {
+        let last = k.status.clone().unwrap_or_default();
+        if k.here && k.status.is_some() {
             return last;
         }
+        // (Its settings: they may have changed since it ran.)
+        let enabled = self.kept_on();
         TranseptStatus {
+            enabled,
             running: false,
-            problem: last.enabled.then(|| STARTS_AGAIN.to_owned()),
+            problem: enabled.then(|| STARTS_AGAIN.to_owned()),
             waiting_for_node: false,
             program_name: None,
             program_published: false,

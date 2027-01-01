@@ -82,6 +82,7 @@ pub const ROUTES: &[(&str, &[Method])] = &[
     ("/transept/sound/sources/{id}", &[PATCH]),
     ("/transept/sound/master", &[PATCH]),
     ("/transept/sound/cantor-vertical-bus", &[PUT]),
+    ("/transept/sound/output-limiter", &[PUT]),
     (MONITOR, &[GET]),
     ("/transept/streams", &[GET]),
     ("/transept/streams/status", &[GET]),
@@ -490,6 +491,10 @@ pub fn need(asked: Asked<'_>, is_title: impl FnOnce(&str) -> bool) -> Result<Nee
             let b: protocol::PutTranseptCantorVerticalBus = body_of(body)?;
             let d = json!({"bus": b.bus});
             (Admin, "transept.sound.cantorVerticalBus", d, TOLD)
+        }
+        ("PUT", "/transept/sound/output-limiter") => {
+            let b: protocol::OutputLimiter = body_of(body)?;
+            (Admin, "transept.sound.outputLimiter", json!(b), TOLD)
         }
         ("PATCH", "/transept/sound/sources/{id}") => {
             body_of::<protocol::PatchTranseptSoundLevel>(body)?;

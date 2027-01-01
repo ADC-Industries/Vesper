@@ -7,6 +7,7 @@ import type { CantorProblem } from "./CantorProblem";
 import type { CantorRecallScope } from "./CantorRecallScope";
 import type { CantorRecordingStopped } from "./CantorRecordingStopped";
 import type { CantorRestarted } from "./CantorRestarted";
+import type { OutputLimiter } from "./OutputLimiter";
 
 /**
  * Vesper's side of the desk: the setting, the engine, the snapshots' fades.
@@ -68,9 +69,14 @@ recallScope: CantorRecallScope,
  */
 defaultFadeS: number, 
 /**
- * Vesper's own settings' version (wedges, layers, recall defaults, snapshot fades): it
- * grows with every change of them, which leaves `version` (the desk's) as it is. A read
- * is newer than another by (`version`, `config_version`).
+ * The desk's output limiter (admins set it, `output_limiter`): off until a person turns
+ * it on.
+ */
+outputLimiter: OutputLimiter, 
+/**
+ * Vesper's own settings' version (wedges, layers, recall defaults, snapshot fades, output
+ * limiter): it grows with every change of them, which leaves `version` (the desk's) as it is.
+ * A read is newer than another by (`version`, `config_version`).
  */
 configVersion: number, 
 /**

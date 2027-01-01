@@ -180,6 +180,10 @@ fn read(path: &Path) -> Kept {
 /// Kills `role` (not the switcher): one file, one connection, and what they missed.
 async fn killed(role: &str) -> Option<Kept> {
     let on = on_air(&format!("scr-{role}"), &[]).await?;
+    if role == "desk" {
+        // (It runs while Cantor is on.)
+        crate::programs_desk::turned_on(&on.v).await;
+    }
     let all = on.v.programs().await;
     let pid = pid_of(&all, role).unwrap();
     let at = Instant::now();

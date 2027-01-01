@@ -107,6 +107,20 @@ describe("what is wrong now", () => {
     expect(text(p("channel 2"))).toBe("The plugins on channel 2 (Kick). The sound goes on without them.");
   });
 
+  it("says that the disk can't keep up, unless that recording stopped", () => {
+    const late = { kind: "recordingLate" as const, recording: "Evening" };
+    expect(alertsOf({ problems: [late] }, null)[0]).toMatchObject({ key: "late", level: "warning" });
+    expect(alertsOf({ recordingStopped: { ...stopped, recording: "Evening" }, problems: [late] }, null).map((a) => a.key)).toEqual(["stopped"]);
+  });
+
+  it("says what is wrong with the sound in the desk's words, the worst in front", () => {
+    const p = (problem: string, error: string) => ({ kind: "sound" as const, problem, error });
+    const [a] = alertsOf({ problems: [p("plugins_late", "channel 3 is late"), p("sound_missing", "12 ms of STAGE were missing")] }, desk);
+    expect(a).toMatchObject({ key: "sound", title: "Sound is missing from a source", text: "12 ms of STAGE were missing. And 1 more." });
+    expect(a!.detail).toBe("12 ms of STAGE were missing\nchannel 3 is late");
+    expect(alertsOf({ problems: [p("new_one", "Something.")] }, desk)[0]!.text).toBe("Something.");
+  });
+
   it("shows a strip it doesn't know as the desk names it", () => {
     expect(stripText("stream", desk)).toBe("stream");
     expect(stripText("channel 1", null)).toBe("channel 1");

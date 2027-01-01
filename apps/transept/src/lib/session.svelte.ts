@@ -160,11 +160,11 @@ class Session {
     }
   }
 
-  /** Turns Transept on in this server (admins: `PUT /api/v1/transept`). */
+  /** Turns Transept on in this server (admins: its Transept service). */
   async turnOn(): Promise<void> {
     await this.act(async (conn) => {
-      const t = await conn.rest.request<TranseptStatus>("PUT", "/transept", { enabled: true });
-      if (this.conn === conn) this.transept = t;
+      await conn.rest.setServerService("transept", { enabled: true });
+      await this.readTransept(conn);
     });
   }
 

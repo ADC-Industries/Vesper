@@ -897,6 +897,16 @@ await step("stream sound", async () => {
   await settle(page, 300);
 });
 await shot("config-sound");
+await step("the output limiter, off until turned on", async () => {
+  const row = page.getByTestId("sound-output-limiter");
+  if (await page.getByTestId("limiter-ceiling").count()) throw new Error("the output limiter is on by itself");
+  await row.getByRole("switch").click();
+  await page.getByTestId("limiter-ceiling").fill("-3");
+  await page.getByTestId("limiter-ceiling").press("Enter");
+  await row.scrollIntoViewIfNeeded();
+  await settle(page, 300);
+});
+await shot("config-sound-limiter");
 // Mixed in Cantor: the note, and the vertical version's desk bus chosen.
 await open({ cantorMix: cantorMix() }, "#config");
 await step("stream sound in Cantor", async () => {

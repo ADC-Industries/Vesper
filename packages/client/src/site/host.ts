@@ -24,7 +24,9 @@ export interface SiteHost {
   clientId(): string | null;
   /** Tells people something (`key`: a later notice with the same key replaces it). */
   notice(level: NoticeLevel, text: string, key?: string): void;
-  confirm(title: string, message: string, confirm?: string, danger?: boolean): Promise<boolean>;
+  /** `list` (Vesper Site Manager): lines under the message, for a question with a lot at stake
+   *  (`[]`: no lines); Cancel then has the focus. */
+  confirm(title: string, message: string, confirm?: string, danger?: boolean, list?: string[]): Promise<boolean>;
   askText(title: string, value?: string, confirm?: string, label?: string): Promise<string | null>;
   /** The Codex box's questions (Oriel offers to pair or connect there); absent: asked with
    *  `confirm`, the rest told. */

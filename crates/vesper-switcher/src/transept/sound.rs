@@ -14,13 +14,17 @@
 //!   desk's stream bus here ([`Transept::set_cantor_mix`]: the status's `streamMix.cantor`);
 //!   the kept mix stays as it is for when Cantor stops. The desk bus the vertical version
 //!   takes in its separate mode is kept with the mix (`cantorVerticalBus`).
+//! - **Output limiter.** The engine's last stage on the sound of its own outputs is on by
+//!   default there; here it is as the kept mix's `outputLimiter` says ([`limit_outputs`], at the
+//!   engine's start and at each change): off until a person turns it on. The stream mix goes to
+//!   the streams and recordings past it.
 
 use super::*;
-use idn_switcher::{AudioSource, TracksTap};
+use idn_switcher::{AudioSource, LastStage, TracksTap};
 use protocol::{
-    PatchTranseptSoundLevel, PutTranseptSoundSources, TRANSEPT_CANTOR_VERTICAL_BUS,
-    TRANSEPT_MAX_SOUND_SOURCES, TRANSEPT_SOUND_MAX_DB, TRANSEPT_SOUND_MIN_DB, TranseptSoundKind,
-    TranseptSoundSource, TranseptStreamMix,
+    OUTPUT_LIMITER_MIN_DB, OutputLimiter, PatchTranseptSoundLevel, PutTranseptSoundSources,
+    TRANSEPT_CANTOR_VERTICAL_BUS, TRANSEPT_MAX_SOUND_SOURCES, TRANSEPT_SOUND_MAX_DB,
+    TRANSEPT_SOUND_MIN_DB, TranseptSoundKind, TranseptSoundSource, TranseptStreamMix,
 };
 
 /// Where a source's sound comes from in a tap ([`SoundTap::routes`]).
@@ -263,6 +267,32 @@ impl Transept {
         Ok(self.status().stream_mix)
     }
 
+    /// `PUT /transept/sound/output-limiter` (admins; blocking): the limiter on the engine's own
+    /// outputs, kept, and set on a running engine at once. `400` with the field for a ceiling out
+    /// of range.
+    pub fn set_output_limiter(&self, to: OutputLimiter) -> Result<TranseptStreamMix, ApiError> {
+        let to = to.checked().ok_or_else(|| {
+            ApiError::invalid(
+                "ceilingDb",
+                format!("the limiter's ceiling is {OUTPUT_LIMITER_MIN_DB} to 0 dBFS"),
+            )
+        })?;
+        let _c = lock(&self.config);
+        let mut doc = lock(&self.inner).doc.clone();
+        doc.stream_mix.output_limiter = to;
+        self.save(&doc)?;
+        let engine = {
+            let mut inner = lock(&self.inner);
+            inner.doc = doc;
+            inner.engine.clone()
+        };
+        self.publish();
+        if let Some(engine) = engine {
+            limit_outputs(&engine.sw, &to).map_err(refused)?;
+        }
+        Ok(self.status().stream_mix)
+    }
+
     /// The desk bus the vertical version's sound comes from while Cantor mixes the stream
     /// and the vertical version is switched on its own.
     pub fn cantor_vertical_bus(&self) -> String {
@@ -348,6 +378,15 @@ impl Transept {
     }
 }
 
+/// The engine's last stage as `limiter` says.
+pub(super) fn limit_outputs(sw: &Switcher, limiter: &OutputLimiter) -> Result<(), String> {
+    sw.last_stage(LastStage {
+        on: limiter.on,
+        ceiling: limiter.ceiling_db,
+        ..LastStage::default()
+    })
+}
+
 /// `camera` or `input`.
 fn kind_word(kind: TranseptSoundKind) -> &'static str {
     match kind {
@@ -418,6 +457,39 @@ mod tests {
         // Not running: Vesper's own sound has no problem.
         assert_eq!(t.status().stream_mix.sources[0].problem, None);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_output_limiter_is_off_until_set_and_kept() {
+        let (t, dir) = transept();
+        assert!(!t.stream_mix().output_limiter.on);
+        let set = |ceiling_db| {
+            t.set_output_limiter(OutputLimiter {
+                on: true,
+                ceiling_db,
+            })
+        };
+        let e = set(1.0).unwrap_err();
+        assert_eq!(e.code, ErrorCode::BadRequest);
+        assert!(!t.stream_mix().output_limiter.on, "refused: as it was");
+        let mix = set(-3.0).unwrap();
+        assert!(mix.output_limiter.on);
+        // Kept across a reload; other changes of the mix leave it.
+        t.set_sound_sources(PutTranseptSoundSources { sources: vec![] })
+            .unwrap();
+        let (tx, _) = broadcast::channel(16);
+        let again = Transept::load(&dir, tx).stream_mix().output_limiter;
+        assert_eq!((again.on, again.ceiling_db), (true, -3.0));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Settings kept before there was a limiter to set: off.
+    #[test]
+    fn a_mix_kept_without_a_limiter_has_it_off() {
+        let mix: TranseptStreamMix =
+            serde_json::from_value(serde_json::json!({"sources": [], "masterDb": -3.0})).unwrap();
+        assert_eq!(mix.output_limiter, OutputLimiter::default());
+        assert!(!mix.output_limiter.on);
     }
 
     #[test]

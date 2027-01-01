@@ -5,6 +5,7 @@
 //! |---|---|
 //! | `GET /node/events` | [`Told`] lines: the Node's state now and at each change, streams the site opened |
 //! | `GET /node/state` | the state, read now |
+//! | `GET /node/faults` | what is wrong on the machine now ([`vesper_idn_host::Fault`]s) |
 //! | `POST /node/own-site-manager` | `{dir, server}` or `null` |
 //! | `POST /node/site`, `/node/join`, `/node/switch`, `/node/forget` | `{value}` |
 //! | `POST /node/enrol` | `{value}`: the link's enrolment token |
@@ -32,7 +33,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
-use vesper_idn_host::{MachineNode, StreamClass};
+use vesper_idn_host::{Fault, MachineNode, StreamClass};
 use vesper_programs::local::{self, Events, Refusal};
 
 /// How often the Node is looked at.
@@ -234,6 +235,7 @@ impl NodeService {
         Router::new()
             .route("/node/events", get(events))
             .route("/node/state", get(state))
+            .route("/node/faults", get(faults))
             .route("/node/own-site-manager", post(own_site_manager))
             .route("/node/site", post(set_site))
             .route("/node/join", post(join))
@@ -292,6 +294,12 @@ async fn events(State(s): Svc, req: Request) -> Response {
 
 async fn state(State(s): Svc) -> Answer {
     s.on(|_| Ok(())).await
+}
+
+async fn faults(State(s): Svc) -> Result<Json<Vec<Fault>>, Refusal> {
+    tokio::task::spawn_blocking(move || Json(s.machine.faults()))
+        .await
+        .map_err(|e| e.to_string().into())
 }
 
 async fn own_site_manager(State(s): Svc, Json(sm): Json<Option<OwnSiteManager>>) -> Answer {

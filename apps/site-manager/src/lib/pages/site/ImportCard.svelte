@@ -87,7 +87,7 @@
   {#if result}
     <div class="result" role="status">
       <span>Imported: {result.added.length} collection{result.added.length === 1 ? "" : "s"} added, {result.replaced.length} replaced, {result.skipped.length} left as they were; {result.backupSets} settings backup set{result.backupSets === 1 ? "" : "s"} added.</span>
-      {#if result.restartNeeded}<span class="restart">Restart needed: the site's identity takes over at the server's next start.</span>{/if}
+      {#if result.restartNeeded}<span class="restart">Restart needed: the site's identity takes over at the server's next start.{#if result.stopFirst}{" "}Stop this first: {result.stopFirst}{/if}</span>{/if}
       <span class="st-meta">{result.note}</span>
     </div>
   {/if}

@@ -18,7 +18,7 @@
 //!   atomically): the setting (`enabled`), each snapshot's recall fade (the engine takes a
 //!   fade per recall but keeps none per snapshot) and whether Vesper's pair was put on a new
 //!   desk; and Config's: the wedges, the custom fader layers, the block size the desk starts
-//!   with, and what a recall takes (and its fade) when it names nothing. **The desk itself** (its settings, snapshots, presets) is the engine's, in its
+//!   with, the output limiter, and what a recall takes (and its fade) when it names nothing. **The desk itself** (its settings, snapshots, presets) is the engine's, in its
 //!   folder `machine/cantor/` ([`DESK_DIR`], the engine's `state_dir`). Both are in the box's
 //!   settings backups as one item (kind `cantor`, the desk's files bundled under `desk`); a
 //!   restore has the server take it at once ([`Cantor::reload_restored`]: the desk stopped,
@@ -212,6 +212,10 @@ struct Doc {
     /// Vesper's automatic markers are off (they are on by default).
     #[serde(default)]
     auto_markers_off: bool,
+    /// The limiter on the desk's outputs: off until a person turns it on, whatever the desk's
+    /// own files say ([`live::keep_ours`]).
+    #[serde(default)]
+    output_limiter: protocol::OutputLimiter,
     /// The control surfaces (Mackie Control, OSC); off by default ([`surfaces`]).
     #[serde(default)]
     surfaces: surfaces::SurfacesDoc,
@@ -906,6 +910,15 @@ impl Cantor {
                 self.update_doc(|d| std::mem::replace(&mut d.auto_markers_off, !on) == on)?;
                 return Ok(());
             }
+            commands::OUTPUT_LIMITER => {
+                // Kept first: the watcher sets the desk by what is kept.
+                self.update_doc_by(|d| {
+                    let to = commands::output_limiter(&c.body, d.output_limiter)?;
+                    Ok(std::mem::replace(&mut d.output_limiter, to) != to)
+                })?;
+                let limiter = lock(&self.inner).doc.output_limiter;
+                return live::limit_outputs(&desk.console, &limiter).map_err(refused);
+            }
             commands::RECALL_DEFAULTS => {
                 let (scope, fade) = commands::recall_defaults(&c.body)?;
                 self.update_doc(|d| {
@@ -1078,9 +1091,17 @@ impl Cantor {
     /// back, all under `saving`: changes at once take turns, none lost. Unchanged: nothing
     /// written (`Ok(false)`); a failed write changes nothing.
     fn update_doc(&self, f: impl FnOnce(&mut Doc) -> bool) -> Result<bool, ApiError> {
+        self.update_doc_by(|d| Ok(f(d)))
+    }
+
+    /// [`Cantor::update_doc`] by an `f` that may refuse: nothing changed then.
+    fn update_doc_by(
+        &self,
+        f: impl FnOnce(&mut Doc) -> Result<bool, ApiError>,
+    ) -> Result<bool, ApiError> {
         let _saving = lock(&self.saving);
         let mut doc = lock(&self.inner).doc.clone();
-        if !f(&mut doc) {
+        if !f(&mut doc)? {
             return Ok(false);
         }
         self.write_file(&doc)?;
@@ -1205,7 +1226,11 @@ impl Cantor {
         self.place_fx(&desk.console);
         plugins_go_on(&desk.console);
         self.voice_protect(&desk.console);
-        live::keep_unoffered_off(&desk.console, &desk.console.settings());
+        let limiter = lock(&self.inner).doc.output_limiter;
+        let settings = desk.console.settings();
+        live::keep_unoffered_off(&desk.console, &settings);
+        // (Before a recording cut off goes on: it takes the buffer at its start.)
+        live::keep_ours(&desk.console, &settings, &limiter);
         // Talk and solo never come back with a desk: one saved talking (it ended while a PC
         // talked) would keep the PA dimmed and the talkback channel open with no one talking.
         let talker = lock(&self.inner).talker;
@@ -1408,6 +1433,7 @@ fn status_of(inner: &Inner) -> CantorStatus {
         block: inner.doc.block(),
         recall_scope: inner.doc.recall_scope.clone(),
         default_fade_s: inner.doc.default_fade_s.unwrap_or(CANTOR_DEFAULT_FADE_S),
+        output_limiter: inner.doc.output_limiter,
         config_version: inner.config,
         offer_starters: inner.doc.offer_starters,
         auto_markers: !inner.doc.auto_markers_off,
@@ -1587,6 +1613,9 @@ fn watch(me: &Weak<Cantor>, desk: &Weak<Desk>, phones: &Phones) {
         live::keep_unoffered_off(&d.console, &settings);
         after = v;
         let Some(me) = me.upgrade() else { return };
+        // (Read after the desk's settings: a person's change is kept before the desk has it.)
+        let limiter = lock(&me.inner).doc.output_limiter;
+        live::keep_ours(&d.console, &settings, &limiter);
         me.look_at_problems(&d, &mut looked);
         me.keep_running(&d);
         drop(d);

@@ -132,6 +132,18 @@ impl Server for Shared {
     fn presence_pushed(&self, payload: &[u8]) -> Reply {
         super::site_presence::pushed(self, payload)
     }
+    fn services_asked(&self, payload: &[u8]) -> Reply {
+        match self.services.answer(payload) {
+            Ok(s) => Reply::Ok(serde_json::to_vec(&s).unwrap_or_default()),
+            Err(e) => super::backups::remote::error_reply(&e),
+        }
+    }
+    fn faults_asked(&self) -> Reply {
+        match crate::faults::answer(self) {
+            Ok(b) => Reply::Ok(b),
+            Err(e) => super::backups::remote::error_reply(&e),
+        }
+    }
     fn lan_addresses(&self) -> Vec<std::net::IpAddr> {
         crate::machine::addresses()
             .into_iter()

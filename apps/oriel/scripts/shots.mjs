@@ -191,6 +191,18 @@ async function start() {
     await ctl({ reset: true });
   });
 
+  // The screens turned off on this server: a line says where to turn them on; it goes by itself.
+  await step("screens turned off", async () => {
+    const ctl = (body) => fetch(`${stub.url}/api/v1/__stub/services`, { method: "POST", body: JSON.stringify(body) });
+    await ctl({ set: { id: "screens", enabled: false, state: "off", uses: [] } });
+    await page.getByTestId("screens-off").waitFor({ timeout: 8000 });
+    await settle(page, 300);
+    await shot(page, "screens-off");
+    await ctl({ set: { id: "screens", enabled: true, state: "running" } });
+    await page.getByTestId("screens-off").waitFor({ state: "detached", timeout: 8000 });
+    await ctl({ reset: true });
+  });
+
   // Offline: the stub drops the socket and refuses reconnects.
   stub.setMode("down");
   await sleep(2500);

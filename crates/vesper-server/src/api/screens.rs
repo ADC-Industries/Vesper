@@ -247,6 +247,9 @@ async fn delete_output(
 
 /// `GET /audio-devices`: the playback devices of this machine (probing each takes a moment).
 async fn audio_devices(State(app): State<AppState>) -> ApiResult<Vec<protocol::AudioDeviceInfo>> {
+    if app.shared.display.is_off() {
+        return ok(Vec::new());
+    }
     ok(app.shared.display.ask(Ask::AudioDevices).await?)
 }
 

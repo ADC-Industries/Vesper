@@ -52,7 +52,7 @@ export type MainState =
   | { kind: "unsupported" }
   /** The role can't run the switcher (a viewer). `signIn`: the site has user accounts. */
   | { kind: "notAllowed"; signIn: boolean }
-  /** The setting is off on this server: an admin can turn it on. */
+  /** Turned off on this server: an admin can turn it on. */
   | { kind: "off"; canTurnOn: boolean }
   /** On: the pages (`problem`: why the engine doesn't run; `starting`: it is about to). */
   | { kind: "on"; problem: string | null; starting: boolean };

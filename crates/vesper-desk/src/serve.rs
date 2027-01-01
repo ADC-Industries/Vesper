@@ -10,6 +10,8 @@
 //! |---|---|
 //! | `…    /api/v1/cantor…` | [`crate::api`] |
 //! | `GET  /desk/status` | [`DeskStatus`] |
+//! | `GET  /desk/recording` | [`RecordingNow`] (`null`: it doesn't record) |
+//! | `POST /desk/enabled` | `true` or `false`: Cantor turned on, or off with a recording finished first → [`DeskStatus`] |
 //! | `POST /desk/show-cue` | [`CueSaid`]: the show's cue, for the automatic markers |
 //! | `GET  /desk/stream?verticalBus=B` | the stream mix strip (`null`: the desk doesn't run) |
 //! | `POST /desk/stream` | [`StreamMove`]: a strip move |
@@ -75,6 +77,22 @@ impl DeskStatus {
     }
 }
 
+/// The recording being made.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingNow {
+    pub name: String,
+    /// Its length so far.
+    pub seconds: f64,
+}
+
+impl RecordingNow {
+    pub fn of(c: &Cantor) -> Option<RecordingNow> {
+        let (name, seconds) = c.recording_now()?;
+        Some(RecordingNow { name, seconds })
+    }
+}
+
 /// A cue of the show and how long ago it was: the two programs' clocks aren't compared.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,6 +126,8 @@ pub struct Taken {
 pub fn routes(api: &Api) -> Router {
     let desk = Router::new()
         .route("/status", get(status))
+        .route("/recording", get(recording))
+        .route("/enabled", post(set_enabled))
         .route("/show-cue", post(show_cue))
         .route("/stream", get(stream_view).post(stream_level))
         .route("/stream/meters", get(stream_meters))
@@ -161,6 +181,18 @@ async fn run<T: Serialize + Send + 'static>(
 
 async fn status(State(api): State<Api>) -> ApiResult<DeskStatus> {
     run(&api, |c| Ok(DeskStatus::of(c))).await
+}
+
+async fn recording(State(api): State<Api>) -> ApiResult<Option<RecordingNow>> {
+    run(&api, |c| Ok(RecordingNow::of(c))).await
+}
+
+async fn set_enabled(State(api): State<Api>, Json(on): Json<bool>) -> ApiResult<DeskStatus> {
+    run(&api, move |c| {
+        c.set_enabled(on, None)?;
+        Ok(DeskStatus::of(c))
+    })
+    .await
 }
 
 async fn show_cue(State(api): State<Api>, Json(b): Json<CueSaid>) -> ApiResult<()> {

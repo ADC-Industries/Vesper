@@ -99,6 +99,8 @@ export interface SocketEvents {
   onTranseptStreamsChanged?(msg: Extract<ServerMessage, { type: "transeptStreamsChanged" }>): void;
   /** `cantorChanged`: Cantor's status (the setting, the engine, the desk's state version), whole. */
   onCantorChanged?(msg: Extract<ServerMessage, { type: "cantorChanged" }>): void;
+  /** `servicesChanged`: a service of the server was turned on or off, started or stopped (all of them). */
+  onServicesChanged?(msg: Extract<ServerMessage, { type: "servicesChanged" }>): void;
   /** Called after every (re)connect once the first state arrived. */
   onSynced?(reconnect: boolean): void;
 }
@@ -482,6 +484,9 @@ export class ShowSocket {
         break;
       case "cantorChanged":
         this.o.events.onCantorChanged?.(msg);
+        break;
+      case "servicesChanged":
+        this.o.events.onServicesChanged?.(msg);
         break;
       case "error":
         this.setStatus({ lastError: msg.error.message });

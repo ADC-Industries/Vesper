@@ -70,6 +70,8 @@ pub enum ProgramState {
     Down,
     /// The server is being stopped.
     Stopping,
+    /// Its service is turned off (`GET /api/v1/server/services`): it doesn't run.
+    Off,
 }
 
 /// How a program ended.
@@ -106,6 +108,11 @@ pub struct ProgramStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub ended: Option<ProgramEnd>,
+    /// The times it ended by itself in the last hour, the oldest first (without `error`; the
+    /// newest 128).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<ProgramEnd>>")]
+    pub crashes: Vec<ProgramEnd>,
     /// When it is started again, while it is down (RFC 3339).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

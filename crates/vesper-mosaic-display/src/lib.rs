@@ -778,7 +778,8 @@ pub fn run(opts: RunOptions) -> anyhow::Result<()> {
 
         // Without a Node of its own (a client of another program's Node, or none), look
         // again now and then: once the Node it used goes (a `join` run by hand hosted it for
-        // a while), the box hosts it itself and takes site tokens again.
+        // a while), the box hosts it itself and takes site tokens again. Its own that ended by
+        // itself is started again.
         let n = node.clone();
         let mut nd_stop = stop_rx.clone();
         tokio::spawn(async move {
@@ -787,10 +788,14 @@ pub fn run(opts: RunOptions) -> anyhow::Result<()> {
                     _ = tokio::time::sleep(NODE_RECHECK) => {}
                     _ = nd_stop.changed() => return,
                 }
-                if n.mode() != vesper_idn_host::Mode::Hosted {
-                    let n = n.clone();
-                    let _ = tokio::task::spawn_blocking(move || n.recheck()).await;
-                }
+                let n = n.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    // (One that couldn't start again is looked for as any that isn't there.)
+                    if !n.revive() {
+                        n.recheck();
+                    }
+                })
+                .await;
             }
         });
 

@@ -3,11 +3,16 @@
 //!
 //! - **A program that ends by itself** is started again at once, then after 1, 2, 5, 10 and 30 s
 //!   ([`Waits`]); one that ran for a minute starts from the front again. How it ended and its
-//!   last error are kept ([`protocol::ProgramStatus`]) and told to the other programs.
+//!   last error are kept ([`protocol::ProgramStatus`]) and told to the other programs, and so
+//!   are the times it did in the last hour: here, because the starter outlives them all.
 //!   What it left running (a decoder, a plugin host) is ended first.
 //! - **A stop** ([`Handle::stop`], SIGTERM, Ctrl-C) goes in the plans' order ([`Plan::step`]):
 //!   the next step's programs are told once the ones before have ended. Each has its own time
 //!   ([`Plan::time_to_stop`]); one that hangs is killed. A second stop kills what still runs.
+//! - **One that is turned off** ([`Options::off`], control's [`FromProgram::Off`]) doesn't run:
+//!   it is stopped in order, and that is no crash (nothing is told, counted or covered). It
+//!   starts when it is turned on again. Control may also have one started anew
+//!   ([`FromProgram::Restart`]), in order as well.
 //! - **The log**: the programs' standard error comes here and goes out in one place, each line
 //!   with its program's name; the program that wants them ([`Plan::hears_log`]) is told the others' lines.
 //! - **No orphans**: when the starter is gone, however it went, its programs end
@@ -18,7 +23,7 @@
 
 use crate::local::Address;
 use crate::talk::{Entry, FromProgram, Hello, Key, SocketFolder, ToProgram};
-use crate::{Role, lock, now, os};
+use crate::{Role, crashes_lately, lock, now, os};
 use protocol::{ProgramEnd, ProgramState, ProgramStatus};
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -42,6 +47,10 @@ pub struct Plan {
     /// It is told the lines the other programs log.
     pub hears_log: bool,
 }
+
+/// The most crashes kept of one program ([`protocol::ProgramStatus::crashes`]): more than fit in
+/// an hour with 30 s between them.
+const CRASHES_KEPT: usize = 128;
 
 /// How long a program that ended waits before it is started again.
 #[derive(Clone, Debug)]
@@ -85,6 +94,8 @@ pub struct Options {
     /// The option that makes this program the black windows over the places given after it,
     /// where a desktop would show through ([`FromProgram::Covers`]).
     pub cover: Option<&'static str>,
+    /// The programs that are turned off from the start ([`FromProgram::Off`]).
+    pub off: Vec<Role>,
 }
 
 /// Tells a running starter from other threads.
@@ -173,11 +184,20 @@ struct Outbox {
 #[derive(Default)]
 struct Waiting {
     hello: Option<Hello>,
-    stop: bool,
+    stop: Option<Ending>,
     /// Only the latest.
     programs: Option<Vec<Entry>>,
     log: VecDeque<String>,
     closed: bool,
+}
+
+/// How a program is told to end.
+#[derive(Clone, Copy)]
+enum Ending {
+    /// The server stops, or it is started again.
+    Stop,
+    /// It is turned off.
+    Off,
 }
 
 /// Log lines kept for a program that is slow to read them; older ones go.
@@ -212,8 +232,10 @@ impl Outbox {
                     if let Some(h) = w.hello.take() {
                         break ToProgram::Hello(h);
                     }
-                    if std::mem::take(&mut w.stop) {
-                        break ToProgram::Stop;
+                    match w.stop.take() {
+                        Some(Ending::Stop) => break ToProgram::Stop,
+                        Some(Ending::Off) => break ToProgram::Off,
+                        None => {}
                     }
                     if let Some(p) = w.programs.take() {
                         break ToProgram::Programs(p);
@@ -293,6 +315,16 @@ struct Run {
     kill_at: Option<Instant>,
 }
 
+impl Run {
+    /// Tells it to end, once, and to be done in `within`.
+    fn end(&mut self, how: Ending, within: Duration) {
+        if self.kill_at.is_none() {
+            self.kill_at = Some(Instant::now() + within);
+            self.out.change(|w| w.stop = Some(how));
+        }
+    }
+}
+
 /// A program and how it does.
 struct Slot {
     plan: Plan,
@@ -301,6 +333,8 @@ struct Slot {
     failed: usize,
     /// When it is started (again).
     due: Option<Instant>,
+    /// It is turned off.
+    off: bool,
     entry: Entry,
 }
 
@@ -322,7 +356,7 @@ pub struct Starter {
     stopping: bool,
     /// What the programs' next runs get back.
     #[cfg(unix)]
-    _held: Option<crate::held::Held>,
+    held: Option<crate::held::Held>,
     cover: Cover,
     cover_flag: Option<&'static str>,
 }
@@ -396,19 +430,25 @@ impl Starter {
         let since = now();
         let folder = SocketFolder::make()?;
         #[cfg(unix)]
-        let _held = crate::held::Held::serve(folder.path())
+        let held = crate::held::Held::serve(folder.path())
             .inspect_err(|e| eprintln!("nothing can be held for the programs: {e}"))
             .ok();
         let slots: Vec<Slot> = (o.plans.into_iter())
-            .map(|plan| Slot {
+            .map(|plan| (o.off.contains(&plan.role), plan))
+            .map(|(off, plan)| Slot {
                 entry: Entry {
                     status: ProgramStatus {
                         role: plan.role,
-                        state: ProgramState::Starting,
+                        state: if off {
+                            ProgramState::Off
+                        } else {
+                            ProgramState::Starting
+                        },
                         since: since.clone(),
                         pid: None,
                         restarts: 0,
                         ended: None,
+                        crashes: Vec::new(),
                         starts_again_at: None,
                         text: None,
                     },
@@ -417,7 +457,8 @@ impl Starter {
                 plan,
                 run: None,
                 failed: 0,
-                due: Some(Instant::now()),
+                due: (!off).then(Instant::now),
+                off,
             })
             .collect();
         Ok(Starter {
@@ -428,7 +469,7 @@ impl Starter {
             key: Key::random(),
             folder,
             #[cfg(unix)]
-            _held,
+            held,
             cover: Cover::default(),
             cover_flag: o.cover,
             log: Arc::new(Log {
@@ -460,6 +501,9 @@ impl Starter {
             "INFO",
             &format!("Vesper {}: starting its programs", self.version),
         );
+        for s in self.slots.iter().filter(|s| s.off) {
+            (self.log).say("INFO", &format!("{} is turned off", s.plan.role));
+        }
         loop {
             let now = Instant::now();
             for i in 0..self.slots.len() {
@@ -628,13 +672,19 @@ impl Starter {
             FromProgram::Ready { address } => address,
             FromProgram::Hangs { role: which, pid } => return self.hangs(role, which, pid),
             FromProgram::Covers { places } => return self.cover.at(places),
+            FromProgram::Off { roles } if role == Role::Control => return self.switch(&roles),
+            FromProgram::Restart { role: which } if role == Role::Control => {
+                return self.restart(which);
+            }
+            FromProgram::Off { .. } | FromProgram::Restart { .. } => return,
         };
         if role == Role::Display && self.cover.child.is_some() {
             self.cover.until = Some(Instant::now() + Cover::LONGEST);
         }
         self.slots[i].entry.address = address;
         self.slots[i].entry.status.text = None;
-        if !self.stopping {
+        // (It may have been told to end meanwhile.)
+        if (self.slots[i].run.as_ref()).is_some_and(|r| r.kill_at.is_none()) && !self.stopping {
             self.state(i, ProgramState::Running);
             let up = self.slots[i].run.as_ref().map(|r| r.started.elapsed());
             self.log.say(
@@ -651,13 +701,94 @@ impl Starter {
             .find(|s| s.plan.role == role && s.entry.status.pid == Some(pid))
             .and_then(|s| s.run.as_ref());
         // (Gone meanwhile, or already told to stop.)
-        let Some(run) = run.filter(|_| !self.stopping) else {
+        let Some(run) = run.filter(|r| !self.stopping && r.kill_at.is_none()) else {
             return;
         };
         let text = format!("{role} (process {pid}) doesn't answer {by} any more: killed");
         self.log.say("ERROR", &text);
         lock(&run.error).text = Some("it didn't answer any more".into());
         run.family.kill();
+    }
+
+    /// `off` are turned off, and no others.
+    fn switch(&mut self, off: &[Role]) {
+        if self.stopping {
+            return;
+        }
+        for i in 0..self.slots.len() {
+            let s = &mut self.slots[i];
+            // (Control is who turns the others on again.)
+            let to = off.contains(&s.plan.role) && s.plan.role != Role::Control;
+            if s.off == to {
+                continue;
+            }
+            s.off = to;
+            s.failed = 0;
+            let what = if to { "off" } else { "on" };
+            (self.log).say("INFO", &format!("{} is turned {what}", s.plan.role));
+            match (&mut s.run, to) {
+                (Some(r), true) => {
+                    r.end(Ending::Off, s.plan.time_to_stop);
+                    s.entry.status.text = None;
+                    self.state(i, ProgramState::Stopping);
+                }
+                (None, true) => self.parked(i),
+                // (One still ending is started once it has.)
+                (Some(_), false) => {}
+                (None, false) => {
+                    s.due = Some(Instant::now());
+                    self.state(i, ProgramState::Starting);
+                }
+            }
+        }
+        self.tell();
+    }
+
+    /// Program `i` is turned off and has ended.
+    fn parked(&mut self, i: usize) {
+        let s = &mut self.slots[i];
+        s.due = None;
+        let st = &mut s.entry.status;
+        st.starts_again_at = None;
+        st.text = None;
+        st.ended = None;
+        if s.plan.role == Role::Display {
+            // Its pictures go, and nothing takes their place.
+            self.cover.places.clear();
+            self.cover.end();
+            #[cfg(unix)]
+            if let Some(h) = &self.held {
+                h.clear();
+            }
+        }
+        // Nor does its next run go on from this one.
+        let kept = format!("{}-", s.plan.role);
+        for f in (std::fs::read_dir(self.folder.path()).into_iter().flatten()).flatten() {
+            if f.file_name().to_string_lossy().starts_with(&kept) {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
+        self.state(i, ProgramState::Off);
+    }
+
+    /// Has `role` stop in order and start again.
+    fn restart(&mut self, role: Role) {
+        let Some(i) = (self.slots.iter()).position(|s| s.plan.role == role && !s.off) else {
+            return;
+        };
+        if self.stopping {
+            return;
+        }
+        (self.log).say("INFO", &format!("{role} is started again, as asked"));
+        let s = &mut self.slots[i];
+        match &mut s.run {
+            Some(r) => {
+                r.end(Ending::Stop, s.plan.time_to_stop);
+                self.state(i, ProgramState::Stopping);
+            }
+            None => s.due = Some(Instant::now()),
+        }
+        self.tell();
     }
 
     fn ended(&mut self, role: Role, number: u64, why: String) {
@@ -669,6 +800,12 @@ impl Starter {
         self.slots[i].entry.status.pid = None;
         if self.stopping {
             self.log.say("INFO", &format!("{role} {why}"));
+            if self.slots[i].off {
+                self.state(i, ProgramState::Off);
+            }
+        } else if self.slots[i].off {
+            self.log.say("INFO", &format!("{role} {why}: it is off"));
+            self.parked(i);
         } else {
             if role == Role::Display
                 && let Err(e) = self.cover.put(&self.program, self.cover_flag)
@@ -676,8 +813,19 @@ impl Starter {
                 self.log
                     .say("WARN", &format!("no black windows over the desktop: {e}"));
             }
-            let error = lock(&run.error).text.clone();
-            self.down(i, run.started.elapsed(), why, error);
+            if run.kill_at.is_some() {
+                // Told to, to be started again: no crash.
+                self.log.say("INFO", &format!("{role} {why}"));
+                let s = &mut self.slots[i];
+                s.failed = 0;
+                s.due = Some(Instant::now());
+                s.entry.status.text = None;
+                s.entry.status.ended = None;
+                self.state(i, ProgramState::Starting);
+            } else {
+                let error = lock(&run.error).text.clone();
+                self.down(i, run.started.elapsed(), why, error);
+            }
         }
         self.tell();
     }
@@ -703,11 +851,16 @@ impl Starter {
         st.starts_again_at =
             Some((chrono::Utc::now() + wait).to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
         st.text = Some(meaning(role).to_owned());
-        st.ended = Some(ProgramEnd {
-            at: now(),
-            why,
-            error,
+        let at = now();
+        st.crashes = crashes_lately(&st.crashes).cloned().collect();
+        st.crashes.push(ProgramEnd {
+            at: at.clone(),
+            why: why.clone(),
+            error: None,
         });
+        let over = st.crashes.len().saturating_sub(CRASHES_KEPT);
+        st.crashes.drain(..over);
+        st.ended = Some(ProgramEnd { at, why, error });
         self.state(i, ProgramState::Down);
     }
 
@@ -743,7 +896,9 @@ impl Starter {
             self.slots[i].due = None;
             self.slots[i].entry.status.starts_again_at = None;
             self.slots[i].entry.status.text = None;
-            self.state(i, ProgramState::Stopping);
+            if !self.slots[i].off || self.slots[i].run.is_some() {
+                self.state(i, ProgramState::Stopping);
+            }
         }
         self.tell();
     }
@@ -755,11 +910,8 @@ impl Starter {
             .map(|s| s.plan.step)
             .min();
         for s in self.slots.iter_mut().filter(|s| Some(s.plan.step) == step) {
-            if let Some(r) = &mut s.run
-                && r.kill_at.is_none()
-            {
-                r.kill_at = Some(Instant::now() + s.plan.time_to_stop);
-                r.out.change(|w| w.stop = true);
+            if let Some(r) = &mut s.run {
+                r.end(Ending::Stop, s.plan.time_to_stop);
             }
         }
     }

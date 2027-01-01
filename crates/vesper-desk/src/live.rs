@@ -6,6 +6,9 @@
 //!   follows video (the engine's `afv`: a channel opened and closed with a camera of a switcher;
 //!   off, a channel that has a camera set is heard as any other, IDN: "following channels stay
 //!   up") and channels for the ears only (`iem_only`: silent in every mix but the in-ears').
+//! - **What Vesper sets itself is kept so** ([`keep_ours`]): the limiter on the desk's outputs
+//!   (the engine's `last_stage`, on by default there) is as Vesper's own setting says, off until
+//!   a person turns it on; and a recording may wait [`RECORD_BUFFER_S`] for a slow disk.
 //! - **Starters:** before one is applied the desk as it was is kept as a snapshot ("Before
 //!   Worship band", [`before_starter_name`]): IDN's starter doesn't keep one.
 //! - **Feedback:** the buses ringing or holding notches, from the engine's typed view, for
@@ -13,11 +16,15 @@
 //!   ring's level moving doesn't send an event each time.
 
 use idn_mixer::Console;
-use protocol::{CantorFeedback, CantorNotch};
+use protocol::{CantorFeedback, CantorNotch, OutputLimiter};
 use serde_json::json;
 
 /// A notch shallower than this (dB) is gliding out, or an empty place: not listed.
 const NOTCH_SHOWN_DB: f32 = 0.5;
+
+/// How much sound of a recording can wait for a disk that stalls, seconds (IDN's default is 4;
+/// about 90 MB for 32 channels, only while the disk is behind).
+pub const RECORD_BUFFER_S: u64 = 15;
 
 /// To the nearest 10 Hz.
 fn to_10_hz(hz: f32) -> f32 {
@@ -94,6 +101,30 @@ pub fn keep_unoffered_off(console: &Console, settings: &idn_mixer::Settings) {
     if !ears.is_empty() {
         let body = json!({"n": ears, "iem_only": false});
         off("channels for the ears only", "channels", body);
+    }
+}
+
+/// The engine's outputs limited as `limiter` says.
+pub fn limit_outputs(console: &Console, limiter: &OutputLimiter) -> Result<(), String> {
+    let stage = json!({"on": limiter.on, "ceiling": limiter.ceiling_db});
+    console.command("desk", &json!({"last_stage": stage}))
+}
+
+/// Sets what Vesper sets on every desk where `settings` have it otherwise: the outputs' limiter
+/// (`limiter`: Vesper's own setting) and [`RECORD_BUFFER_S`]. A desk new, made before the engine
+/// had them, reset or restored has the engine's defaults.
+pub fn keep_ours(console: &Console, settings: &idn_mixer::Settings, limiter: &OutputLimiter) {
+    let last = &settings.last_stage;
+    // (The ceiling is a tenth of a dB fine; it counts only while the limiter is on.)
+    let as_set =
+        last.on == limiter.on && (!limiter.on || (last.ceiling - limiter.ceiling_db).abs() < 0.05);
+    if !as_set && let Err(e) = limit_outputs(console, limiter) {
+        tracing::warn!("Cantor: the output limiter couldn't be set: {e}");
+    }
+    if settings.record_buffer_s != RECORD_BUFFER_S
+        && let Err(e) = console.command("desk", &json!({"record_buffer_s": RECORD_BUFFER_S}))
+    {
+        tracing::warn!("Cantor: how long a recording waits for its disk couldn't be set: {e}");
     }
 }
 

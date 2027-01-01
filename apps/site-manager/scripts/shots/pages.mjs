@@ -15,12 +15,14 @@ export default async function ({ page, stub, ctl, settle, shot, step, go, reopen
     });
   }
   await step("overview: a service crashed", async () => {
-    await ctl("admin", { crashed: true });
+    await ctl("services", { set: { id: "cantor", state: "down", restarts: 1, problem: "It ended by signal 11 (crashed)" } });
     await go("devices");
     await go("overview");
     await page.getByTestId("services").getByText("Crashed, starting again").waitFor({ timeout: 5000 });
+    const names = (await page.getByTestId("services").locator("li > span:first-child").allTextContents()).join(", ");
+    if (names !== "Screens, Cantor, Transept, Codex, Core") throw new Error(`Overview's services: ${names}`);
     await shot("overview-crashed");
-    await ctl("admin", { crashed: false });
+    await ctl("services", { reset: true });
   });
   await step("collections: a new one, a delete asked", async () => {
     await go("collections");

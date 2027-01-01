@@ -8,5 +8,7 @@ description = "Audio bus: mixer (gain, fades, channel routing, soft clip, meters
 [dependencies]
 anyhow = "1.0.104"
 log = "0.4.34"
-# IDN's sound cards (WASAPI / ALSA / CoreAudio). No ASIO: that would fetch Steinberg's SDK.
-idn-audio = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92", default-features = false }
+# IDN's sound cards (WASAPI / ALSA / CoreAudio), without its ASIO host.
+idn-audio = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94", default-features = false, features = ["cards"] }
+# Its sound engine: what numbers the sound handed to a card.
+idn-sound = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }

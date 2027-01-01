@@ -26,6 +26,8 @@
 //! | `GET  /launcher/v1/settings`, `PUT …` | `Settings` `{autoRestart, updates: ask\|nightly\|asSoon, trayAtLogin, releaseChannel?: stable\|beta}`; `PUT` takes the ones to change ([`crate::settings`]) |
 //! | `POST /launcher/v1/check` | check for updates now (the site's channel; GitHub without a church server) → `CheckView` `{at, source, problem?, found}`; `429 tooSoon` (with `last`) within a minute of the last |
 //! | `GET  /launcher/v1/pairing-code` | `SitePairingCode` `{code, role, kind, expiresInSeconds}`: a code for the next PC to join this site with, from the Vesper server on this PC (which answers it to its own machine only); `409` without a server here |
+//! | `GET /launcher/v1/services` | `ServerServices`: what the Vesper server on this PC does, each service on or off (its `GET /api/v1/server/services`). `404` without a server here (the overview's `adminUrl` says whether there is one), `503` while it doesn't answer |
+//! | `PUT /launcher/v1/services/{id}`, `POST /launcher/v1/services/{id}/restart` | `SetService`, `RestartService`, with the site's admin `password`: passed on to that server, which checks it (`403`: wrong, or missing where the site has one; `429` after too many wrong ones) and answers as it does (`409 liveShow` while in use, without `confirm`) |
 //! | `POST /launcher/v1/site-join-code` | `JoinCodeInfo` `{id, code: "482 913", expiresInSeconds, …}` (`201`): a site join code for the next PC when it is another server, made by the Vesper server on this PC (`POST /api/v1/site/join-code`, as the server machine: loopback is the site's administrator there unless the server runs with `--no-trust-localhost`); earlier codes made there are taken back. `409` without a server here, or when the server refuses |
 //! | `POST /launcher/v1/setup/join` | `{server, code?, siteName?}`: join the site (its code, or an admin's approval; `siteName`: the site search's name for it, kept for Oriel's hand-over) → `SetupView`; `server` an off-site join token (`IDNJ1-…`, [`crate::offsite`]): onto the site's link with it, then the same pairing over the link (`join.offSite`, `join.note`); `{onTv: true}`: a display box finishes on the TV (not joined here) |
 //! | `GET  /launcher/v1/setup/servers` | the Vesper servers on the network (mDNS, 1.5 s): as `sites` |
@@ -110,6 +112,12 @@ pub fn router(l: Arc<Launcher>) -> Router {
         .route("/launcher/v1/check", post(check))
         .route("/launcher/v1/pairing-code", get(pairing_code))
         .route("/launcher/v1/site-join-code", post(site_join_code))
+        .route("/launcher/v1/services", get(services))
+        .route(
+            "/launcher/v1/services/{id}",
+            axum::routing::put(set_service),
+        )
+        .route("/launcher/v1/services/{id}/restart", post(restart_service))
         .route("/launcher/v1/sites", get(servers))
         .route("/launcher/v1/machine", get(machine).put(set_machine))
         .route("/launcher/v1/machine/review", post(review))
@@ -823,6 +831,104 @@ async fn reset_admin_password(
             "internal",
             &e.to_string(),
         ),
+    }
+}
+
+/// How long the server may take to say how its services are, and to switch one (a recording is
+/// finished first).
+const SERVICES_SAID: std::time::Duration = std::time::Duration::from_secs(10);
+const SERVICE_SWITCHED: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The services of the Vesper server on this PC (`protocol::ServerServices`).
+async fn services(State(l): State<Arc<Launcher>>) -> Response {
+    ask_services(l, "GET", String::new(), None).await
+}
+
+/// Turns one on or off, with the site's admin password.
+async fn set_service(
+    State(l): State<Arc<Launcher>>,
+    Path(id): Path<protocol::ServiceId>,
+    body: Bytes,
+) -> Response {
+    let mut b: protocol::SetService = match serde_json::from_slice(&body) {
+        Ok(b) => b,
+        Err(e) => return error(StatusCode::BAD_REQUEST, "badRequest", &e.to_string()),
+    };
+    // (Always said, so that the server always asks for it.)
+    b.password.get_or_insert_default();
+    let body = serde_json::to_vec(&b).unwrap_or_default();
+    ask_services(l, "PUT", format!("/{}", id.as_str()), Some(body)).await
+}
+
+async fn restart_service(
+    State(l): State<Arc<Launcher>>,
+    Path(id): Path<protocol::ServiceId>,
+    body: Bytes,
+) -> Response {
+    let mut b: protocol::RestartService = match serde_json::from_slice(&body) {
+        Ok(b) => b,
+        Err(e) => return error(StatusCode::BAD_REQUEST, "badRequest", &e.to_string()),
+    };
+    b.password.get_or_insert_default();
+    let body = serde_json::to_vec(&b).unwrap_or_default();
+    let path = format!("/{}/restart", id.as_str());
+    ask_services(l, "POST", path, Some(body)).await
+}
+
+/// Passes a request about the services on to the Vesper server on this PC, and its answer
+/// back as it is.
+async fn ask_services(
+    l: Arc<Launcher>,
+    method: &'static str,
+    path: String,
+    body: Option<Vec<u8>>,
+) -> Response {
+    let base = match l.local_server() {
+        Ok(b) if l.product_installed(protocol::PRODUCT_ID) => b,
+        _ => {
+            return error(
+                StatusCode::NOT_FOUND,
+                "notFound",
+                "the Vesper server isn't installed on this PC",
+            );
+        }
+    };
+    let limit = match body {
+        Some(_) => SERVICE_SWITCHED,
+        None => SERVICES_SAID,
+    };
+    let asked = tokio::task::spawn_blocking(move || {
+        let url = format!("{base}{}/server/services{path}", protocol::API_PREFIX);
+        let json: &[(&str, &str)] = &[("Content-Type", "application/json")];
+        let headers = if body.is_some() { json } else { &[] };
+        crate::http::request(method, &url, headers, body.as_deref(), limit)
+    })
+    .await;
+    let r = match asked {
+        Ok(Ok(r)) => r,
+        Ok(Err(_)) => {
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable",
+                "the Vesper server on this PC doesn't answer: is it running?",
+            );
+        }
+        Err(e) => {
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                &e.to_string(),
+            );
+        }
+    };
+    match StatusCode::from_u16(r.status) {
+        Ok(StatusCode::UNAUTHORIZED) => error(
+            StatusCode::CONFLICT,
+            "conflict",
+            "the Vesper server on this PC takes no changes from here (--no-trust-localhost): use Vesper Site Manager",
+        ),
+        Ok(s) => (s, [(header::CONTENT_TYPE, "application/json")], r.body).into_response(),
+        Err(e) => error(StatusCode::BAD_GATEWAY, "internal", &e.to_string()),
     }
 }
 

@@ -12,7 +12,7 @@ import * as L from "./logic";
 import { launcherMachineSource } from "./machineSource";
 import type { CloudForm, Diagnostics, FoundSite, MachineView, Overview, Review, RestoreCloud, RestoreFile, RunView } from "./types";
 
-export type Tab = "home" | "products" | "diag" | "logs" | "pc";
+export type Tab = "home" | "products" | "services" | "diag" | "logs" | "pc";
 
 /** The setup's state: its answers and where it is. */
 export interface Wizard {

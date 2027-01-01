@@ -30,7 +30,15 @@ pub async fn run_subscription(
     let mut seen = None;
     loop {
         tick.tick().await;
-        if out.is_closed() || !shared.display.has_screen(screen) {
+        if out.is_closed() {
+            break;
+        }
+        if shared.display.is_off() {
+            // (There are pictures again once Screens is turned on.)
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            continue;
+        }
+        if !shared.display.has_screen(screen) {
             break;
         }
         let ask = Ask::Preview {

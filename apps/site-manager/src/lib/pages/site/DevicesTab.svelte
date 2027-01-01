@@ -1,24 +1,30 @@
 <script lang="ts">
   // Devices: every computer, server and display box of the site in one list (`machines.ts` puts
   // the site's machines, its paired PCs and the Vesper Launchers together): how it is, its
-  // programs, what it may do (its role) and Update. Details opens the rest under it: its
-  // programs one by one (`MachineApps`), its own report with Identify, Restart, Logs and its
-  // link (`MachineDevice`), Rename and Remove. Above the list: who is waiting to
-  // be let in, Add a device (its button opens it) and the server with its own services in the site;
+  // programs, what it may do (its role) and Update. Under it opens one of two: Services, a Vesper
+  // server's switches (`ServicesPanel`), or Details: what is wrong on it (`MachineProblems`; its
+  // row counts it), its programs one by one (`MachineApps`), its
+  // own report with Identify, Restart, Logs and its link (`MachineDevice`), Rename and Remove.
+  // Above the list: who is waiting to
+  // be let in, Add a device (its button opens it), the server with its own services in the site
+  // and the filters (All, Servers, Computers, Screens: `groupFilters`);
   // below, display machines never reached and removed devices, then the update settings.
   import type { PcRole, SiteDevice } from "$protocol";
-  import { onDestroy, onMount } from "svelte";
-  import { Button, StatusDot } from "@vesper/ui";
+  import { onDestroy, onMount, tick } from "svelte";
+  import { Button, Segmented, StatusDot } from "@vesper/ui";
   import { updateFor } from "@vesper/client/site";
   import { useSite } from "../../site/host";
   import AddressForm from "../../displays/AddressForm.svelte";
   import { notReached } from "../../displays/displays";
   import { PC_ROLE_NAME, displayOnly, pcApps, removePcText } from "./access";
+  import { countsText, faultCounts } from "./faults";
   import { HEALTH, formatWhen, healthText, needText } from "./logic";
-  import { machineKind, machineStatus, machines, machinesSummary, readyUpdates, type Machine } from "./machines";
+  import { groupFilters, isServer, machineGroup, machineKind, machineStatus, machines, machinesSummary, ownServer, readyUpdates, type Group, type Machine } from "./machines";
   import AddDevice from "./AddDevice.svelte";
   import MachineApps from "./MachineApps.svelte";
   import MachineDevice from "./MachineDevice.svelte";
+  import MachineProblems from "./MachineProblems.svelte";
+  import ServicesPanel from "./ServicesPanel.svelte";
   import WaitingDevices from "./WaitingDevices.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
 
@@ -37,6 +43,17 @@
   let now = $state(Date.now());
   onMount(() => {
     if (hasUpdates) updates.open();
+    if (site.showServices) {
+      site.showServices = false;
+      open = { key: OWN, what: "services" };
+      void tick().then(() => document.querySelector('[data-testid="services-panel"]')?.scrollIntoView({ block: "center" }));
+    }
+    const shown = list.find((m) => m.key === site.showDevice);
+    site.showDevice = null;
+    if (shown) {
+      open = { key: keyOf(shown), what: "details" };
+      void tick().then(() => document.querySelector('[data-testid="device-details"]')?.scrollIntoView({ block: "center" }));
+    }
     // A device can go without the site telling an event.
     const t = setInterval(() => ((now = Date.now()), void site.loadDevices()), 15_000);
     return () => clearInterval(t);
@@ -51,7 +68,21 @@
   let unreached = $derived(notReached(displays.state));
 
   let adding = $state(false);
-  let open = $state<string | null>(null);
+  /** The server this app is connected to: its row, or (none) its card above the list. */
+  const OWN = "own";
+  let ownNode = $derived(site.status?.idnNode.fingerprint ?? null);
+  let ownRow = $derived(ownServer(list, { fingerprint: ownNode, name: site.serverName }));
+  const keyOf = (m: Machine) => (m === ownRow ? OWN : m.key);
+  /** The filter above the list; one whose last machine left is All again. */
+  let picked = $state<Group | "all">("all");
+  let filters = $derived(groupFilters(list, ownRow, now));
+  let group = $derived(filters.some((f) => f.value === picked) ? picked : "all");
+  let rows = $derived(group === "all" ? list : list.filter((m) => machineGroup(m, m === ownRow || isServer(m)) === group));
+  type Panel = "details" | "services";
+  /** What is open, and under which row. */
+  let open = $state<{ key: string; what: Panel } | null>(null);
+  const isOpen = (key: string, what: Panel) => open?.key === key && open.what === what;
+  const toggle = (key: string, what: Panel) => (open = isOpen(key, what) ? null : { key, what });
   let renaming = $state<string | null>(null);
   let draft = $state("");
 
@@ -128,6 +159,15 @@
   <section class="here" aria-label="This server" data-testid="this-vesper">
     <span class="st-strong">{here?.[0] ?? "The site's server"}</span>
     {#if here}<span class="st-meta">{here.slice(1).join(" · ")}</span>{/if}
+    {#if !ownRow}
+      <div class="st-row"><Button size="sm" onclick={() => toggle(OWN, "services")} aria-expanded={isOpen(OWN, "services")}>Services</Button></div>
+      {#if isOpen(OWN, "services")}
+        <div class="opened">
+          <MachineProblems device={null} fingerprint={ownNode} name={site.serverName ?? "This server"} server />
+          <ServicesPanel fingerprint={ownNode} name={site.serverName ?? "this server"} {canAdmin} />
+        </div>
+      {/if}
+    {/if}
     {#if own.length}
       <ul class="own" aria-label="Built-in services" data-testid="site-own-services">
         {#each own as d (d.fingerprint)}
@@ -142,13 +182,19 @@
   </section>
 {/if}
 
+{#if filters.length}
+  <div class="filters" data-testid="device-filters"><Segmented options={filters} value={group} label="Which devices are shown" size="sm" onchange={(g) => (picked = g)} /></div>
+{/if}
 <div class="st-table-wrap">
   <table class="st" data-testid="site-devices">
     <thead><tr><th class="dev">Device</th><th class="state">Status</th><th>Programs</th><th>Role</th><th aria-label="Actions"></th></tr></thead>
     <tbody>
-      {#each list as m (m.key)}
+      {#each rows as m (m.key)}
         {@const s = machineStatus(m, now)}
         {@const ready = readyUpdates(m.launcher)}
+        {@const key = keyOf(m)}
+        {@const server = m === ownRow || isServer(m)}
+        {@const wrong = faultCounts(m.device)}
         <tr data-testid="site-device">
           <td>
             {#if renaming === m.key}
@@ -168,11 +214,16 @@
             {:else}
               <span class="st-two">
                 <span class="st-strong">{m.name}{#if m.pc && m.pc.id === you?.pc?.id}<span class="tag">This PC</span>{/if}{#if m.pc?.setupHolder}<span class="tag setup">Sets up the site</span>{/if}</span>
-                <span class="st-meta">{machineKind(m)}</span>
+                <span class="st-meta">{machineKind(m, server)}</span>
               </span>
             {/if}
           </td>
-          <td class="status"><StatusDot status={s.status} label={s.text} /></td>
+          <td class="status">
+            <span class="with-count">
+              <StatusDot status={s.status} label={s.text} />
+              {#if wrong.errors + wrong.warnings}<span class="count" class:bad={wrong.errors > 0} role="img" title={countsText(wrong)} aria-label={countsText(wrong)} data-testid="device-count">{wrong.errors + wrong.warnings}</span>{/if}
+            </span>
+          </td>
           <td>
             <span class="apps">
               {#each chips(m) as c (c.text)}
@@ -192,14 +243,31 @@
             {#if ready.length}
               <Button size="sm" variant="primary" onclick={() => void update(m)} title={ready.map((u) => `${u.name} ${u.version}`).join(", ")}>{ready.length === 1 ? "Update" : `Update ${ready.length} programs`}</Button>
             {/if}
-            <Button size="sm" onclick={() => (open = open === m.key ? null : m.key)} aria-expanded={open === m.key}>Details</Button>
+            {#if server}<Button size="sm" onclick={() => toggle(key, "services")} aria-expanded={isOpen(key, "services")}>Services</Button>{/if}
+            <Button size="sm" onclick={() => toggle(key, "details")} aria-expanded={isOpen(key, "details")}>Details</Button>
           </td>
         </tr>
-        {#if open === m.key}
+        {#if isOpen(key, "services")}
+          {@const fingerprint = m === ownRow ? ownNode : (m.device?.fingerprint ?? null)}
+          <tr>
+            <td colspan="5" class="details">
+              {#if fingerprint || m === ownRow}
+                {#key fingerprint}<ServicesPanel {fingerprint} name={m.name} {canAdmin} />{/key}
+              {:else}
+                <p class="st-note" data-testid="services-not-joined">{m.name} isn't connected to this site yet, so its services can't be shown here. The Vesper Launcher on that computer shows them.</p>
+              {/if}
+            </td>
+          </tr>
+        {/if}
+        {#if isOpen(key, "details")}
           <tr>
             <td colspan="5" class="details" data-testid="device-details">
+              {#if m.device || m === ownRow}
+                {@const fingerprint = m === ownRow ? ownNode : (m.device?.fingerprint ?? null)}
+                {#key fingerprint}<MachineProblems device={m.device} {fingerprint} name={m.name} {server} />{/key}
+              {/if}
               {#if m.launcher}<MachineApps entry={m.launcher} {canAdmin} />{/if}
-              {#if m.device}{#key m.device.fingerprint}<MachineDevice device={m.device} />{/key}{/if}
+              {#if m.device}{#key m.device.fingerprint}<MachineDevice device={m.device} {server} />{/key}{/if}
               <div class="st-row foot">
                 {#if m.pc}<span class="st-meta">Paired {formatWhen(m.pc.pairedAt, now)}{m.pc.via ? ` through ${m.pc.via}` : ""}</span>{/if}
                 <span class="st-grow"></span>
@@ -218,7 +286,7 @@
 <p class="st-note">An Operator runs the show. An Admin may also change the site: how much that means is set under Security.</p>
 
 {#if displays.problem}<p class="st-problem">Couldn't read the display machines: {displays.problem}</p>{/if}
-{#if unreached.length}
+{#if unreached.length && (group === "all" || group === "screens")}
   <section class="st-card" data-testid="displays-not-reached">
     <h2>Display machines not reached yet</h2>
     <span class="st-meta">Their screens show in Vesper Oriel once this server reaches them. Set the address when a machine isn't where the site sees it.</span>
@@ -229,7 +297,7 @@
   </section>
 {/if}
 
-{#if removed.length}
+{#if removed.length && group === "all"}
   <h2 class="st-section">Removed</h2>
   {#each removed as d (d.fingerprint)}
     <div class="st-row">
@@ -249,8 +317,38 @@
   .state {
     min-width: 170px;
   }
+  /* A small window: the buttons on two lines rather than a squeezed name. */
+  @media (max-width: 1150px) {
+    td.actions.actions.actions {
+      min-width: 172px;
+      white-space: normal;
+      line-height: 2.4;
+    }
+  }
   td.status :global(.ui-status .label) {
     white-space: normal;
+  }
+  /* How many errors and warnings a machine has now. */
+  .with-count {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .count {
+    flex: none;
+    display: inline-block;
+    margin-left: 6px;
+    padding: 0 6px;
+    border-radius: 999px;
+    border: 1px solid var(--warn);
+    color: var(--warn);
+    font-size: 11px;
+    line-height: 16px;
+    font-variant-numeric: tabular-nums;
+  }
+  .count.bad {
+    border-color: var(--danger-text);
+    color: var(--danger-text);
   }
   .tag {
     margin-left: 8px;
@@ -294,6 +392,9 @@
     padding-top: 12px;
     border-top: 1px solid var(--line);
   }
+  .filters {
+    margin: 0 0 10px;
+  }
   .need {
     margin: 0 0 10px;
   }
@@ -319,5 +420,13 @@
     border-radius: var(--r-card);
     background: var(--surface-raised);
     border: 1px solid var(--line-strong);
+  }
+  .here .st-row {
+    margin: 6px 0;
+  }
+  .opened {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
   }
 </style>

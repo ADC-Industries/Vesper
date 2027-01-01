@@ -9,6 +9,7 @@ import type { CantorCommand } from "$protocol";
 import type { BusKind, EqBand } from "./desk";
 import { COUNTS, busDefaultName } from "./desk";
 import { busCmd } from "./commands";
+import { type NoiseView, readNoise } from "./noise";
 import { type CompView, type EqPoint, at, eqPoints, freqOfX, gainOfY, roundFreq } from "./channel";
 import { EQ_H, EQ_W, responseDb } from "./eqCurve";
 import { OFF_DB } from "./law";
@@ -79,6 +80,7 @@ export interface BusDetail {
   loudness: boolean;
   /** What the desk does about feedback on it (`off`, `detect`, `notch`). */
   feedback: FeedbackMode;
+  noise: NoiseView;
 }
 
 type Obj = Record<string, unknown>;
@@ -189,6 +191,7 @@ export function readBus(desk: unknown, kind: BusKind, index: number): BusDetail 
     sources: kind === "matrix" ? readSources(o) : [],
     loudness: alwaysMetered(kind) || o.loudness === true,
     feedback: feedbackMode(o.feedback, kind),
+    noise: readNoise(desk, { kind, index }, o),
   };
 }
 

@@ -80,8 +80,8 @@ fn section<'a>(s: &'a [CantorMeterSection], name: &str) -> &'a CantorMeterSectio
         .unwrap_or_else(|| panic!("no {name} section"))
 }
 
-/// A server with the sine on an audio input: Vesper's sound, so the desk's pair "Vesper".
-async fn server_with_sine(tag: &str) -> (Fixture, RunningServer) {
+/// A server with the sine `device` on an audio input: Vesper's sound, so the desk's pair "Vesper".
+pub(crate) async fn server_with_sine(tag: &str, device: &str) -> (Fixture, RunningServer) {
     let fx = fixture(tag);
     let input = model::AudioInput {
         name: "Probe mic".into(),
@@ -91,7 +91,9 @@ async fn server_with_sine(tag: &str) -> (Fixture, RunningServer) {
     };
     let binding = model::AudioInputBinding {
         input: input.id,
-        source: model::InputSource::Device { name: SINE.into() },
+        source: model::InputSource::Device {
+            name: device.into(),
+        },
         ..model::AudioInputBinding::default()
     };
     let id = input.id.0.to_string();
@@ -112,7 +114,7 @@ fn lufs_at(s: &CantorMeterSection, place: usize) -> [i16; 3] {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_fx_return_is_heard_in_an_aux_and_metered_buses_have_their_loudness() {
-    let (_fx, server) = server_with_sine("cantor-br4-sound").await;
+    let (_fx, server) = server_with_sine("cantor-br4-sound", SINE).await;
     let addr = server.addr;
     let st = enable(addr, true).await;
     assert_eq!(st["status"]["running"], true, "{st}");

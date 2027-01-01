@@ -94,6 +94,11 @@ pub struct TranseptStreamMix {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cantor_vertical_bus: Option<String>,
+    /// The limiter on the sound of the switcher's own network outputs (the program's IDN source;
+    /// `PUT /transept/sound/output-limiter`, admins): off until a person turns it on. The
+    /// stream mix, which streams and recordings carry, isn't limited by it. Kept.
+    #[serde(default)]
+    pub output_limiter: crate::OutputLimiter,
     /// While Vesper Cantor runs on this server the stream is **mixed in Cantor**: its sound
     /// is the desk's stream bus, and the strip shows and moves that bus (status only: never
     /// kept). Absent: Transept's own mix ([`TranseptStreamMix::sources`], the master).
@@ -190,6 +195,7 @@ impl Default for TranseptStreamMix {
             master_db: 0.0,
             master_muted: false,
             cantor_vertical_bus: None,
+            output_limiter: crate::OutputLimiter::default(),
             cantor: None,
         }
     }

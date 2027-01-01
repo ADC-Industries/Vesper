@@ -58,6 +58,7 @@ pub mod diag;
 pub mod discover;
 pub mod edit;
 pub mod export;
+pub mod faults;
 pub mod idn_doctor;
 pub mod machine_status;
 pub mod media_prep;
@@ -76,6 +77,7 @@ pub mod remote_access;
 pub mod reports;
 pub mod rest;
 pub mod scripture;
+pub mod services;
 pub mod signage;
 pub mod site;
 pub mod site_access;
@@ -111,8 +113,8 @@ pub use cantor::{
     CantorRecording, CantorRecordingAgain, CantorRecordingPlace, CantorRecordingStopped,
     CantorRecordingTrack, CantorRecordings, CantorRestarted, CantorRoute, CantorSource,
     CantorSources, CantorState, CantorStatus, CantorStoppedPart, CantorSurfaces, CantorTalkReply,
-    PatchCantor, PatchCantorRecording, PostCantorMarker, PutCantor, PutCantorOsc,
-    PutCantorSurfaces,
+    OUTPUT_LIMITER_DEFAULT_DB, OUTPUT_LIMITER_MIN_DB, OutputLimiter, PatchCantor,
+    PatchCantorRecording, PostCantorMarker, PutCantor, PutCantorOsc, PutCantorSurfaces,
 };
 pub use cantor_voice::*;
 pub use cloud_backup::*;
@@ -123,6 +125,7 @@ pub use command::*;
 pub use diag::{DiagCheck, DiagMark, DiagReport, DiagSection};
 pub use edit::*;
 pub use export::*;
+pub use faults::*;
 pub use idn_doctor::{
     IdnCheckStatus, IdnDoctorCheck, IdnDoctorGroup, IdnDoctorLevel, IdnDoctorReport,
 };
@@ -142,6 +145,7 @@ pub use remote_access::*;
 pub use reports::*;
 pub use rest::*;
 pub use scripture::*;
+pub use services::*;
 pub use signage::*;
 pub use site::*;
 pub use site_access::*;

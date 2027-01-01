@@ -118,6 +118,7 @@ pub mod doc_times;
 pub mod drawer;
 pub mod edit;
 pub mod exports;
+pub mod faults;
 pub mod fonts_missing;
 pub mod gate;
 pub mod heap;
@@ -139,6 +140,8 @@ pub mod ready;
 pub mod releases;
 pub mod remote_compat;
 pub mod service_on;
+pub mod services;
+pub mod services_cli;
 pub mod showdocs;
 pub mod signage;
 pub mod switcher_link;
@@ -280,6 +283,9 @@ pub struct ServerConfig {
     pub display: Option<display_link::Program>,
     /// The switcher program, which runs Transept (`None`: this process does).
     pub switcher: Option<display_link::Program>,
+    /// The way to tell the starter which programs are turned off ([`services`]; `None`: this
+    /// process is all of it).
+    pub starter: Option<services::Starter>,
 }
 
 impl ServerConfig {
@@ -320,6 +326,7 @@ impl ServerConfig {
             desk: None,
             display: None,
             switcher: None,
+            starter: None,
         }
     }
 }
@@ -441,6 +448,10 @@ pub struct Shared {
     pub switcher: switcher_link::SwitcherLink,
     /// Vesper Cantor: the mixing desk (see [`cantor`]).
     pub cantor: Arc<desk_link::DeskLink>,
+    /// The services, each on or off (see [`services`]).
+    pub services: services::Services,
+    /// What is wrong on the site's other servers, as they said last (see [`faults`]).
+    pub other_faults: faults::Others,
 }
 
 impl Shared {
@@ -1245,6 +1256,8 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
             &config.data_dir,
             config.open_meteo.clone(),
         )),
+        services: services::Services::new(&config.data_dir, config.starter.clone()),
+        other_faults: faults::Others::default(),
         events,
         recent_notices: Mutex::new(VecDeque::new()),
         announced: Mutex::new(Default::default()),
@@ -1294,6 +1307,15 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
             }
         }));
     }
+    services::bind(&shared);
+    shared.site.report_faults({
+        let sh = Arc::downgrade(&shared);
+        Arc::new(move |devices: &mut [protocol::SiteDevice]| {
+            if let Some(sh) = sh.upgrade() {
+                faults::Others::fill(&sh, devices);
+            }
+        })
+    });
     programs::watch(&shared);
     // (Before anything asks the desk: it asks this server for the site and the library.)
     match &*shared.cantor {
@@ -1359,8 +1381,18 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     let side = OwnDisplay(own_display.as_ref().map(|(d, _)| d.side.clone()));
     let _ = (shared.lender).set(programs::sound::Lender::new(program.client.clone()));
     let (display_stops, stops) = tokio::sync::watch::channel(false);
-    let kept = match display_link::connect(&shared, program, stops, DISPLAY_WAIT).await {
+    let off = shared.display.is_off();
+    let wait = if off {
+        Default::default()
+    } else {
+        DISPLAY_WAIT
+    };
+    let kept = match display_link::connect(&shared, program, stops, wait).await {
         Ok(kept) => kept,
+        Err(_) if off => {
+            tracing::info!("the screens are turned off on this server");
+            None
+        }
         Err(e) if side.0.is_some() => anyhow::bail!("the display: {e}"),
         Err(e) => {
             // (It gets the state when it is there.)
@@ -1385,6 +1417,7 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     let signage_show = show.clone();
     let mirror_show = show.clone();
     let transept_show = show.clone();
+    let services_show = show.downgrade();
     let bins_show = show.clone();
     let thumbs = Arc::new(thumbs::Thumbnails::new(shared.clone()));
     let (stx, srx) = tokio::sync::watch::channel(false);
@@ -1648,6 +1681,8 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
     // own program it is started there.)
     let host = transept_host::TranseptHost::new(&shared, transept_show.downgrade());
     shared.switcher.start(&shared, Arc::new(host));
+
+    services::start(&shared, services_show, stx.subscribe());
 
     // Vesper Cantor: the desk takes Vesper's program sound, and starts when the setting is on.
     // (One in its own program is started there.)

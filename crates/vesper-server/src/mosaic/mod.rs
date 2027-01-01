@@ -1320,6 +1320,12 @@ impl Mosaic {
         self.nodes.awaited()
     }
 
+    /// What is wrong on this machine now, by the IDN Node this server hosts
+    /// ([`Nodes::faults`]; blocking).
+    pub fn node_faults(&self) -> Vec<vesper_idn_host::Fault> {
+        self.nodes.faults()
+    }
+
     /// Vesper box `from` (its fingerprint, checked by the Codex link) said which IDN Node is
     /// its machine's: that machine isn't a display box while the box keeps reporting
     /// ([`VESPER_GONE`]). One Node per box: a new one replaces the box's last.
@@ -3728,6 +3734,7 @@ mod tests {
             health: DeviceHealth::Online,
             reason: None,
             problems: vec![],
+            faults: None,
             last_seen: None,
             version: None,
             restarting: vec![],

@@ -167,4 +167,9 @@ impl Site {
     pub fn note_own_service(&self, fingerprint: &str) {
         lock(&self.own_services).insert(fingerprint.to_string());
     }
+
+    /// `fingerprint` is a service of this box itself.
+    pub fn is_own_service(&self, fingerprint: &str) -> bool {
+        lock(&self.own_services).contains(fingerprint)
+    }
 }

@@ -385,6 +385,28 @@ impl Site {
         Ok(self.open_session_as(&pc.id, None, actor.session.as_deref()))
     }
 
+    /// Whether `password` is the site's admin password, asked for `who` (wrong ones are counted
+    /// for it, as an unlock's): `403` when it isn't, `429` after too many wrong ones. A site
+    /// without one needs none.
+    pub fn admin_password_is(&self, who: &str, password: &str) -> Result<(), ApiError> {
+        if lock(&self.state).stored.admin_password_hash.is_none() {
+            return Ok(());
+        }
+        if password.is_empty() {
+            return Err(api_err(
+                ErrorCode::Forbidden,
+                "This needs the site's admin password",
+            ));
+        }
+        (self.check_admin_password(who, password)).map_err(|e| match e.code {
+            ErrorCode::Unauthorized => ApiError {
+                code: ErrorCode::Forbidden,
+                ..e
+            },
+            _ => e,
+        })
+    }
+
     /// Checks the admin password for `who` (a PC's id, or a key's), counting wrong ones:
     /// [`PASSWORD_TRIES`] in a row lock `who` out, longer each time.
     fn check_admin_password(&self, who: &str, password: &str) -> Result<(), ApiError> {

@@ -22,11 +22,10 @@ export interface PhonesStatus {
   message?: string;
   /** How it arrived (`live`): IDN's words, e.g. "audio via machine". */
   via?: string;
-  /** Sound held before the device, ms (`live`). */
-  bufferMs?: number;
-  /** The device's own buffer and output delay, ms (`live`). */
-  outputMs?: number;
-  underruns?: number;
+  /** From the desk to the ear, ms (`live`). */
+  delayMs?: number;
+  /** Samples that came too late and were covered (`live`). */
+  missing?: number;
 }
 
 /** An output device the shell can play on ("" the system's default). */

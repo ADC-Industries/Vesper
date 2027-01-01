@@ -9,6 +9,7 @@ import {
   dbToPos,
   deskBusName,
   deskBusOptions,
+  limiterWith,
   meterHeight,
   meterZone,
   posToDb,
@@ -154,5 +155,13 @@ describe("Cantor's desk buses", () => {
     expect(o[8]!.value).toBe("main");
     expect(o.at(-1)!.value).toBe("aux:16");
     expect(o.some((b) => b.value === "stream")).toBe(false);
+  });
+
+  it("changes one part of the output limiter, its ceiling in range", () => {
+    const off = { on: false, ceilingDb: -1 };
+    expect(limiterWith(off, { on: true })).toEqual({ on: true, ceilingDb: -1 });
+    expect(limiterWith(off, { ceilingDb: -3.04 })).toEqual({ on: false, ceilingDb: -3 });
+    expect(limiterWith(off, { ceilingDb: 9 }).ceilingDb).toBe(0);
+    expect(limiterWith(off, { ceilingDb: -90 }).ceilingDb).toBe(-24);
   });
 });

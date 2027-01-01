@@ -193,7 +193,8 @@
           {/each}
         </div>
       {/if}
-      {#if rec && rec.dropped > 0}<p class="warnbox"><TriangleAlert size={16} aria-hidden="true" /> {rec.dropped} blocks were dropped: the disk can't keep up.</p>{/if}
+      {#if rec && rec.dropped > 0}<p class="warnbox"><TriangleAlert size={16} aria-hidden="true" /> {rec.dropped} blocks were lost: the disk can't keep up.</p>{/if}
+      {#if rec && rec.lag >= 1}<p class="warnbox" data-testid="rec-lag"><TriangleAlert size={16} aria-hidden="true" /> The disk is {rec.lag.toFixed(1)} s behind the recording.</p>{/if}
       <div class="chosen">
         <span class="label">Channels</span>
         <button class="link" disabled={!!rec} onclick={() => (recorder.channels = null)}>Every channel on the desk</button>

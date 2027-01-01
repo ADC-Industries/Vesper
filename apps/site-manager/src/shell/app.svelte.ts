@@ -12,8 +12,7 @@
 // site's pages are read again when their events say so; the status pages (and every page while
 // it is closed) are read again every few seconds.
 
-import type { ServiceFacts } from "../lib/pages/overview/services";
-import type { CodexStatus, LogTail, MachineDetails, OutputReport, ServerDetails, ServerInfo } from "$protocol";
+import type { CodexStatus, LogTail, MachineDetails, OutputReport, ServerDetails, ServerInfo, ServerServices } from "$protocol";
 import { PROTOCOL_VERSION } from "$protocol";
 import { LauncherKeys, ServerLink, adminLoginAnswer, isTauri, windowSessions, RestClient, errorText, type SocketLike } from "@vesper/client";
 import { MachineState, serverMachineSource, setupView, type NoticeLevel, type SiteHost } from "@vesper/client/site";
@@ -41,7 +40,7 @@ export interface AppNotice {
 
 /** A question in the app's own dialog. */
 export type AppPrompt =
-  | { kind: "confirm"; title: string; message: string; confirm: string; danger: boolean; resolve: (v: boolean) => void }
+  | { kind: "confirm"; title: string; message: string; confirm: string; danger: boolean; list?: string[]; resolve: (v: boolean) => void }
   | { kind: "text"; title: string; value: string; confirm: string; label: string; resolve: (v: string | null) => void };
 
 /** How often the page shown is read again (ms). */
@@ -55,8 +54,8 @@ export class AppState implements SiteHost {
   page = $state<PageId>("overview");
   codexStatus = $state.raw<CodexStatus | null>(null);
   details = $state.raw<ServerDetails | null>(null);
-  /** What the server runs, for Overview; null: not read yet. */
-  services = $state.raw<ServiceFacts | null>(null);
+  /** The server's services, for Overview; null: not read yet. */
+  services = $state.raw<ServerServices | null>(null);
   /** The outputs and their live status (`GET /outputs/status`); null until read. */
   outputs = $state.raw<OutputReport[] | null>(null);
   outputsProblem = $state<string | null>(null);
@@ -321,9 +320,8 @@ export class AppState implements SiteHost {
     const r = this.client;
     if (!r) return;
     try {
-      // (A server without Cantor or Transept has no such route.)
-      const [programs, cantor, transept] = await Promise.all([statusApi.programs(r), this.has("cantor") ? statusApi.cantor(r) : null, this.has("transept") ? statusApi.transept(r) : null]);
-      if (this.client === r) this.services = { programs, cantor, transept, codex: this.has("codex") };
+      const v = await r.serverServices();
+      if (this.client === r) this.services = v;
     } catch {
       /* the last read stays; the page says when the server doesn't answer */
     }
@@ -460,9 +458,9 @@ export class AppState implements SiteHost {
   dismiss(id: number) {
     this.notices = this.notices.filter((n) => n.id !== id);
   }
-  confirm(title: string, message: string, confirm = "Delete", danger = true): Promise<boolean> {
+  confirm(title: string, message: string, confirm = "Delete", danger = true, list?: string[]): Promise<boolean> {
     this.answer(null);
-    return new Promise((resolve) => (this.prompt = { kind: "confirm", title, message, confirm, danger, resolve }));
+    return new Promise((resolve) => (this.prompt = { kind: "confirm", title, message, confirm, danger, list, resolve }));
   }
   askText(title: string, value = "", confirm = "OK", label = "Name"): Promise<string | null> {
     this.answer(null);

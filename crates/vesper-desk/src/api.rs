@@ -7,7 +7,7 @@
 //! | Route | |
 //! |---|---|
 //! | `GET   /cantor` | `CantorState`: the setting, the engine and the desk's state |
-//! | `PUT   /cantor` | `PutCantor {enabled, block?}` (admins): saved, the desk started or stopped (or restarted with a new block size) → `CantorState`; `400` a block size not in `CANTOR_BLOCKS` |
+//! | `PUT   /cantor` | `PutCantor {enabled, block?, confirm?}` (admins): saved, the desk started or stopped (or restarted with a new block size) → `CantorState`; `400` a block size not in `CANTOR_BLOCKS` |
 //! | `PATCH /cantor` | `PatchCantor {commands}` (the role the commands need) → `CantorState`; `400` a command it doesn't take or the desk refused, `409` while off, `503` while the desk doesn't run |
 //! | `GET   /cantor/sources` | `CantorSources`: the IDN audio sources the desk can take, its own receiver and the routes onto it, from the engine's routing data (Config; operators read) |
 //! | `GET   /cantor/plugins[?rescan=1]` | the plugins on this machine (`rescan`: admins) |

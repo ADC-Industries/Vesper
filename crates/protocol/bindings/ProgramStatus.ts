@@ -32,6 +32,11 @@ restarts: number,
  */
 ended?: ProgramEnd, 
 /**
+ * The times it ended by itself in the last hour, the oldest first (without `error`; the
+ * newest 128).
+ */
+crashes?: Array<ProgramEnd>, 
+/**
  * When it is started again, while it is down (RFC 3339).
  */
 startsAgainAt?: string, 

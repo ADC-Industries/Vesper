@@ -29,6 +29,24 @@ use vesper_server::{RunningServer, ServerConfig, start};
 
 const RATE: f32 = 48_000.0;
 
+/// How late each of the tone's chunks was sent (one test a process).
+static TONE_LATE: Mutex<Vec<(Instant, Duration)>> = Mutex::new(Vec::new());
+
+/// The middle, the 90th percentile and the longest of `v`, in ms.
+fn times(mut v: Vec<Duration>) -> String {
+    if v.is_empty() {
+        return "none".into();
+    }
+    v.sort();
+    let ms = |d: Duration| d.as_secs_f32() * 1000.0;
+    format!(
+        "{:.2}/{:.2}/{:.2}",
+        ms(v[v.len() / 2]),
+        ms(v[v.len() * 9 / 10]),
+        ms(v[v.len() - 1])
+    )
+}
+
 async fn start_iem(tag: &str) -> (Fixture, RunningServer) {
     let fx = fixture(tag);
     let server = start(ServerConfig {
@@ -232,7 +250,13 @@ impl Tone {
                 if ws.send(Message::Binary(chunk.into())).await.is_err() {
                     break;
                 }
-                se.lock().unwrap().push((k, Instant::now(), amp));
+                let now = Instant::now();
+                let due = (t0 + Duration::from_millis(10 * k)).into_std();
+                TONE_LATE
+                    .lock()
+                    .unwrap()
+                    .push((now, now.saturating_duration_since(due)));
+                se.lock().unwrap().push((k, now, amp));
                 k += 1;
                 tokio::time::sleep_until(t0 + Duration::from_millis(10 * k)).await;
             }
@@ -273,6 +297,8 @@ struct Listener {
     renders: Renders,
     /// (when the render was called, its RMS).
     rms: Arc<Mutex<Vec<(Instant, f32)>>>,
+    /// (when the render was called, how long after it was due, how long it took).
+    turns: Arc<Mutex<Vec<(Instant, Duration, Duration)>>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -299,7 +325,9 @@ impl Listener {
         let stop = Arc::new(AtomicBool::new(false));
         let renders = Arc::new(Mutex::new(Vec::new()));
         let rms = Arc::new(Mutex::new(Vec::new()));
+        let turns = Arc::new(Mutex::new(Vec::new()));
         let (r, st, re, rm) = (rx.clone(), stop.clone(), renders.clone(), rms.clone());
+        let tu = turns.clone();
         let thread = std::thread::spawn(move || {
             let mut buf = vec![0f32; 2 * RENDER_FRAMES];
             let t0 = Instant::now();
@@ -307,6 +335,10 @@ impl Listener {
             while !st.load(Ordering::Relaxed) {
                 let at = Instant::now();
                 r.render(&mut buf);
+                let due = t0 + Duration::from_micros(5_000 * u64::from(n));
+                tu.lock()
+                    .unwrap()
+                    .push((at, at.saturating_duration_since(due), at.elapsed()));
                 let mut peak = 0f32;
                 let mut first = None;
                 for (i, f) in buf.chunks(2).enumerate() {
@@ -331,6 +363,7 @@ impl Listener {
             stop,
             renders,
             rms,
+            turns,
             thread: Some(thread),
         }
     }
@@ -380,6 +413,25 @@ impl Listener {
         )
     }
 
+    /// Who was short of time over the last `over`: the tone's sender, the phone's renders (how
+    /// late, how long each took: middle/90 %/longest, ms), and what the receiver says.
+    fn who(&self, over: Duration) -> String {
+        let since = Instant::now() - over;
+        let turns = self.turns.lock().unwrap().clone();
+        let turns: Vec<_> = turns.into_iter().filter(|(t, _, _)| *t >= since).collect();
+        let tone = TONE_LATE.lock().unwrap().clone();
+        let tone: Vec<_> = tone.into_iter().filter(|(t, _)| *t >= since).collect();
+        format!(
+            "{} chunks sent, late {} ms; {} renders, late {} ms, took {} ms; {:?}",
+            tone.len(),
+            times(tone.iter().map(|x| x.1).collect()),
+            turns.len(),
+            times(turns.iter().map(|x| x.1).collect()),
+            times(turns.iter().map(|x| x.2).collect()),
+            self.rx.status()
+        )
+    }
+
     /// The median render's peak over its RMS over the last `over`, renders over
     /// [`LEVEL_FLOOR`] (a whole sine: 1.41; one with gaps in it: more).
     fn crest(&self, over: Duration) -> f32 {
@@ -410,7 +462,12 @@ impl Listener {
     async fn steady_level(&self, what: &str, within: Duration) -> f32 {
         const OVER: Duration = Duration::from_millis(1000);
         let deadline = Instant::now() + within;
+        let mut told = Instant::now() - OVER;
         loop {
+            if told.elapsed() >= OVER {
+                told = Instant::now();
+                eprintln!("{what}: {}; {}", self.spread(OVER), self.who(OVER));
+            }
             let (n, v) = self.window(OVER);
             if n >= 100 && !v.is_empty() && v.len() * 10 >= n * 9 {
                 let at = |q: usize| v[(v.len() * q / 100).min(v.len() - 1)];

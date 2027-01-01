@@ -31,6 +31,7 @@ fn bodies() -> Vec<(&'static str, Value)> {
         json!({"limiter": {"on": true, "ceiling": -6, "release": 60}}),
         json!({"deesser": {"on": true, "threshold": -20, "freq": 6000}}),
         json!({"denoise": true, "denoise_amount": 60}),
+        json!({"denoise_kind": "low_delay"}),
         json!({"sends": at(1, json!({"on": true, "level": -12}))}),
         json!({"sends": at(1, json!({"tap": "pre_fader"}))}),
         json!({"sends": at(1, json!({"pan": 0.25}))}),
@@ -70,6 +71,7 @@ fn bodies() -> Vec<(&'static str, Value)> {
             json!({"comp": {"on": true, "threshold": -12, "ratio": 2, "attack": 10, "release": 120, "knee": 2, "makeup": 1}}),
             json!({"limiter": {"on": true, "ceiling": -2, "release": 60}}),
             json!({"geq": {"on": true, "gains": at(4, json!(-3))}}),
+            json!({"denoise": true, "denoise_kind": "low_delay", "denoise_amount": 80}),
         ] {
             let mut b = p;
             b[key] = which.clone();
@@ -123,7 +125,9 @@ fn bodies() -> Vec<(&'static str, Value)> {
         // Config.
         ("desk", json!({"solo_afl": true})),
         ("desk", json!({"automix": true})),
-        ("desk", json!({"clock": "own"})),
+        ("desk", json!({"net_wait": "auto"})),
+        ("desk", json!({"net_wait": "ceiling", "net_wait_ms": 20})),
+        ("output_limiter", json!({"on": true, "ceiling_db": -2})),
         ("desk", json!({"feedback": {"rise_db": 9}})),
         ("snapshot_save", json!({"name": "Sunday", "fade_s": 2.0})),
         ("snapshot_recall", json!({"name": "Sunday"})),

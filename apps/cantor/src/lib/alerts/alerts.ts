@@ -7,7 +7,7 @@ import { clockText, sizeText } from "../recordings/recordings";
 
 export interface Alert {
   /** Its key in the list (and the test id, `alert-<key>`). */
-  key: "stopped" | "restarted" | "node" | "saved" | "disk" | "trouble" | "plugins";
+  key: "stopped" | "restarted" | "node" | "saved" | "disk" | "late" | "trouble" | "plugins" | "sound";
   level: "error" | "warning";
   title: string;
   /** What it means and what to do. */
@@ -105,6 +105,32 @@ function diskAlert(p: Low, rate: number | null): Alert {
   };
 }
 
+/** What is wrong with the desk's sound, worst first, and its banner's title. */
+const SOUND: [string, string][] = [
+  ["sound_missing", "Sound is missing from a source"],
+  ["clock_here_wrong", "The server's clock is wrong"],
+  ["source_clock_wrong", "A source's clock is wrong"],
+  ["plugins_late", "A channel's plugins are too slow"],
+  ["realtime_refused", "The desk has no priority on this server"],
+  ["clock_restarted", "The desk's clock was started again"],
+];
+
+type Sound = Extract<CantorProblem, { kind: "sound" }>;
+
+function soundAlert(list: Sound[]): Alert {
+  const rank = (p: Sound) => (SOUND.findIndex(([k]) => k === p.problem) + SOUND.length + 1) % (SOUND.length + 1);
+  const sorted = [...list].sort((a, b) => rank(a) - rank(b));
+  const first = sorted[0]!;
+  const said = /[.!?]$/.test(first.error) ? first.error : `${first.error}.`;
+  return {
+    key: "sound",
+    level: "warning",
+    title: SOUND.find(([k]) => k === first.problem)?.[1] ?? "Something is wrong with the desk's sound",
+    text: `${said.charAt(0).toUpperCase()}${said.slice(1)}${list.length > 1 ? ` And ${list.length - 1} more.` : ""}`,
+    detail: sorted.map((p) => p.error).join("\n"),
+  };
+}
+
 type Failed = Extract<CantorProblem, { kind: "pluginFailed" }>;
 
 function pluginsAlert(list: Failed[], desk: DeskView | null): Alert {
@@ -162,6 +188,15 @@ export function alertsOf(status: Pick<CantorStatus, "recordingStopped" | "restar
   const stopped = status.recordingStopped;
   const low = status.problems.find((p) => p.kind === "diskLow");
   if (low && !(stopped && (stopped.recording === low.recording || (stopped.freeBytes != null && stopped.freeBytes < FULL)))) out.push(diskAlert(low, rate));
+  const late = status.problems.find((p) => p.kind === "recordingLate");
+  if (late && stopped?.recording !== late.recording)
+    out.push({
+      key: "late",
+      level: "warning",
+      title: "The disk can't keep up with the recording",
+      text: `“${late.recording}” goes on, but parts of it are lost if this lasts. Stop what else uses the server's disk, or record fewer channels.`,
+      detail: "The Recordings page says how far behind the disk is and what was lost.",
+    });
   const trouble = status.problems.find((p) => p.kind === "recordingTrouble");
   if (trouble)
     out.push({
@@ -173,5 +208,7 @@ export function alertsOf(status: Pick<CantorStatus, "recordingStopped" | "restar
     });
   const failed = status.problems.filter((p) => p.kind === "pluginFailed");
   if (failed.length) out.push(pluginsAlert(failed, desk));
+  const sound = status.problems.filter((p) => p.kind === "sound");
+  if (sound.length) out.push(soundAlert(sound));
   return out;
 }

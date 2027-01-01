@@ -1879,6 +1879,52 @@ fn site_wire_shapes() {
     old.as_object_mut().unwrap().remove("nameSet");
     let old: SiteStatus = serde_json::from_value(old).unwrap();
     assert_eq!((old.name.as_str(), old.name_set), ("", false));
+    let end = ProgramEnd {
+        at: "2026-01-04T09:42:00.000Z".into(),
+        why: "ended by signal 9 (killed)".into(),
+        error: Some("no luck".into()),
+    };
+    agree(
+        "ProgramStatus",
+        &ProgramStatus {
+            role: ProgramRole::Desk,
+            state: ProgramState::Down,
+            since: end.at.clone(),
+            pid: Some(4711),
+            restarts: 1,
+            ended: Some(end.clone()),
+            crashes: vec![end.clone()],
+            starts_again_at: Some("2026-01-04T09:42:01.000Z".into()),
+            text: Some("It stopped.".into()),
+        },
+    );
+    let faults = MachineFaults {
+        faults: vec![MachineFault {
+            program: "Sound desk".into(),
+            level: FaultLevel::Error,
+            text: "The sound card is gone.".into(),
+            since: end.at.clone(),
+        }],
+        programs: vec![ProgramRestarts {
+            name: "Screens".into(),
+            restarts: 4,
+            crashes: 3,
+            window_secs: 3600,
+            last_crash: Some(ProgramCrash {
+                at: end.at,
+                why: end.why,
+            }),
+        }],
+    };
+    agree("MachineFaults", &faults);
+    let counts = FaultCounts {
+        errors: 1,
+        warnings: 0,
+    };
+    assert_eq!(faults.counts(), counts);
+    let v = serde_json::to_value(&faults).unwrap();
+    assert_eq!(v["faults"][0]["level"], "error");
+    assert_eq!(v["programs"][0]["lastCrash"]["at"], faults.faults[0].since);
     agree(
         "SiteDevice",
         &SiteDevice {
@@ -1894,6 +1940,10 @@ fn site_wire_shapes() {
                 // Free-form (IDN's fields); empty so the key check sees only declared fields.
                 fields: json!({}),
             }],
+            faults: Some(FaultCounts {
+                errors: 1,
+                warnings: 2,
+            }),
             last_seen: Some("2026-11-20T09:30:00Z".into()),
             version: Some("0.2.0-Alpha93".into()),
             restarting: vec!["display".into()],
@@ -2223,6 +2273,20 @@ fn cantor_warnings_wire_shapes() {
             json!({"kind": "diskLow", "recording": "Evening"}),
         ),
         (
+            CantorProblem::RecordingLate {
+                recording: "Evening".into(),
+            },
+            json!({"kind": "recordingLate", "recording": "Evening"}),
+        ),
+        (
+            CantorProblem::Sound {
+                problem: "source_clock_wrong".into(),
+                error: "the clock of STAGE is wrong".into(),
+            },
+            json!({"kind": "sound", "problem": "source_clock_wrong",
+                   "error": "the clock of STAGE is wrong"}),
+        ),
+        (
             CantorProblem::WaitingForNode { node_here: true },
             json!({"kind": "waitingForNode", "nodeHere": true}),
         ),
@@ -2234,6 +2298,8 @@ fn cantor_warnings_wire_shapes() {
             | CantorProblem::PluginFailed { .. }
             | CantorProblem::RecordingTrouble { .. }
             | CantorProblem::DiskLow { .. }
+            | CantorProblem::RecordingLate { .. }
+            | CantorProblem::Sound { .. }
             | CantorProblem::WaitingForNode { .. } => {}
         }
         agree("CantorProblem", &problem);

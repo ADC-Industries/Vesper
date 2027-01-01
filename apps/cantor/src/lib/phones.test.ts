@@ -104,7 +104,7 @@ async function liveClient() {
   await settle();
   sockets.at(-1)!.text(SOURCE);
   await settle();
-  backend.onStatus!({ state: "live", via: "audio via machine", bufferMs: 10, outputMs: 5 });
+  backend.onStatus!({ state: "live", via: "audio via machine", delayMs: 15.2, missing: 0 });
   return c;
 }
 
@@ -135,7 +135,7 @@ describe("the headphones' fallback switch", () => {
     expect(c.mode).toBe("idn");
     expect(c.live).toBe(true);
     expect(c.why).toContain("the Vesper Launcher's IDN Node");
-    expect(c.why).toContain("about 15 ms");
+    expect(c.why).toContain("heard 15 ms after the desk");
     // The web player was made ready in the click, and is paused.
     expect(web.starts).toBe(1);
     expect(web.on).toBe(false);
@@ -270,7 +270,7 @@ describe("the IDN socket's messages", () => {
     expect(webOnlyReason(false, [IDN_PHONES_CAPABILITY])).toContain("browser version");
     expect(webOnlyReason(true, ["cantor"])).toContain("update it");
     expect(webOnlyReason(true, [IDN_PHONES_CAPABILITY])).toBe("");
-    expect(idnLiveWhy({ state: "live", underruns: 2 }, "this machine's IDN Node")).toBe("The desk's headphone bus as IDN media through this machine's IDN Node; 2 dropouts.");
+    expect(idnLiveWhy({ state: "live", delayMs: 12.4, missing: 96 }, "this machine's IDN Node")).toBe("The desk's headphone bus as IDN media through this machine's IDN Node; heard 12 ms after the desk; 2 ms of sound came too late so far.");
   });
 });
 

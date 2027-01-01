@@ -9,35 +9,35 @@
   import RefreshCw from "lucide-svelte/icons/refresh-cw";
   import Radio from "lucide-svelte/icons/radio";
   import type { CantorCommand, CantorLayer, CantorRecallScope, CantorSources } from "$protocol";
-  import { audioOutputs, canChooseOutput, isTauri, type AudioOutputDevice } from "@vesper/client";
+  import { audioOutputs, canChooseOutput, isTauri, type AudioOutputDevice, type ServiceQuestion } from "@vesper/client";
   import Button from "@vesper/ui/Button.svelte";
   import Select from "@vesper/ui/Select.svelte";
   import Switch from "@vesper/ui/Switch.svelte";
   import Segmented from "@vesper/ui/Segmented.svelte";
-  import Dialog from "@vesper/ui/Dialog.svelte";
   import { session } from "../session.svelte";
   import { toasts } from "../toasts.svelte";
   import { readSources } from "../cantorApi";
+  import ServiceQuestionDialog from "../ServiceQuestionDialog.svelte";
   import SurfacesCard from "./SurfacesCard.svelte";
   import RoutingPage from "../routing/RoutingPage.svelte";
   import { sectionFromHash } from "../logic";
   import { PHONES_DEVICE_KEY, PHONES_OUTPUT_KEY, pcAudio, phonesDevice } from "../pcAudio.svelte";
   import { tauriPhonesBackend } from "../phonesBackend";
   import { safeNames } from "../console/desk";
+  import { LOAD_POLL_MS, heaviest, loadTitle, pctText, pluginLoads, totalLoad } from "../console/pluginLoad";
   import { listenerKind, readMixes, endpointNameProblem, addEndpointCmds } from "../routing/routing";
   import {
     BLOCKS,
-    CLOCKS,
     COLOURS,
+    LIMITER_MIN_DB,
     MAX_NAME,
     NAME_FAMILIES,
+    NET_WAIT_MAX_MS,
     SECTIONS,
     sectionOf,
     addSourceCmd,
     auxNames,
     blockText,
-    clockCmd,
-    clockDevices,
     fedInputs,
     identifyInputCmd,
     identifyReceiverCmd,
@@ -45,18 +45,22 @@
     layersProblem,
     nameCmd,
     nameRows,
+    netWaitCmd,
     newLayerName,
+    outputLimiterCmd,
     playedInputs,
     readClock,
+    readNetWait,
     recallDefaultsCmd,
     removeSourceCmd,
     scopeText,
+    shortWaits,
+    shortWaitText,
     sourceRouted,
     stripKeyOf,
     talkbackChannel,
     toggleStrip,
     toggleWedge,
-    type ClockChoice,
     type NameFamily,
     type SectionId,
   } from "./config";
@@ -69,13 +73,23 @@
     section = id;
     if (typeof location !== "undefined") history.replaceState(null, "", `#config/${id}`);
   }
-  let turningOff = $state(false);
+  /** The question open before Cantor is turned off, and its answer. */
+  let question = $state.raw<{ q: ServiceQuestion; answer: (yes: boolean) => void } | null>(null);
+  const ask = (q: ServiceQuestion) =>
+    new Promise<boolean>((done) => {
+      question = {
+        q,
+        answer: (yes) => {
+          question = null;
+          done(yes);
+        },
+      };
+    });
   async function turnOff() {
-    turningOff = false;
-    if (readOnly) return;
+    if (readOnly || busy) return;
     busy = true;
     try {
-      await session.turnOff();
+      await session.turnOff(ask);
     } catch (e) {
       toasts.error("The desk didn't turn off", e);
     } finally {
@@ -221,8 +235,6 @@
 
   // ---- Engine ----
   let clock = $derived(readClock(desk));
-  let devices = $derived(clockDevices(desk));
-  let deviceFor = $state("");
   let runningBlock = $derived(typeof (desk as { block?: unknown } | null)?.block === "number" ? ((desk as { block: number }).block) : null);
   let blockChoice = $state<string>("");
   let wantedBlock = $derived(Number(blockChoice || status?.block || 64));
@@ -239,12 +251,24 @@
       busy = false;
     }
   }
-  function pickClock(c: ClockChoice) {
-    const cmd = clockCmd(c, c === "device" ? deviceFor || clock.device || devices[0] : undefined);
-    if (!cmd) return toasts.push("warning", "No IDN device feeds the desk to follow: route one first.");
-    void run([cmd], "The clock didn't change");
+  let limiter = $derived(status?.outputLimiter ?? { on: false, ceilingDb: -1 });
+  let netWait = $derived(readNetWait(desk));
+  let tooShort = $derived(shortWaitText(shortWaits(desk)));
+  let loads = $derived(pluginLoads(desk));
+  let heavyOnes = $derived(heaviest(loads, session.deskView));
+  let allPlugins = $derived(totalLoad(desk));
+  // The network's and the plugins' figures change without an event: read again while they show.
+  $effect(() => {
+    if (section !== "engine") return;
+    const t = setInterval(() => void session.reread(), LOAD_POLL_MS);
+    return () => clearInterval(t);
+  });
+  /** A number field's change: sent unless it is empty; the field then shows what the desk has. */
+  async function numberChange(ev: Event, now: () => number, send: (v: number) => CantorCommand, what: string) {
+    const input = ev.currentTarget as HTMLInputElement;
+    if (input.value.trim() !== "" && Number.isFinite(input.valueAsNumber)) await run([send(input.valueAsNumber)], what);
+    input.value = String(now());
   }
-
   onMount(() => {
     void loadSources();
     const t = setInterval(() => section === "io" && void loadSources(), 5000);
@@ -567,24 +591,8 @@
       <div class="cols">
         <div class="card">
           <h3>Clock</h3>
-          <Segmented label="The clock the desk follows" value={clock.chosen} onchange={(v) => pickClock(v)} options={CLOCKS.map((c) => ({ value: c.value, label: c.label }))} />
-          <p class="meta">{CLOCKS.find((c) => c.value === clock.chosen)?.hint}</p>
-          {#if clock.chosen === "device"}
-            <label class="row">
-              <span>Device</span>
-              <Select
-                label="Device the clock follows"
-                value={clock.device || deviceFor || devices[0] || ""}
-                disabled={readOnly || busy || !devices.length}
-                options={(devices.length ? devices : [clock.device]).filter((d) => d).map((d) => ({ value: d, label: d }))}
-                onchange={(v) => {
-                  deviceFor = v;
-                  if (clock.chosen === "device") pickClock("device");
-                }}
-              />
-            </label>
-          {/if}
-          <p class="meta" data-testid="clock-now">Following now: {clock.source || "—"}{clock.ppm !== null ? ` · ${clock.ppm.toFixed(1)} ppm` : ""}</p>
+          <p data-testid="clock-now">{clock.text}</p>
+          {#if clock.hint}<p class="meta">{clock.hint}</p>{/if}
         </div>
         <div class="card">
           <h3>Block size</h3>
@@ -605,11 +613,102 @@
           </div>
           <p class="meta">The desk stops for a moment while it starts again: do it outside a service.</p>
         </div>
+        <div class="card" data-testid="output-limiter">
+          <h3>Output limiter</h3>
+          <Switch
+            label="Limit the outputs"
+            showLabel
+            checked={limiter.on}
+            disabled={readOnly || busy}
+            onchange={(on) => void run([outputLimiterCmd({ on })], "The output limiter didn't change")}
+            data-testid="limiter-on"
+          />
+          {#if limiter.on}
+            <label class="row">
+              <span>Never louder than</span>
+              <input
+                class="field num"
+                type="number"
+                min={LIMITER_MIN_DB}
+                max="0"
+                step="0.5"
+                value={limiter.ceilingDb}
+                disabled={readOnly || busy}
+                aria-label="Output limiter ceiling, dBFS"
+                data-testid="limiter-ceiling"
+                onchange={(ev) => void numberChange(ev, () => limiter.ceilingDb, (ceilingDb) => outputLimiterCmd({ ceilingDb }), "The output limiter didn't change")}
+              />
+              <span>dBFS</span>
+            </label>
+          {/if}
+          <p class="meta">Stops the outputs from clipping, and makes every output 1 ms later.</p>
+        </div>
+        <div class="card" data-testid="net-wait">
+          <h3>Wait for the network</h3>
+          <Segmented
+            label="Wait for the network"
+            size="sm"
+            value={netWait.mode}
+            options={[
+              { value: "auto", label: "Never lose sound", disabled: readOnly || busy },
+              { value: "ceiling", label: "Never later than", disabled: readOnly || busy },
+              ...(netWait.mode === "fixed" ? [{ value: "fixed" as const, label: `Always ${netWait.ms} ms`, disabled: true }] : []),
+            ]}
+            onchange={(v) => v !== "fixed" && void run([netWaitCmd(v)], "The wait for the network didn't change")}
+          />
+          {#if netWait.mode === "ceiling"}
+            <label class="row">
+              <span>Wait at most</span>
+              <input
+                class="field num"
+                type="number"
+                min="0"
+                max={NET_WAIT_MAX_MS}
+                step="1"
+                value={netWait.ms}
+                disabled={readOnly || busy}
+                aria-label="Longest wait for the network, ms"
+                data-testid="net-wait-ms"
+                onchange={(ev) => void numberChange(ev, () => netWait.ms, (ms) => netWaitCmd("ceiling", ms), "The wait for the network didn't change")}
+              />
+              <span>ms</span>
+            </label>
+          {/if}
+          {#if tooShort}<p class="err" role="status" data-testid="net-wait-short">{tooShort}</p>{/if}
+          <p class="meta">
+            {#if netWait.mode === "auto"}
+              The desk waits as long as each source on the network needs.
+            {:else if netWait.mode === "ceiling"}
+              The desk waits no longer than this, even when a source needs more: its sound may then drop out.
+            {:else}
+              The desk always waits this long. It was set outside Vesper.
+            {/if}
+          </p>
+        </div>
+        <div class="card" data-testid="plugins-load">
+          <h3>Plugins</h3>
+          {#if allPlugins === null && !heavyOnes.length}
+            <p class="meta">No plugins on the desk.</p>
+          {:else}
+            {#if allPlugins !== null}<p data-testid="plugins-total">All plugins together: {pctText(allPlugins)}</p>{/if}
+            {#if heavyOnes.length}
+              <ul class="list compact" aria-label="The heaviest plugins">
+                {#each heavyOnes as p (`${p.strip}/${p.index}`)}
+                  <li title={loadTitle(p)}>
+                    <span class="grow"><span class="nm">{p.name}</span> · {p.where}</span>
+                    <span class="load" class:heavy={p.heavy}>{pctText(p.pct)}</span>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+            <p class="meta">How much of the time for each block of sound they take. A bigger block size gives them more.</p>
+          {/if}
+        </div>
         <div class="card">
           <h3>Sound desk</h3>
           <p class="meta">The desk runs inside this Vesper server. Turned off, it stops mixing: everything that plays through it goes silent. Its channels, routing and snapshots are kept for when it is turned on again.</p>
           <div class="addrow end">
-            <Button size="sm" variant="danger" disabled={readOnly || busy} onclick={() => (turningOff = true)} data-testid="desk-off">Turn the desk off…</Button>
+            <Button size="sm" variant="danger" disabled={readOnly || busy} onclick={() => void turnOff()} data-testid="desk-off">Turn the desk off…</Button>
           </div>
         </div>
       </div>
@@ -618,14 +717,8 @@
   {/if}
 </section>
 
-{#if turningOff}
-  <Dialog title="Turn the sound desk off?" onclose={() => (turningOff = false)} width={440}>
-    <p>The desk on {session.server?.name ?? "this server"} stops now: everything that plays through it goes silent for everyone. Its settings are kept, and an admin can turn it on again from this app.</p>
-    {#snippet footer()}
-      <Button onclick={() => (turningOff = false)}>Cancel</Button>
-      <Button variant="danger" onclick={() => void turnOff()} data-testid="desk-off-confirm">Turn off</Button>
-    {/snippet}
-  </Dialog>
+{#if question}
+  {#key question}<ServiceQuestionDialog q={question.q} onanswer={question.answer} />{/key}
 {/if}
 
 <style>
@@ -830,6 +923,14 @@
   .err {
     color: var(--danger-text);
     font-size: 12px;
+  }
+  .load {
+    font-variant-numeric: tabular-nums;
+    color: var(--text-meta);
+  }
+  .load.heavy {
+    color: var(--danger-text);
+    font-weight: 700;
   }
   .names {
     display: grid;

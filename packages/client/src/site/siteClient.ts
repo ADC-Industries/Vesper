@@ -46,6 +46,11 @@ import type {
   RemoteAccess,
   RemoteAccessSettings,
   RestartDevice,
+  RestartService,
+  MachineFaults,
+  ServerServices,
+  ServiceId,
+  SetService,
   SetDeviceRelay,
   SiteApiKey,
   SiteAuditEntry,
@@ -60,8 +65,10 @@ import type {
   SiteUser,
 } from "$protocol";
 import type { RestClient } from "../rest";
+import { SERVICE_CHANGE_MS } from "../services";
 
 const enc = encodeURIComponent;
+const servicesPath = (fp: string | null) => (fp ? `/site/devices/${enc(fp)}/services` : "/server/services");
 
 export class SiteClient {
   constructor(readonly rest: RestClient) {}
@@ -101,6 +108,17 @@ export class SiteClient {
   setLinkNeed = (body: SiteLinkNeedPut) => this.rest.request<SiteLinkNeed>("PUT", "/site/link-need", body);
   identify = (fp: string, body: IdentifyDevice = {}) => this.rest.request<void>("POST", `/site/devices/${enc(fp)}/identify`, body);
   restart = (fp: string, body: RestartDevice) => this.rest.request<void>("POST", `/site/devices/${enc(fp)}/restart`, body);
+  /** What is wrong on a Vesper server's machine now (null: on the server asked). */
+  faults = (fp: string | null) => this.rest.get<MachineFaults>(fp ? `/site/devices/${enc(fp)}/faults` : "/server/faults");
+  /** The services of a Vesper server of the site (null: of the server asked, one without an IDN
+   *  Node). Out of reach: what it last said, `reachable: false`. */
+  services = (fp: string | null) => this.rest.get<ServerServices>(servicesPath(fp));
+  /** Turns one on or off (admins; `409 liveShow` while it is in use, without `confirm`). */
+  setService = (fp: string | null, id: ServiceId, body: SetService) =>
+    this.rest.request<ServerServices>("PUT", `${servicesPath(fp)}/${id}`, body, undefined, { timeoutMs: SERVICE_CHANGE_MS });
+  /** Restarts one (admins; the same `409 liveShow`). */
+  restartService = (fp: string | null, id: ServiceId, body: RestartService) =>
+    this.rest.request<ServerServices>("POST", `${servicesPath(fp)}/${id}/restart`, body, undefined, { timeoutMs: SERVICE_CHANGE_MS });
   /** Marks the machine a pairing relay, or not (admins). */
   setRelay = (fp: string, body: SetDeviceRelay) => this.rest.request<void>("POST", `/site/devices/${enc(fp)}/relay`, body);
   /** Asks the machine for a new log snapshot. */

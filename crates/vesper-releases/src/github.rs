@@ -551,12 +551,15 @@ impl GitHub {
     /// A release's manifest, or `None` when the release has none or it can't be read (a
     /// release made by hand, an asset removed): such a release offers nothing, and the search
     /// goes on with older ones. Errors only when GitHub can't be asked (offline, the rate
-    /// limit, GitHub's own failure): then an older release must not be picked instead.
+    /// limit, GitHub's own failure, [`GitHub::cancel`]): then an older release must not be
+    /// picked instead.
     pub fn usable_manifest(&self, r: &Release) -> Result<Option<Manifest>, CheckError> {
         match self.manifest(r) {
             Ok(m) => Ok(Some(m)),
             Err(e @ (CheckError::Offline(_) | CheckError::RateLimited { .. })) => Err(e),
             Err(CheckError::Http(s, m)) if s >= 500 => Err(CheckError::Http(s, m)),
+            // (Stopped: nothing is wrong with this release, nor with the older ones.)
+            Err(e) if self.cancelled.load(Ordering::SeqCst) => Err(e),
             Err(e) => {
                 tracing::warn!("{}: skipped ({e})", r.tag);
                 Ok(None)

@@ -311,6 +311,10 @@ The owner's simple stream mix (Cantor's full mixer comes later). Server:
 - **A/V sync:** the engine's stems are lined up with the program by the engine. Vesper's sound
   goes in as it arrives (20–150 ms queue): a Vesper screen fed into a scene (`Source::Feed`) and
   its sound aren't lined up beyond that. Not measured.
+- **Output limiter:** the engine's last stage (`Switcher::last_stage`) on the sound of Transept's
+  own outputs is on by default there; Vesper has it off until an admin turns it on in Config ▸
+  Stream sound (`outputLimiter`, kept with the mix). It isn't on the way to the streams and
+  recordings, whose mix is Vesper's own.
 - **Left for Cantor:** EQ, dynamics, pan, a per-source delay (the engine has `audio_offset` per
   input and the stream's `delay_ms`), denoise (`audio_denoise`), the desk's routed mix
   (`AudioSource::Routed`, `take_feed`), the program's follow-cut sound (`FollowProgram`) as a

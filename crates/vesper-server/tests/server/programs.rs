@@ -108,7 +108,9 @@ impl Vesper {
             }
         } else {
             v.until("every program runs", 60, |p| {
-                p.iter().all(|p| p["state"] == "running")
+                // (Cantor's isn't needed until it is turned on.)
+                p.iter()
+                    .all(|p| p["state"] == "running" || p["state"] == "off")
             })
             .await;
         }
@@ -451,9 +453,17 @@ async fn the_control_program_killed_the_node_goes_on_and_is_taken_up_again() {
     );
 }
 
+/// A new server's data with Cantor turned on: it starts with its desk program.
+pub(crate) fn with_cantor(tag: &str) -> Fixture {
+    let fx = fixture(tag);
+    std::fs::create_dir_all(fx.dir.join("machine")).unwrap();
+    std::fs::write(fx.dir.join("machine/cantor.json"), r#"{"enabled": true}"#).unwrap();
+    fx
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_ends_the_programs_in_order_and_the_log_names_them() {
-    let mut v = Vesper::start("prog-stop").await;
+    let mut v = Vesper::start_in(with_cantor("prog-stop"), "prog-stop", &[]).await;
     let starter = v.starter.id() as i32;
     let all = below(starter);
     let programs = v.programs().await;
@@ -462,8 +472,7 @@ async fn a_stop_ends_the_programs_in_order_and_the_log_names_them() {
             .iter()
             .all(|r| pid_of(&programs, r).is_some_and(|p| all.contains(&p)))
     );
-    // The log the API gives has every program's lines (the desk's first one, Cantor off, is
-    // that it found control).
+    // The log the API gives has every program's lines.
     let end = Instant::now() + Duration::from_secs(5);
     loop {
         let log = get_json(v.addr, "/api/v1/server/log").await["text"].clone();

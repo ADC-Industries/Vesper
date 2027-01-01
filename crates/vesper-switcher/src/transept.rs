@@ -1316,6 +1316,10 @@ impl Transept {
         };
         match Switcher::start(cfg) {
             Ok(sw) => {
+                let limiter = lock(&self.inner).doc.stream_mix.output_limiter;
+                if let Err(e) = sound::limit_outputs(&sw, &limiter) {
+                    tracing::warn!("Transept: the output limiter couldn't be set: {e}");
+                }
                 let waits = sw.waits_for_node();
                 if waits {
                     tracing::warn!(

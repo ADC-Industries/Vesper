@@ -140,6 +140,11 @@ pub async fn check(app: &AppState, id: model::PlaylistId) -> Result<ReadyCheck, 
     let machine = blocking(move || {
         let mut found = if sh.display.is_there() {
             output_findings(&screens)
+        } else if sh.display.is_off() {
+            vec![problem(
+                ReadyArea::Outputs,
+                "Screens is turned off on this server: turn it on in Vesper Site Manager.",
+            )]
         } else {
             // (What was last known of the outputs says nothing now.)
             vec![problem(

@@ -7,4 +7,9 @@ export type PutTransept = {
 /**
  * Run the engine in this server.
  */
-enabled: boolean, };
+enabled: boolean, 
+/**
+ * Turn it off although it is in use (else `409 liveShow`, as
+ * [`crate::SetService::confirm`]).
+ */
+confirm?: boolean, };

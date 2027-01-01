@@ -35,7 +35,7 @@ export class DisplaysState {
       this.state = s;
       this.problem = null;
     } catch (e) {
-      if (this.host.rest() === rest) this.problem = errorText(e);
+      if (this.host.rest() === rest && !this.site.quiet) this.problem = errorText(e);
     }
   }
 

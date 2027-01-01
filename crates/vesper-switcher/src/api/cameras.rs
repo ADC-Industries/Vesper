@@ -8,7 +8,7 @@
 //! | Route | |
 //! |---|---|
 //! | `GET  /transept` | `TranseptStatus`: the setting, the engine, every camera with its status |
-//! | `PUT  /transept` | `PutTransept {enabled}` (admins): saved, the engine started or stopped → `TranseptStatus` |
+//! | `PUT  /transept` | `PutTransept {enabled, confirm?}` (admins): saved, the engine started or stopped → `TranseptStatus` |
 //! | `POST /transept/restart` | (admins) the engine stopped and started again → `TranseptStatus`; `409` while off |
 //! | `GET/POST /transept/cameras` | `TranseptCameraEntry[]`; `PutTranseptCamera` (admins) → `201 TranseptCameraEntry` |
 //! | `GET/PUT/DELETE /transept/cameras/{id}` | one camera; `PutTranseptCamera`, whole (admins); delete (admins) → `204` |
@@ -68,8 +68,7 @@ async fn status(State(api): State<Api>) -> ApiResult<TranseptStatus> {
 
 async fn put_setting(State(api): State<Api>, body: Bytes) -> ApiResult<TranseptStatus> {
     let b: PutTransept = parse_body(&body)?;
-    api.run(move |s| s.transept.set_enabled(b.enabled, &s.transept.discovery()))
-        .await
+    api.run(move |s| s.set_enabled(b.enabled)).await
 }
 
 async fn restart(State(api): State<Api>) -> ApiResult<TranseptStatus> {

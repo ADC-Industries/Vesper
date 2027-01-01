@@ -10,6 +10,7 @@
 //! | `PATCH /transept/sound/sources/{id}` | `PatchTranseptSoundLevel` (operators) → `TranseptStreamMix`; `404` no such source |
 //! | `PATCH /transept/sound/master` | `PatchTranseptSoundLevel` without `solo` (operators) → `TranseptStreamMix` |
 //! | `PUT   /transept/sound/cantor-vertical-bus` | `PutTranseptCantorVerticalBus` (admins) → `TranseptStreamMix`; `400` not a desk bus |
+//! | `PUT   /transept/sound/output-limiter` | `OutputLimiter` (admins) → `TranseptStreamMix`; `400` a ceiling out of range |
 //! | `GET   /transept/sound/monitor` | WebSocket (operators, the video socket's sign-in): the monitor as binary `TranseptMonitorHeader` + 16-bit PCM chunks |
 //!
 //! While Vesper Cantor mixes the stream (`streamMix.cantor`), the strip's `PATCH`es move the
@@ -20,7 +21,7 @@ use super::*;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
-    PatchTranseptSoundLevel, PutTranseptCantorVerticalBus, PutTranseptSoundSources,
+    OutputLimiter, PatchTranseptSoundLevel, PutTranseptCantorVerticalBus, PutTranseptSoundSources,
     TranseptStreamMix,
 };
 use tokio::sync::broadcast::error::RecvError;
@@ -35,6 +36,7 @@ pub(super) fn routes() -> Router<Api> {
             "/transept/sound/cantor-vertical-bus",
             put(put_cantor_vertical_bus),
         )
+        .route("/transept/sound/output-limiter", put(put_output_limiter))
         .route("/transept/sound/monitor", get(monitor))
 }
 
@@ -63,6 +65,11 @@ async fn put_cantor_vertical_bus(
         Ok(s.transept.status().stream_mix)
     })
     .await
+}
+
+async fn put_output_limiter(State(api): State<Api>, body: Bytes) -> ApiResult<TranseptStreamMix> {
+    let b: OutputLimiter = parse_body(&body)?;
+    api.run(move |s| s.transept.set_output_limiter(b)).await
 }
 
 async fn patch_source(

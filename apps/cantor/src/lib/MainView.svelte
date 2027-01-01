@@ -9,6 +9,7 @@
   import Button from "@vesper/ui/Button.svelte";
   import { session } from "./session.svelte";
   import { adminPage, mainState } from "./logic";
+  import { SERVICES_PLACE } from "@vesper/client";
   import { ADMIN_APP } from "./config";
   import TopBar from "./TopBar.svelte";
   import ConsolePage from "./console/ConsolePage.svelte";
@@ -80,9 +81,9 @@
             <p>{session.server?.name} runs Vesper {session.server?.version}, which has no Cantor. Update the server, or connect to another one.</p>
             <div class="row"><Button onclick={() => session.disconnect()}>Choose another server</Button></div>
           {:else if view.kind === "off"}
-            <h1><Power size={20} aria-hidden="true" /> Cantor is off on this server</h1>
+            <h1><Power size={20} aria-hidden="true" /> Cantor is turned off on this server</h1>
             {#if view.canTurnOn}
-              <p>Turning it on starts the sound desk in {session.server?.name}. The mix runs there, whichever computer controls it.</p>
+              <p>Turning it on starts the sound desk in {session.server?.name}. The mix runs there, whichever computer controls it. An admin can also turn it on in {SERVICES_PLACE}.</p>
               {#if session.actionError}<p class="error" role="alert">{session.actionError}</p>{/if}
               <div class="row">
                 <Button onclick={() => session.disconnect()}>Choose another server</Button>
@@ -91,7 +92,7 @@
                 </Button>
               </div>
             {:else}
-              <p>A site admin turns Cantor on for {session.server?.name}, here or in {ADMIN_APP}. This page goes on by itself once they do.</p>
+              <p>A site admin turns it on for {session.server?.name}, here or in {SERVICES_PLACE}. This page goes on by itself once they do.</p>
               <div class="row"><Button onclick={() => session.disconnect()}>Choose another server</Button></div>
             {/if}
           {:else if view.kind === "notAllowed"}

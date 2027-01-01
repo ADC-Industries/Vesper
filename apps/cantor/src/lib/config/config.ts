@@ -9,7 +9,9 @@
 // - Monitoring & IEM: the talkback microphone's channel, which auxes are wedges, this PC's
 //   headphones output.
 // - Snapshots: what a recall takes and its default fade; the recall safes.
-// - Engine: the clock and the block size ("Apply & restart audio").
+// - Engine: the clock and the block size ("Apply & restart audio"), the output limiter (off until
+//   a person turns it on), how long the desk waits for sound from the network, and what the
+//   plugins cost (`../console/pluginLoad`).
 
 import type { CantorCommand, CantorLayer, CantorLayerStrip, CantorOscClient, CantorOscCount, CantorRecallScope, CantorSource, CantorSources, CantorSurfaces, PutCantorSurfaces } from "$protocol";
 
@@ -29,7 +31,7 @@ export const SECTIONS: { id: SectionId; label: string; hint: string }[] = [
   { id: "monitoring", label: "Monitoring & IEM", hint: "Talkback, wedges, headphones" },
   { id: "snapshots", label: "Snapshots", hint: "Recall scope, fade, safes" },
   { id: "surfaces", label: "Control surfaces", hint: "Mackie Control faders, OSC tablets" },
-  { id: "engine", label: "Engine", hint: "Clock, block size, the desk on or off" },
+  { id: "engine", label: "Engine", hint: "Clock, block size, limiter, network, plugins" },
 ];
 
 /** The section a URL hash names (`#config/routing`), else the first. */
@@ -404,55 +406,30 @@ export function scopeText(s: CantorRecallScope): string {
 
 // ---- Engine ----
 
-export type ClockChoice = "auto" | "card" | "site" | "own" | "device";
-
-export const CLOCKS: { value: ClockChoice; label: string; hint: string }[] = [
-  { value: "auto", label: "Auto", hint: "Its sound card, else the site's clock, else its own." },
-  { value: "card", label: "Sound card", hint: "The desk's sound card." },
-  { value: "site", label: "Site clock", hint: "The site's time: desks and devices on it share exact block edges." },
-  { value: "own", label: "Own", hint: "The desk's own timer." },
-  { value: "device", label: "A device", hint: "An IDN audio device the desk receives (a stage box)." },
-];
-
-/** The engine's clock as the state says it. */
+/** The clock the desk goes by, as the state says it. Nobody chooses it: the site's clock leads,
+ *  else the input card, else the machine's own. */
 export interface ClockView {
-  chosen: ClockChoice;
-  /** What it follows now (`card`, `device`, `site`, `own`). */
-  source: string;
-  /** The device named to follow (`HOST (name)`), or "". */
-  device: string;
-  /** The followed card's or device's rate against its label, ppm. */
-  ppm: number | null;
+  text: string;
+  hint: string;
 }
 
 export function readClock(desk: unknown): ClockView {
-  const d = obj(desk);
-  const s = obj(d.settings);
-  const c = obj(d.clock);
-  const chosen = str(c.chosen) || str(s.clock) || "auto";
-  return {
-    chosen: (CLOCKS.some((x) => x.value === chosen) ? chosen : "auto") as ClockChoice,
-    source: str(c.source),
-    device: str(c.device) || str(s.clock_device),
-    ppm: typeof c.ppm === "number" && Number.isFinite(c.ppm) ? c.ppm : null,
-  };
-}
-
-/** The devices the clock can follow: the IDN transmitters feeding the desk. */
-export function clockDevices(desk: unknown): string[] {
-  const out = new Set<string>();
-  for (const x of arr(obj(desk).input_sources).map(obj)) {
-    const via = str(x.via);
-    // Not a phones' talkback (IDN Voice) channel: it has no steady clock.
-    if (via && (x.kind === "idn" || x.kind === undefined) && !/\(Voice\b/.test(via)) out.add(via);
+  const c = obj(obj(desk).clock);
+  // `source`: what paces the desk; `in_use`: the site's clock now, or as it was last heard.
+  if (c.in_use === "held") {
+    const s = typeof c.held_s === "number" && Number.isFinite(c.held_s) ? ` for ${Math.round(c.held_s)} s` : "";
+    return { text: `The site's clock, held${s}`, hint: "The IDN Node isn't giving the site's clock right now. The desk goes on by the last one it heard: nothing is interrupted." };
   }
-  return [...out].sort();
-}
-
-/** The `desk` command for a clock choice (a device needs its name). */
-export function clockCmd(choice: ClockChoice, device?: string): CantorCommand | null {
-  if (choice === "device") return device ? { cmd: "desk", body: { clock: "device", clock_device: device } } : null;
-  return { cmd: "desk", body: { clock: choice } };
+  switch (str(c.source)) {
+    case "site":
+      return { text: "The site's clock", hint: "Desks and devices on the site share it, so their sound lines up." };
+    case "card":
+      return { text: "The input sound card", hint: "There is no site clock now, so the desk follows its input card." };
+    case "own":
+      return { text: "This server's own clock", hint: "There is no site clock and no input card now." };
+    default:
+      return { text: "—", hint: "" };
+  }
 }
 
 /** The block sizes (protocol's `CANTOR_BLOCKS`) and what each costs, at 48 kHz. */
@@ -460,4 +437,61 @@ export const BLOCKS = [32, 64, 128, 256] as const;
 
 export function blockText(samples: number, rate = 48000): string {
   return `${samples} samples · ${((samples / rate) * 1000).toFixed(2)} ms`;
+}
+
+// ---- Engine: the output limiter ----
+
+/** The lowest ceiling of the output limiter, dBFS (protocol's `OUTPUT_LIMITER_MIN_DB`); the
+ *  highest is 0. */
+export const LIMITER_MIN_DB = -24;
+
+/** The `output_limiter` command: on or off, and its ceiling (kept in range, to 0.1 dB). */
+export function outputLimiterCmd(change: { on?: boolean; ceilingDb?: number }): CantorCommand {
+  const body: Record<string, unknown> = {};
+  if (change.on !== undefined) body.on = change.on;
+  if (change.ceilingDb !== undefined) body.ceiling_db = Math.min(0, Math.max(LIMITER_MIN_DB, Math.round(change.ceilingDb * 10) / 10));
+  return { cmd: "output_limiter", body };
+}
+
+// ---- Engine: the wait for the network ----
+
+/** How the desk waits for sound from the network. `auto`: as long as each source needs.
+ *  `ceiling`: the same, but never longer than `ms`. `fixed`: always `ms` (Vesper doesn't offer
+ *  it; a desk set so elsewhere is shown as it is). */
+export interface NetWait {
+  mode: "auto" | "ceiling" | "fixed";
+  ms: number;
+}
+
+/** What "Never later than" starts with, ms, and the most it takes. */
+export const NET_WAIT_START_MS = 20;
+export const NET_WAIT_MAX_MS = 1000;
+
+export function readNetWait(desk: unknown): NetWait {
+  const s = obj(obj(desk).settings);
+  const mode = s.net_wait === "ceiling" || s.net_wait === "fixed" ? s.net_wait : "auto";
+  return { mode, ms: num(s.net_wait_ms, NET_WAIT_START_MS) };
+}
+
+export function netWaitCmd(mode: "auto" | "ceiling", ms = NET_WAIT_START_MS): CantorCommand {
+  if (mode === "auto") return { cmd: "desk", body: { net_wait: "auto" } };
+  return { cmd: "desk", body: { net_wait: "ceiling", net_wait_ms: Math.min(NET_WAIT_MAX_MS, Math.max(0, Math.round(ms))) } };
+}
+
+/** The network sources that need a longer wait than the one set (`lanes`: `wait_needs_ms` over
+ *  `wait_set_ms`; the desk leaves both out while the wait is enough). */
+export function shortWaits(desk: unknown): { name: string; needsMs: number }[] {
+  return arr(obj(desk).lanes).flatMap((l) => {
+    const o = obj(l);
+    const needs = num(o.wait_needs_ms, 0);
+    if (needs <= num(o.wait_set_ms, Infinity)) return [];
+    return [{ name: str(o.tx) || str(o.feed) || "A source", needsMs: Math.ceil(needs) }];
+  });
+}
+
+/** The sources whose wait is too short, in one line (empty: none). */
+export function shortWaitText(short: readonly { name: string; needsMs: number }[]): string {
+  if (!short.length) return "";
+  const list = short.map((s) => `${s.name} needs ${s.needsMs} ms`);
+  return `Too short, so sound drops out: ${list.join(", ")}.`;
 }

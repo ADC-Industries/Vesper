@@ -12,6 +12,7 @@ import type { LiveSource } from "./LiveSource";
 import type { NoticeLevel } from "./NoticeLevel";
 import type { PresenceList } from "./PresenceList";
 import type { ServerHello } from "./ServerHello";
+import type { ServerServices } from "./ServerServices";
 import type { ShowState } from "./ShowState";
 import type { SiteEvent } from "./SiteEvent";
 import type { SitePart } from "./SitePart";
@@ -129,7 +130,11 @@ transept: TranseptStatus, } | { "type": "cantorChanged",
 /**
  * The status.
  */
-cantor: CantorStatus, } | { "type": "transeptStreamsChanged", 
+cantor: CantorStatus, } | { "type": "servicesChanged", 
+/**
+ * All of them, as `GET /api/v1/server/services` answers.
+ */
+services: ServerServices, } | { "type": "transeptStreamsChanged", 
 /**
  * The status.
  */

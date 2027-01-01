@@ -183,8 +183,9 @@ The app of whoever looks after the site: a desktop app, and the same pages in a 
 `http://<server>/admin/` (one version of the pages; the desktop-only parts are hidden there).
 
 - **Site:** an overview (what needs attention, each with a button to its page), first-time setup,
-  devices (health, version; identify, restart, logs, link test, remove; a display machine's
-  address, program and diagnostics), PCs waiting and paired, pairing codes, join requests, users,
+  devices (health, version; what is wrong on each now and which of its programs crashed in the
+  last hour, counted in the list, one with errors named in the overview; identify, restart, logs,
+  link test, remove; a display machine's address, program and diagnostics), PCs waiting and paired, pairing codes, join requests, users,
   security (name, access, admin password, audit, membership of another site).
 - **Library:** the Codex (storage, exports, which Vesper shows which Codex), collections (new,
   rename, colour, description, delete, restore, size on disk), settings backups, cloud backup.

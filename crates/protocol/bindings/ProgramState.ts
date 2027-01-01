@@ -3,4 +3,4 @@
 /**
  * How one of the server's programs is doing.
  */
-export type ProgramState = "starting" | "running" | "down" | "stopping";
+export type ProgramState = "starting" | "running" | "down" | "stopping" | "off";

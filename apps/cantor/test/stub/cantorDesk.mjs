@@ -99,6 +99,8 @@ export function newDesk() {
     monitor: bus("Headphones", { fader: -8 }),
     stream: bus("Stream"),
     solo_afl: false,
+    net_wait: "auto",
+    net_wait_ms: 20,
     automix: true,
     outputs: newPatch(),
     output_delay: Array(64).fill(0).map((_, i) => (i === 36 || i === 37 ? 35 : 0)),
@@ -113,8 +115,6 @@ export function newDesk() {
       { id: "drums", name: "Drums", master_db: 0, channels: { 1: { level_db: 0, pan: 0, mute: false, solo: false }, 2: { level_db: -4, pan: 0, mute: false, solo: false }, 9: { level_db: -10, pan: -0.4, mute: false, solo: false }, 13: { level_db: -6, pan: 0, mute: false, solo: false }, 19: { level_db: -12, pan: 0, mute: true, solo: false } } },
       { id: "keys", name: "Keys", master_db: -2, channels: { 1: { level_db: -14, pan: 0, mute: false, solo: false }, 10: { level_db: 0, pan: 0.3, mute: false, solo: false }, 13: { level_db: -3, pan: 0, mute: false, solo: false } } },
     ],
-    clock: "auto",
-    clock_device: "",
     block: 64,
   };
 }
@@ -170,8 +170,10 @@ export function siteSources(c) {
 
 /** Bus strip places as the engine numbers them (meters' `out` rows; desk outputs). */
 function strips(s) {
-  const out = s.channels.map((c, i) => ({ kind: "channel", index: i + 1, input: i + 1, label: c.name, meter: { ch: i } }));
-  const add = (kind, index, rows, outputs, gr) => out.push({ kind, index, meter: { bus_gr: gr, out: rows }, outputs });
+  const room = (x) => ({ learned: !!x?.denoise_print, learning: !!x?.learning });
+  const of = (kind, k) => ({ main: s.main, stream: s.stream, headphones: s.monitor, aux: s.aux[k - 1], group: s.groups[k - 1], matrix: s.matrix[k - 1], fx: s.fx[k - 1] })[kind];
+  const out = s.channels.map((c, i) => ({ kind: "channel", index: i + 1, input: i + 1, label: c.name, meter: { ch: i }, ...room(c) }));
+  const add = (kind, index, rows, outputs, gr) => out.push({ kind, index, meter: { bus_gr: gr, out: rows }, outputs, ...room(of(kind, index)) });
   add("main", 1, [0, 1], [1, 2], 0);
   for (let k = 1; k <= 16; k++) add("aux", k, [2 * k, 2 * k + 1], k <= 8 ? [2 * k + 1, 2 * k + 2] : [], k);
   for (let k = 1; k <= 8; k++) add("group", k, [34 + 2 * k, 35 + 2 * k], [19 + 2 * k, 20 + 2 * k], 16 + k);
@@ -184,6 +186,21 @@ function strips(s) {
 }
 
 /** The desk's state as `GET /api/v1/cantor` answers it. */
+/** The network sources the desk waits for: the booth's needs 11 ms, so a shorter wait is named. */
+function lanes(s) {
+  return [["STAGE-A (Stage box)", 4], ["STAGE-B (Stage box)", 5], ["BOOTH (Voice 1)", 11]].map(([tx, needs]) => {
+    const ms = s.net_wait === "fixed" ? s.net_wait_ms : s.net_wait === "ceiling" ? Math.min(needs, s.net_wait_ms) : needs;
+    return { tx, net_ms: ms, net_learned_ms: needs, ...(ms < needs ? { wait_set_ms: ms, wait_needs_ms: needs } : {}) };
+  });
+}
+
+/** What the plugins cost (one block is 1333 µs at 64 samples): the first of a chain is heavy. */
+function pluginStrips(s) {
+  const cost = (p, i) => ({ index: i, name: p.name, block_us: p.bypass ? 0 : i === 0 ? 460 : 60, block_worst_us: p.bypass ? 0 : i === 0 ? 910 : 140, over_share: i === 0 ? 2 : 0 });
+  const of = (list, kind) => list.flatMap((x, i) => ((x.inserts ?? []).length ? [{ strip: `${kind} ${i + 1}`, late_blocks: 0, plugins: x.inserts.map(cost) }] : []));
+  return [...of(s.channels, "channel"), ...of(s.fx, "fx")];
+}
+
 export function deskState(c) {
   const s = c.desk;
   const inputs = s.channels.map((_, i) => ({
@@ -211,7 +228,7 @@ export function deskState(c) {
       e4: [L("Hearing loop amp", "sound_card")],
       e5: [L("Livestream PC", "program"), L("Transept", "switcher")],
     },
-    clock: { source: s.clock === "auto" ? "site" : s.clock, chosen: s.clock, device: s.clock_device || null, ppm: s.clock === "device" ? 2.4 : null },
+    clock: { source: "site", in_use: "site", held_s: null },
     strips: strips(s),
     active: s.channels.map((ch) => ch.shown !== false),
     snapshot: c.activeSnapshot ? { name: c.activeSnapshot, changed: !!c.changed } : null,
@@ -223,6 +240,9 @@ export function deskState(c) {
     ],
     any_solo: s.channels.some((ch) => ch.solo),
     dsp_load_pct: 31,
+    lanes: lanes(s),
+    plugins: { strips: pluginStrips(s) },
+    plugins_load_pct: pluginStrips(s).length ? (pluginStrips(s).flatMap((x) => x.plugins).reduce((t, p) => t + p.block_us, 0) / (((c.runningBlock ?? 64) / 48000) * 1e6)) * 100 : null,
     latency_ms: 1.33,
     latency: { total_ms: 6.7, measured: null },
     block: c.runningBlock ?? 64,
@@ -296,6 +316,8 @@ export function applyCommands(c, commands) {
         for (const ch of s.channels) ch.solo = false;
         break;
       case "desk":
+        for (const key of ["last_stage", "record_buffer_s"]) if (key in b) throw new Error(`command ${i + 1} (desk): ${key} isn't offered`);
+        if (("net_wait" in b || "net_wait_ms" in b) && c.role !== "admin") throw Object.assign(new Error(`command ${i + 1} (desk): for the site's admins`), { status: 403 });
         merge(s, b);
         break;
       case "output":
@@ -347,6 +369,12 @@ export function applyCommands(c, commands) {
       case "layers":
         if (c.role !== "admin") throw Object.assign(new Error(`command ${i + 1} (layers): for the site's admins`), { status: 403 });
         c.layers = b.layers;
+        c.configVersion = (c.configVersion ?? 0) + 1;
+        break;
+      case "output_limiter":
+        if (c.role !== "admin") throw Object.assign(new Error(`command ${i + 1} (output_limiter): for the site's admins`), { status: 403 });
+        if (b.ceiling_db !== undefined && !(b.ceiling_db >= -24 && b.ceiling_db <= 0)) throw new Error(`command ${i + 1} (output_limiter): the ceiling is -24 to 0 dBFS`);
+        c.outputLimiter = { on: b.on ?? c.outputLimiter.on, ceilingDb: b.ceiling_db ?? c.outputLimiter.ceilingDb };
         c.configVersion = (c.configVersion ?? 0) + 1;
         break;
       case "recall_defaults":
@@ -418,6 +446,13 @@ export function applyCommands(c, commands) {
         else if (b.op === "remove") list.splice(b.index, 1);
         else if (b.op === "bypass") list[b.index].bypass = !!b.on;
         else if (b.op === "move") list.splice(b.to, 0, ...list.splice(b.index, 1));
+        break;
+      }
+      case "denoise_learn": {
+        const strip = b.channel ? s.channels[b.channel - 1] : b.group ? s.groups[b.group - 1] : b.matrix ? s.matrix[b.matrix - 1] : b.fx ? s.fx[b.fx - 1] : busOf();
+        if (!strip?.denoise || strip.denoise_kind !== "low_delay") throw new Error(`command ${i + 1} (denoise_learn): switch the strip's low-delay noise suppression on first`);
+        strip.learning = b.step === "start";
+        if (b.step !== "start") strip.denoise_print = b.step === "stop" ? "00ff" : "";
         break;
       }
       case "plugin_set":

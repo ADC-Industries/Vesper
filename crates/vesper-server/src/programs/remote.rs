@@ -27,7 +27,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::watch;
 use vesper_codex::link_stream::{LINK_PEER_KIND, LinkDuplex, LinkOpening};
-use vesper_idn_host::{Hosting, StreamClass};
+use vesper_idn_host::{Fault, Hosting, StreamClass};
 use vesper_programs::local::{CallError, Client, Heard, Stream};
 
 /// How long the Node may take for something it does by itself.
@@ -342,6 +342,13 @@ impl OwnNode for RemoteNode {
         // (Until the Node said otherwise there is to be one: nothing goes out unencrypted.)
         let k = self.known.borrow();
         !self.off && k.last.as_ref().is_none_or(|n| n.state.awaited)
+    }
+
+    fn faults(&self) -> Vec<Fault> {
+        let said = wait(&self.rt, self.client.call("/node/faults", None, ASK));
+        said.ok()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default()
     }
 
     fn starts(&self) -> u64 {

@@ -37,7 +37,8 @@ The protocol is in `crates/protocol/README.md`, "Cantor".
   flow itself is built server-side.
 - **Snapshot fades:** the engine takes a fade per recall (0–10 s, default 0.2 s) but keeps none
   per snapshot, so Vesper keeps each snapshot's fade and passes it on recall.
-- **Clock:** Auto / Sound card / Site clock / Own / a named IDN device.
+- **Clock:** shown, not chosen (since IDN 0.4.58): the site's clock, else the input card, else
+  the server's own.
 - **FX** are included; the global FX rack and the per-channel FX tab come last (see below).
 
 ## Engine core in the server (done in this lane)
@@ -307,7 +308,10 @@ Wave 3
   (the talkback mic's channel, the wedges, this PC's headphones output where the browser can
   choose one), Snapshots (what a recall naming nothing takes and its default fade,
   `recall_defaults`; the recall safes), Engine (the clock, Auto / Sound card / Site clock / Own
-  / a device feeding the desk; the block size, `PUT /cantor {block}`: Apply & restart audio).
+  / a device feeding the desk; the block size, `PUT /cantor {block}`: Apply & restart audio;
+  the output limiter, `output_limiter`, off until turned on; how long to wait for the network, "Never lose sound" or
+  "Never later than" some ms, with the sources that need more; the plugins' load and the five
+  heaviest, which the plugin chains show too, each beside its name).
   Admins change; operators see (Identify is theirs too). Loudness: IDN measures LUFS per bus
   strip (main and the stream bus always, another bus once its `loudness` is on: U7), none per
   output endpoint (not planned), so outputs show their level, and LUFS where they carry a

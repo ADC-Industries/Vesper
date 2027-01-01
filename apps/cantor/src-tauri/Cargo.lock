@@ -515,10 +515,11 @@ dependencies = [
 
 [[package]]
 name = "cantor"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "idn-audio",
  "idn-open-protocol",
+ "idn-sound",
  "protocol",
  "serde",
  "serde_json",
@@ -731,13 +732,13 @@ dependencies = [
 [[package]]
 name = "cpal"
 version = "0.18.2"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.57-Beta92#33673ca2f3b14ffb248dfbb6412059b0a67840b1"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.59-Beta94#f3d4aa94dfc81ef75fef6a3b5f21976efa445e75"
 dependencies = [
  "alsa",
  "block2",
  "coreaudio-rs",
  "dasp_sample",
- "jni 0.22.4",
+ "jni 0.22.5",
  "js-sys",
  "libc",
  "mach2",
@@ -2103,8 +2104,8 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "idn-asio-abi"
-version = "0.4.57"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.57-Beta92#33673ca2f3b14ffb248dfbb6412059b0a67840b1"
+version = "0.4.59"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.59-Beta94#f3d4aa94dfc81ef75fef6a3b5f21976efa445e75"
 dependencies = [
  "idn-common",
  "libc",
@@ -2113,14 +2114,16 @@ dependencies = [
 
 [[package]]
 name = "idn-audio"
-version = "0.4.57"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.57-Beta92#33673ca2f3b14ffb248dfbb6412059b0a67840b1"
+version = "0.4.59"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.59-Beta94#f3d4aa94dfc81ef75fef6a3b5f21976efa445e75"
 dependencies = [
  "cpal",
  "idn-asio-abi",
  "idn-common",
  "idn-dsp",
  "idn-open-protocol",
+ "idn-sound",
+ "ndk",
  "serde_json",
  "wasapi",
  "windows",
@@ -2129,8 +2132,8 @@ dependencies = [
 
 [[package]]
 name = "idn-common"
-version = "0.4.57"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.57-Beta92#33673ca2f3b14ffb248dfbb6412059b0a67840b1"
+version = "0.4.59"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.59-Beta94#f3d4aa94dfc81ef75fef6a3b5f21976efa445e75"
 dependencies = [
  "libc",
  "serde",
@@ -2141,8 +2144,8 @@ dependencies = [
 
 [[package]]
 name = "idn-dsp"
-version = "0.4.57"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.57-Beta92#33673ca2f3b14ffb248dfbb6412059b0a67840b1"
+version = "0.4.59"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.59-Beta94#f3d4aa94dfc81ef75fef6a3b5f21976efa445e75"
 dependencies = [
  "idn-open-protocol",
  "nnnoiseless",
@@ -2150,8 +2153,8 @@ dependencies = [
 
 [[package]]
 name = "idn-open-protocol"
-version = "0.4.57"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.57-Beta92#33673ca2f3b14ffb248dfbb6412059b0a67840b1"
+version = "0.4.59"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.59-Beta94#f3d4aa94dfc81ef75fef6a3b5f21976efa445e75"
 dependencies = [
  "argon2",
  "bytes",
@@ -2159,6 +2162,7 @@ dependencies = [
  "idn-common",
  "idn-pin",
  "idn-release-file",
+ "idn-sound",
  "libc",
  "quinn",
  "quinn-proto",
@@ -2184,8 +2188,8 @@ dependencies = [
 
 [[package]]
 name = "idn-pin"
-version = "0.4.57"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.57-Beta92#33673ca2f3b14ffb248dfbb6412059b0a67840b1"
+version = "0.4.59"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.59-Beta94#f3d4aa94dfc81ef75fef6a3b5f21976efa445e75"
 dependencies = [
  "ring",
  "rustls",
@@ -2193,8 +2197,8 @@ dependencies = [
 
 [[package]]
 name = "idn-release-file"
-version = "0.4.57"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.57-Beta92#33673ca2f3b14ffb248dfbb6412059b0a67840b1"
+version = "0.4.59"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.59-Beta94#f3d4aa94dfc81ef75fef6a3b5f21976efa445e75"
 dependencies = [
  "argon2",
  "idn-common",
@@ -2202,6 +2206,11 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
 ]
+
+[[package]]
+name = "idn-sound"
+version = "0.4.59"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.59-Beta94#f3d4aa94dfc81ef75fef6a3b5f21976efa445e75"
 
 [[package]]
 name = "idna"
@@ -2373,32 +2382,31 @@ dependencies = [
 
 [[package]]
 name = "jni"
-version = "0.22.4"
+version = "0.22.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5efd9a482cf3a427f00d6b35f14332adc7902ce91efb778580e180ff90fa3498"
+checksum = "4248e6ad2d64f22d2571c2797765524dd5b54edb4fa77179bdee2130d85baf34"
 dependencies = [
+ "android_system_properties",
  "cfg-if",
- "combine",
  "jni-macros",
  "jni-sys 0.4.1",
  "log",
  "simd_cesu8",
  "thiserror 2.0.21",
- "walkdir",
- "windows-link 0.2.1",
+ "windows-link 0.100.0",
 ]
 
 [[package]]
 name = "jni-macros"
-version = "0.22.4"
+version = "0.22.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a00109accc170f0bdb141fed3e393c565b6f5e072365c3bd58f5b062591560a3"
+checksum = "672258ce91341391d5c8d2cea722d54890592df5f63c388d8316d01814fb38f9"
 dependencies = [
  "proc-macro2",
  "quote",
  "rustc_version",
  "simd_cesu8",
- "syn 2.0.119",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -3506,7 +3514,7 @@ dependencies = [
 [[package]]
 name = "quinn-proto"
 version = "0.11.19"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.57-Beta92#33673ca2f3b14ffb248dfbb6412059b0a67840b1"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.59-Beta94#f3d4aa94dfc81ef75fef6a3b5f21976efa445e75"
 dependencies = [
  "bytes",
  "getrandom 0.4.3",
@@ -3748,7 +3756,7 @@ dependencies = [
 [[package]]
 name = "rubato"
 version = "0.16.2"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.57-Beta92#33673ca2f3b14ffb248dfbb6412059b0a67840b1"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.59-Beta94#f3d4aa94dfc81ef75fef6a3b5f21976efa445e75"
 dependencies = [
  "num-integer",
  "num-traits",
@@ -4294,7 +4302,7 @@ checksum = "ff7589a1859b09232522bb9edf076ca7fcf14ded96685d3fa629db73023ffbb7"
 [[package]]
 name = "statime"
 version = "0.4.0"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.57-Beta92#33673ca2f3b14ffb248dfbb6412059b0a67840b1"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.59-Beta94#f3d4aa94dfc81ef75fef6a3b5f21976efa445e75"
 dependencies = [
  "arrayvec",
  "az",
@@ -5584,6 +5592,12 @@ name = "windows-link"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+
+[[package]]
+name = "windows-link"
+version = "0.100.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b39de7c7fe78858b0144c50c3fc000bab3be17d5e9b85b1053871693c7f7415"
 
 [[package]]
 name = "windows-link"

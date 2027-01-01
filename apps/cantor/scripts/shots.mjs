@@ -223,6 +223,47 @@ await step("config engine block", async () => {
   await sleep(300);
 });
 await shot("config-engine-128");
+await step("config engine: the limiter on, a wait too short", async () => {
+  await page.getByTestId("limiter-on").click();
+  await page.getByTestId("limiter-ceiling").fill("-3");
+  await page.getByTestId("limiter-ceiling").press("Enter");
+  await page.getByTestId("net-wait").getByRole("radio", { name: "Never later than" }).click();
+  await page.getByTestId("net-wait-ms").fill("5");
+  await page.getByTestId("net-wait-ms").press("Enter");
+  await page.getByTestId("net-wait-short").getByText("BOOTH (Voice 1) needs 11 ms").waitFor({ timeout: 3000 });
+  await page.getByTestId("plugins-load").getByText("Example Comp").waitFor({ timeout: 3000 });
+  await sleep(300);
+});
+await shot("config-engine-limiter-wait");
+// Turning Cantor off: who uses it, then what stops; cancelled, then done.
+const desk = page.getByTestId("service-question");
+const deskOff = async () => {
+  await page.getByTestId("config-engine").click();
+  await page.getByTestId("desk-off").click();
+  await page.locator('[data-step="inUse"]').waitFor({ timeout: 3000 });
+};
+await open({}, "#config", 1000);
+await step("config: turn Cantor off, who uses it", async () => {
+  await deskOff();
+  const focused = await page.evaluate(() => document.activeElement?.textContent?.trim());
+  if (focused !== "Cancel") throw new Error(`the focus is on "${focused}", not Cancel`);
+});
+await shot("config-desk-off-1-in-use");
+await step("config: turn Cantor off, what stops", async () => {
+  await page.getByTestId("service-yes").click();
+  await page.locator('[data-step="last"]').waitFor({ timeout: 3000 });
+});
+await shot("config-desk-off-2-last");
+await step("config: turn Cantor off, cancelled, then done", async () => {
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await desk.waitFor({ state: "detached", timeout: 3000 });
+  if (await page.getByTestId("state-off").count()) throw new Error("cancelled, but Cantor is off");
+  await deskOff();
+  await page.getByTestId("service-yes").click();
+  await page.locator('[data-step="last"]').waitFor({ timeout: 3000 });
+  await page.getByTestId("service-yes").click();
+  await page.getByTestId("state-off").waitFor({ timeout: 3000 });
+});
 await open({ role: "operator", access: "operatorPcs" }, "#config", 1000);
 await step("config (operator)", () => page.getByTestId("config-readonly").waitFor({ timeout: 3000 }));
 await shot("config-operator");
@@ -483,6 +524,12 @@ await shot("alert-plugin-failed");
 await open({ record: recNow, problems: [{ kind: "recordingTrouble", recording: recNow.folder, error: "Input/output error (os error 5)" }] }, "#console", 1000);
 await step("recording trouble", () => page.getByTestId("alert-trouble").waitFor({ timeout: 3000 }));
 await shot("alert-recording-trouble");
+await open({ record: recNow, problems: [{ kind: "recordingLate", recording: recNow.folder }] }, "#recordings", 1000);
+await step("the disk can't keep up", () => page.getByTestId("alert-late").waitFor({ timeout: 3000 }));
+await shot("alert-recording-late");
+await open({ problems: [{ kind: "sound", problem: "source_clock_wrong", error: "the clock of STAGE (Stage box) is wrong by 40 ms: its sound is played by when it arrives" }] }, "#console", 1000);
+await step("a source's clock is wrong", () => page.getByTestId("alert-sound").getByText("wrong by 40 ms").waitFor({ timeout: 3000 }));
+await shot("alert-source-clock");
 const diskLow = { kind: "diskLow", recording: recNow.folder, freeBytes: 2_800_000_000 };
 for (const p of ["console", "phones", "recordings", "config"]) {
   await open({ record: recNow, problems: [diskLow] }, `#${p}`, 1000);
@@ -579,6 +626,26 @@ await step("channel window: FX, a plugin's parameters", async () => {
   await sleep(500);
 });
 await shot("channel-window-fx-params");
+// Noise suppression's low-delay kind: the room not known, listening, learned.
+await step("channel window: low-delay noise suppression", async () => {
+  await page.getByTestId("cw-denoise-on").click();
+  await page.getByTestId("cw-denoise-low_delay").click();
+  await page.getByTestId("cw-denoise-learn").waitFor({ timeout: 3000 });
+  await sleep(300);
+});
+await shot("channel-noise-room");
+await step("channel window: listening to the room", async () => {
+  await page.getByTestId("cw-denoise-learn").click();
+  await page.getByTestId("cw-denoise-stop").waitFor({ timeout: 3000 });
+  await sleep(2600);
+});
+await shot("channel-noise-listening");
+await step("channel window: the room learned", async () => {
+  await page.getByTestId("cw-denoise-stop").click();
+  await page.getByTestId("cw-denoise-forget").waitFor({ timeout: 3000 });
+  await sleep(300);
+});
+await shot("channel-noise-learned");
 await step("channel presets", async () => {
   await page.getByTestId("cw-tab-channel").click();
   await page.getByTestId("presets-button").click();

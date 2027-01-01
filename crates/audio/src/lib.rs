@@ -19,16 +19,16 @@
 //!   sample by sample.
 //! - [`engine::AudioEngine`]: **one thread drives the output** and owns the mixer. It mixes
 //!   one period (10 ms) at a time, hands it to the output and sleeps until the next period is
-//!   due (the machine's clock paces it). On a sound card the period is pushed into an
-//!   `idn-audio` lane, whose drift correction plays it at a steady latency on the card's own
-//!   clock; the **null output** just keeps time, so the audio clock keeps running on a box
+//!   due (the machine's clock paces it). On a sound card the period goes
+//!   to IDN's sound engine (`idn-audio`), which plays every sample one stated delay after its
+//!   place, by the card's own clock; the **null output** just keeps time, so the audio clock keeps running on a box
 //!   without speakers (video sync and embedded network audio still work).
 //!   Sources are fed by their decoder threads through lock-free rings; the engine thread never
 //!   takes a lock another thread holds for long (it only `try_lock`s), so a busy control path
 //!   cannot cause an underrun. Underruns (xruns) are counted.
 //! - **Audio clock.** For every period the engine knows when its first sample will be *heard*:
-//!   `now + latency`, on a sound card the lane's `latency()` (what it holds plus the device's
-//!   output delay, from the device's callback timestamps), smoothed over the callbacks; the
+//!   `now + latency`, on a sound card the sample's place plus the delay IDN's sound engine
+//!   plays at, smoothed; the
 //!   null output's latency is its pacing lead. Sources receive that instant ([`BlockCtx::heard_at`]),
 //!   so a video can follow the sound it actually plays (see the server's `playback` module), and
 //!   taps stamp program audio with it ([`timecode`]).

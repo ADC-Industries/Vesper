@@ -1,7 +1,7 @@
 <script lang="ts">
   // The channel window's FX page (the plan's per-channel FX): the channel's sends to the effects
   // (on, level, tap point; only the FX buses that aren't off), and its inserts: noise
-  // suppression, de-esser and limiter (the engine's built-ins, switchable cards with a few
+  // suppression (NoiseCard), de-esser and limiter (the engine's built-ins, switchable cards with a few
   // controls each), where the plugins sit, then its plugin chain (CLAP/VST3 from the server's
   // list). A stereo pair's second channel shows its first's plugins (they play on both).
   import { onDestroy } from "svelte";
@@ -11,6 +11,7 @@
   import { dbText, OFF_DB } from "./law";
   import { meters } from "./meters";
   import Fader from "./Fader.svelte";
+  import NoiseCard from "./NoiseCard.svelte";
   import Param from "./Param.svelte";
   import PluginChain from "./PluginChain.svelte";
   import Tog from "./Tog.svelte";
@@ -57,7 +58,6 @@
   });
   let deesserOn = $derived(c.on("deesser.on", fx.deesser.on));
   let limiterOn = $derived(c.on("limiter.on", fx.limiter.on));
-  let denoiseOn = $derived(c.on("denoise", fx.denoise));
 </script>
 
 <div class="fxgrid" data-testid="cw-fx">
@@ -65,14 +65,7 @@
     <header><h3>Inserts</h3></header>
     {#if fx.pairSecond}<p class="note">Stereo with Ch {fx.n - 1}: its inserts and plugins play on this channel too.</p>{/if}
 
-    <div class="ins" class:on={denoiseOn}>
-      <div class="ihead">
-        <span class="iname">Noise suppression</span>
-        <Tog label={denoiseOn ? "On" : "Off"} color="#2f7d6b" on={denoiseOn} testid="cw-denoise" onclick={() => c.flip("denoise", fx.denoise, (v) => channelCmd(fx.n, { denoise: v }))} />
-      </div>
-      <p class="what">Takes steady noise (fans, hum, air conditioning) out of speech. Adds 20 ms; the other channels are delayed alike.</p>
-      <Param label="Amount" min={0} max={100} value={c.num("denoise_amount", fx.denoiseAmount)} format={(v) => `${Math.round(v)} %`} reset={100} onchange={(v) => c.patch("denoise_amount", { denoise_amount: v }, v)} />
-    </div>
+    <NoiseCard strip={{ kind: "channel", index: fx.n }} {name} noise={fx.noise} {ctl} testid="cw-denoise" />
 
     <div class="ins" class:on={deesserOn}>
       <div class="ihead">
@@ -172,8 +165,7 @@
     white-space: nowrap;
   }
   .hint,
-  .note,
-  .what {
+  .note {
     margin: 0;
     color: var(--text-label);
     font-size: 12px;

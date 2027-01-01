@@ -274,3 +274,107 @@ async fn fx_returns_go_into_auxes_and_any_bus_is_metered() {
     drop(meters);
     server.shutdown().await.unwrap();
 }
+
+/// A strip's entry in the desk's `strips`.
+fn strip<'a>(st: &'a Value, kind: &str, index: u64) -> &'a Value {
+    st["desk"]["strips"]
+        .as_array()
+        .and_then(|l| l.iter().find(|s| s["kind"] == kind && s["index"] == index))
+        .unwrap_or(&Value::Null)
+}
+
+/// Low-delay noise suppression learns the room on a channel and on the stream bus, an operator's
+/// command: the strips say so, and what was learned is kept with the settings until forgotten.
+/// A channel without sound learns nothing, and its listening can be stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_strip_learns_its_room_for_low_delay_noise_suppression() {
+    let (_fx, server) =
+        crate::cantor_bugrun4::server_with_sine("cantor-noise", "test-sine:330").await;
+    let addr = server.addr;
+    let st = enable(addr, true).await;
+    assert_eq!(st["status"]["running"], true, "{st}");
+    let vesper = protocol::CANTOR_VESPER_CHANNEL as u64;
+    for (kind, index, on, at, sound) in [
+        (
+            "channel",
+            3,
+            ("channel", json!({"n": 3})),
+            json!({"channel": 3}),
+            false,
+        ),
+        (
+            "channel",
+            vesper,
+            ("channel", json!({"n": vesper})),
+            json!({"channel": vesper}),
+            true,
+        ),
+        (
+            "stream",
+            1,
+            ("bus", json!({"bus": "stream"})),
+            json!({"bus": "stream"}),
+            true,
+        ),
+    ] {
+        let learn = |step: &str| {
+            let mut b = at.clone();
+            b["step"] = json!(step);
+            json!([{"cmd": "denoise_learn", "body": b}])
+        };
+        let mut body = on.1.clone();
+        body["denoise"] = json!(true);
+        body["denoise_kind"] = json!("low_delay");
+        ok(
+            &patch(addr, json!([{"cmd": on.0, "body": body}])).await,
+            200,
+            "low delay on",
+        );
+        let st = cantor_until(addr, "a strip not learned", |s| {
+            strip(s, kind, index)["learned"] == false
+        })
+        .await;
+        assert_eq!(strip(&st, kind, index)["learning"], false, "{kind}");
+        ok(&patch(addr, learn("start")).await, 200, "start");
+        cantor_until(addr, "learning", |s| {
+            strip(s, kind, index)["learning"] == true
+        })
+        .await;
+        if !sound {
+            // Nothing to learn from: refused, still listening, until it is told to give up.
+            ok(&patch(addr, learn("stop")).await, 400, "stop in silence");
+            ok(&patch(addr, learn("clear")).await, 200, "give up");
+            cantor_until(addr, "not listening", |s| {
+                let x = strip(s, kind, index);
+                x["learning"] == false && x["learned"] == false
+            })
+            .await;
+            continue;
+        }
+        // The engine wants half a second of sound; a busy machine may take longer to hear it.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+            let r = patch(addr, learn("stop")).await;
+            if r.status == 200 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < end,
+                "{kind} never learned: {}",
+                String::from_utf8_lossy(&r.body)
+            );
+        }
+        cantor_until(addr, "learned", |s| {
+            let x = strip(s, kind, index);
+            x["learned"] == true && x["learning"] == false
+        })
+        .await;
+        ok(&patch(addr, learn("clear")).await, 200, "clear");
+        cantor_until(addr, "forgotten", |s| {
+            strip(s, kind, index)["learned"] == false
+        })
+        .await;
+    }
+    server.shutdown().await.unwrap();
+}

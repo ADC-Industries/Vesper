@@ -70,13 +70,24 @@ pub async fn handler(
         .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
     let events_only = crate::api::query_param(req.uri().query(), "stream") == Some("events");
     let actor = app.shared.site.actor(&access, peer);
+    let pc = actor.pc.as_ref().map(|p| p.name.clone());
     let who = crate::presence::Who {
         name: actor.client.clone(),
         user: actor.signed_in.then_some(actor.user).flatten(),
         computer: None,
     };
     ws.on_upgrade(move |socket| {
-        connection(app, socket, declared, access, peer, token, who, events_only)
+        connection(
+            app,
+            socket,
+            declared,
+            access,
+            peer,
+            token,
+            who,
+            events_only,
+            pc,
+        )
     })
 }
 
@@ -133,6 +144,7 @@ async fn connection(
     token: Option<String>,
     mut who: crate::presence::Who,
     events_only: bool,
+    pc: Option<String>,
 ) {
     let (mut sink, mut stream) = socket.split();
     if let Some(v) = declared
@@ -173,6 +185,15 @@ async fn connection(
     alive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // This connection's presence session (listed once it reports what it has open).
     let session = app.shared.presence.new_session();
+    // Which app it is, for whoever wants to turn off what it uses.
+    let local = matches!(access, Access::Local);
+    let mut own = crate::services::App {
+        says: events_only.then(|| "Site Manager".to_owned()),
+        key: who.name.clone(),
+        computer: pc,
+        local,
+    };
+    app.shared.services.app(session, own.clone());
 
     loop {
         let msg = tokio::select! {
@@ -245,6 +266,10 @@ async fn connection(
                 who.computer = client_name
                     .map(|n| n.trim().chars().take(80).collect::<String>())
                     .filter(|n| !n.is_empty());
+                if !events_only {
+                    own.says.clone_from(&who.computer);
+                    app.shared.services.app(session, own.clone());
+                }
                 if protocol_version != PROTOCOL_VERSION {
                     let _ = out_tx
                         .send(Out::Msg(Box::new(ServerMessage::Error {
@@ -274,6 +299,12 @@ async fn connection(
                 computer,
                 open,
             }) => {
+                if own.computer.is_none() && !local {
+                    own.computer = (computer.as_deref())
+                        .map(|c| c.trim().chars().take(80).collect::<String>())
+                        .filter(|c| !c.is_empty());
+                    app.shared.services.app(session, own.clone());
+                }
                 if let Err(error) = app
                     .shared
                     .presence
@@ -334,6 +365,7 @@ async fn connection(
     }
     // Its presence and, with its client's last session, its edit locks go.
     app.shared.presence.disconnect(session);
+    app.shared.services.app_gone(session);
     drop(out_tx);
     // Give the writer a moment to flush (e.g. the close frame), then stop it.
     let mut writer = writer;

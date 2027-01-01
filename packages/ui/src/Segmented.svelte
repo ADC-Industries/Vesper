@@ -12,6 +12,8 @@
     iconOnly?: boolean;
     disabled?: boolean;
     title?: string;
+    /** A dot after the label: something there needs attention (say what in `title`). */
+    dot?: "warn" | "error";
   }
 
   let {
@@ -58,6 +60,7 @@
     >
       {#if o.icon}{@const Icon = o.icon}<Icon size={ICON_SIZE} strokeWidth={ICON_STROKE} aria-hidden="true" />{/if}
       {#if !o.iconOnly}{o.label}{/if}
+      {#if o.dot}<span class="dot {o.dot}" role="img" aria-label={o.title ?? "Needs attention"}></span>{/if}
     </button>
   {/each}
 </div>
@@ -105,5 +108,14 @@
   }
   button:disabled {
     opacity: 0.45;
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--warn);
+  }
+  .dot.error {
+    background: var(--danger-text);
   }
 </style>

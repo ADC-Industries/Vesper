@@ -5,10 +5,10 @@
 // and, when the desk's state version moves, the state is read again) and the page shown.
 
 import type { CantorCommand, CantorState, CantorStatus, PatchCantor, ServerInfo, SiteSession, SiteSignIn } from "$protocol";
-import { ApiRequestError, Connection, LauncherKeys, ServerLink, errorText, windowSessions, type SocketPhase } from "@vesper/client";
+import { ApiRequestError, Connection, LauncherKeys, ServerLink, changeService, errorText, serviceAnswer, windowSessions, type ServiceQuestion, type SocketPhase } from "@vesper/client";
 import { APP_NAME, CLIENT_NAME } from "./config";
 import { creds } from "./creds";
-import { putBlock, putCantor, readCantor } from "./cantorApi";
+import { putBlock, readCantor } from "./cantorApi";
 import { deskInfo, effectiveRole, newerState, pageFromHash, type DeskInfo, type PageId, type StateMark } from "./logic";
 import { readDesk, type DeskView } from "./console/desk";
 
@@ -166,20 +166,24 @@ class Session {
     if (this.conn) await this.readCantor(this.conn);
   }
 
-  /** Turns Cantor on in this server (admins: `PUT /api/v1/cantor`). */
+  /** Turns Cantor on in this server (admins: its Cantor service). */
   async turnOn(): Promise<void> {
     await this.act(async (conn) => {
-      const c = await putCantor(conn, { enabled: true });
-      if (this.conn === conn) this.take(c);
+      await conn.rest.setServerService("cantor", { enabled: true });
+      await this.readCantor(conn);
     });
   }
 
-  /** Turns Cantor off in this server (admins): the desk stops, its settings are kept. */
-  async turnOff(): Promise<void> {
-    await this.act(async (conn) => {
-      const c = await putCantor(conn, { enabled: false });
-      if (this.conn === conn) this.take(c);
-    });
+  /** Turns Cantor off in this server (admins), after `ask`'s questions as in Vesper Site
+   *  Manager: the desk stops, its settings are kept. Throws the server's refusal. */
+  async turnOff(ask: (q: ServiceQuestion) => Promise<boolean>): Promise<void> {
+    const conn = this.conn;
+    if (!conn) throw new Error("Not connected");
+    const now = await conn.rest.serverServices();
+    const cantor = now.services.find((s) => s.id === "cantor");
+    if (!cantor) throw new Error("This server doesn't say how Cantor is");
+    const send = (confirm: boolean) => serviceAnswer(conn.rest.setServerService("cantor", { enabled: false, confirm }));
+    if (await changeService(cantor, "off", now.server, { ask, send })) await this.readCantor(conn);
   }
 
   /** Signs this window in as a site user (access `users`). */

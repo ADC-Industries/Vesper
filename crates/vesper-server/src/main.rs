@@ -7,7 +7,11 @@
 //!        [--ui-dir <dir>] [--scripture-dir <dir>] [--audio-device <name>]
 //!        [--no-site-manager] [--site-api-port 29202]
 //!        [--codex-channel-port <port>] [--codex-cache-gib 32] [--one-process]
+//! vesper services [enable|disable|restart <service>] [--force] [--json] [--server <address>]
 //! ```
+//!
+//! `vesper services` lists what the server that runs does (screens, Cantor, Transept, Codex) and
+//! turns it on or off (`vesper_server::services_cli`).
 //!
 //! The server is several programs (`docs/PROGRAMS-PLAN.md`, crate `vesper_programs`), all of
 //! this binary: `vesper` starts them, starts one that crashed again, and stops them in order.
@@ -294,6 +298,10 @@ fn main() -> std::process::ExitCode {
     if let Some(code) = vesper_server::displays::cover::run_if_asked() {
         return code;
     }
+    // `vesper services …`: asks the server that runs, and starts nothing.
+    if let Some(code) = vesper_server::services_cli::run_if_asked() {
+        return code;
+    }
     // Before any thread exists (setting the environment is unsafe once threads run).
     vesper_server::vulkan_encode_off();
     let a = Args::parse();
@@ -350,6 +358,7 @@ fn start_programs(a: &Args) -> anyhow::Result<()> {
         // (Linux keeps the last picture itself where it drives the displays.)
         cover: cfg!(windows).then_some(vesper_server::displays::cover::FLAG),
         log,
+        off: vesper_server::services::turned_off(&a.data.clone().unwrap_or_else(default_data_dir)),
     })
     .context("starting the server's programs")?;
     if let Err(e) = starter::stop_on_signals(s.handle()) {
@@ -696,8 +705,10 @@ async fn display(a: Args, duty: Duty) -> anyhow::Result<()> {
             std::process::abort();
         }
     }
-    // Its receivers wait for the next start instead of giving the source up.
-    output::idn::back_soon();
+    if !duty.turned_off() {
+        // Its receivers wait for the next start instead of giving the source up.
+        output::idn::back_soon();
+    }
     tokio::task::spawn_blocking(move || display.stop()).await?;
     Ok(())
 }
@@ -822,6 +833,10 @@ async fn control(a: Args, duty: Option<Duty>) -> anyhow::Result<()> {
         switcher: duty.as_ref().map(|d| vesper_server::display_link::Program {
             client: d.client(Role::Switcher),
             hangs: Arc::new(d.hangs(Role::Switcher)),
+        }),
+        starter: duty.as_ref().map(|_| vesper_server::services::Starter {
+            off: Arc::new(Duty::switch_off),
+            restart: Arc::new(Duty::restart),
         }),
         audio_device: a.audio_device,
         scripture_dir,

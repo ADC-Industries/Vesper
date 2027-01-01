@@ -31,6 +31,8 @@ struct ClientState {
 }
 
 thread_local! {
+    /// The hosted Node ended by itself, until one is started.
+    static ENDED: RefCell<Option<String>> = const { RefCell::new(None) };
     static CLIENT: RefCell<ClientState> = RefCell::new(ClientState::default());
 }
 
@@ -156,6 +158,9 @@ impl HostedNode for FakeHandle {
     fn device_spki_hex(&self) -> Option<String> {
         Some("3059301306072a8648ce3d0201".into())
     }
+    fn ended(&self) -> Option<String> {
+        ENDED.with(|e| e.borrow().clone())
+    }
     fn token_check(&self, engine: &str) -> Arc<TokenCheck> {
         called(format!("token_check {engine}"));
         TokenCheck::builder(engine).keys(|| None).build()
@@ -231,6 +236,7 @@ impl Backend for &Fake {
     }
     fn start(&self, place: PlaceKind, _state: &Path) -> io::Result<FakeHandle> {
         self.starts.borrow_mut().push(place);
+        ENDED.with(|e| *e.borrow_mut() = None);
         let fail = match place {
             PlaceKind::Machine => self.machine,
             PlaceKind::User => self.user,
@@ -431,6 +437,26 @@ fn recheck_hosts_the_node_once_the_one_it_used_went() {
         "a stopped one stays stopped"
     );
     assert_eq!(f.starts.borrow().len(), 1);
+}
+
+#[test]
+fn a_hosted_node_that_ended_is_started_again() {
+    let f = Fake::default();
+    let n = MachineNode::open_with(&f, Options::new("data"));
+    assert!(!n.revive(), "it runs");
+    assert_eq!(f.starts.borrow().len(), 1);
+    ENDED.with(|e| *e.borrow_mut() = Some("its thread panicked".into()));
+    assert_eq!(
+        n.recheck(),
+        Mode::Hosted,
+        "looking again leaves it as it is"
+    );
+    assert!(n.revive());
+    assert_eq!((n.mode(), n.ended()), (Mode::Hosted, None));
+    assert_eq!(f.starts.borrow().len(), 2);
+    assert!(!n.revive());
+    n.stop().unwrap();
+    assert!(!n.revive(), "a stopped one stays stopped");
 }
 
 #[test]

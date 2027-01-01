@@ -95,10 +95,9 @@ export function readIdnMessage(data: unknown): CantorHeadphonesMessage | null {
 export function idnLiveWhy(s: PhonesStatus, node: string): string {
   const parts = [`The desk's headphone bus as IDN media through ${node}`];
   if (s.via) parts.push(`(${s.via})`);
-  const ms = (s.bufferMs ?? 0) + (s.outputMs ?? 0);
   let text = parts.join(" ");
-  if (ms > 0) text += `; about ${Math.round(ms)} ms held on this PC`;
-  if (s.underruns) text += `; ${s.underruns} dropouts`;
+  if (s.delayMs) text += `; heard ${Math.round(s.delayMs)} ms after the desk`;
+  if (s.missing) text += `; ${Math.max(1, Math.round(s.missing / 48))} ms of sound came too late so far`;
   return text + ".";
 }
 

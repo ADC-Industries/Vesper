@@ -1,7 +1,7 @@
 // One connection to one server: REST client, WebSocket, show-state store, previews, notices.
 // Plain TypeScript (Svelte stores, no runes) so it can be unit tested without a browser.
 
-import type { AudioInputLevels, CantorStatus, Command, CommandResult, DocumentKind, LiveSource, NoticeLevel, PresenceList, ServerMessage, TimerState, TimerTick, TranseptSoundLevel, TranseptStatus, TranseptStreamsStatus } from "$protocol";
+import type { AudioInputLevels, CantorStatus, Command, CommandResult, DocumentKind, LiveSource, NoticeLevel, PresenceList, ServerMessage, ServerServices, TimerState, TimerTick, TranseptSoundLevel, TranseptStatus, TranseptStreamsStatus } from "$protocol";
 import { PROTOCOL_VERSION } from "$protocol";
 import { writable, type Readable } from "svelte/store";
 import { PreviewDecoder, type PreviewImage } from "./preview";
@@ -102,6 +102,7 @@ export class Connection {
   private soundLevelListeners = new Set<(l: TranseptSoundLevel[]) => void>();
   private transeptStreamsListeners = new Set<(s: TranseptStreamsStatus) => void>();
   private cantorListeners = new Set<(c: CantorStatus) => void>();
+  private servicesListeners = new Set<(s: ServerServices) => void>();
   private levelListeners = new Set<(l: AudioLevels) => void>();
   private stateLevels: number[] | undefined = undefined;
   /** The latest master meters (read it in an animation frame; see `onAudioLevels`). */
@@ -195,6 +196,10 @@ export class Connection {
         onCantorChanged: (m) => {
           this.touch();
           for (const l of this.cantorListeners) l(m.cantor);
+        },
+        onServicesChanged: (m) => {
+          this.touch();
+          for (const l of this.servicesListeners) l(m.services);
         },
         onSynced: (reconnect) => {
           this.touch();
@@ -296,6 +301,12 @@ export class Connection {
   onCantorChanged(fn: (c: CantorStatus) => void): () => void {
     this.cantorListeners.add(fn);
     return () => this.cantorListeners.delete(fn);
+  }
+
+  /** Fires for every `servicesChanged` (the server's services, all of them). */
+  onServicesChanged(fn: (s: ServerServices) => void): () => void {
+    this.servicesListeners.add(fn);
+    return () => this.servicesListeners.delete(fn);
   }
 
   /** Fires after every (re)connect once the state is in sync, and (`true`) after the server

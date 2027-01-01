@@ -202,6 +202,12 @@ pub enum ServerMessage {
         /// The status.
         cantor: crate::cantor::CantorStatus,
     },
+    /// A service of this server was turned on or off, started or stopped (at most twice a
+    /// second; not for a change of who uses it).
+    ServicesChanged {
+        /// All of them, as `GET /api/v1/server/services` answers.
+        services: crate::ServerServices,
+    },
     /// Vesper Transept's streams or recording changed: started, stopped, their state, or
     /// (at most once a second while anything runs) their numbers. The whole status, as `GET
     /// /api/v1/transept/streams/status` answers it.

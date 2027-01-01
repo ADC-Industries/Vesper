@@ -74,6 +74,11 @@ pub trait Nodes: Send + Sync + std::fmt::Debug {
     fn awaited(&self) -> bool {
         false
     }
+    /// What is wrong on this machine now, by the Node this server hosts ([`OwnNode::faults`]).
+    /// Blocking.
+    fn faults(&self) -> Vec<vesper_idn_host::Fault> {
+        Vec::new()
+    }
     /// The Node this server hosts, for the site's Site Manager beside it
     /// (`host::Config::host`): its device key (SPKI, hex) and its own name (empty when it
     /// can't be read now). `None`: no Node hosted here (none, or a client of another
@@ -608,6 +613,13 @@ impl Nodes for IdnNodes {
 
     fn awaited(&self) -> bool {
         self.machine.as_ref().is_some_and(|m| m.awaited())
+    }
+
+    fn faults(&self) -> Vec<vesper_idn_host::Fault> {
+        self.machine
+            .as_ref()
+            .map(|m| m.faults())
+            .unwrap_or_default()
     }
 
     fn host_identity(&self) -> Option<(String, String)> {

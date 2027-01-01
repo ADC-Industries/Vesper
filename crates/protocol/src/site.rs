@@ -760,6 +760,12 @@ pub struct SiteDevice {
     pub reason: Option<String>,
     /// Everything that needs attention on it now (empty: nothing).
     pub problems: Vec<DeviceProblem>,
+    /// How much is wrong on it, for a Vesper server of the site (the list itself:
+    /// `GET …/{fingerprint}/faults`): this server's own now, another's up to about half a
+    /// minute old. Absent: another kind of machine, offline, or not known (yet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub faults: Option<crate::FaultCounts>,
     /// When it was last connected or last reported (RFC 3339): now while online; absent when
     /// never seen.
     #[serde(default, skip_serializing_if = "Option::is_none")]

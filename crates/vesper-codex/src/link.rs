@@ -79,6 +79,18 @@ pub const SITE_CODEXES: &str = "vesper.codex.site_codexes";
 /// `vesper.codex.follow_changed` (Codex → box): an admin set which Codex the box shows; it
 /// asks [`HELLO`] at once (its poll is the fallback).
 pub const FOLLOW_CHANGED: &str = "vesper.codex.follow_changed";
+/// `vesper.codex.services` (the site's server → a box): how the box's services are, or a switch
+/// ([`ServicesAsked`]); the answer is `protocol::ServerServices`.
+pub const SERVICES: &str = "vesper.codex.services";
+/// `vesper.codex.faults` (the site's server → a box): what is wrong on the box's machine
+/// (the request says only `v`); the answer is `protocol::MachineFaults`.
+pub const FAULTS: &str = "vesper.codex.faults";
+/// `vesper.codex.set_follow` (box → the site's server): the box shows its own Codex from now
+/// on, or the site's ([`SetFollow`]).
+pub const SET_FOLLOW: &str = "vesper.codex.set_follow";
+/// `vesper.codex.admin_password` (box → the site's server): whether this is the site's admin
+/// password, for a change made at the box itself ([`AdminPassword`]).
+pub const ADMIN_PASSWORD: &str = "vesper.codex.admin_password";
 /// The link's version (`v` in every request and answer).
 pub const VERSION: u32 = 1;
 /// A [`DOCS`] answer stops adding documents past this many bytes (the channel's payload limit
@@ -88,11 +100,89 @@ pub const DOCS_BUDGET: usize = 8 << 20;
 pub const MIRROR_TTL: Duration = Duration::from_secs(600);
 /// How long a push waits for the box's answer.
 const PUSH_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long a box asked by [`Link::ask_box`] may take.
+const ASK_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a request answered from the runtime may take on the Codex.
 const RUN_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn v1() -> u32 {
     VERSION
+}
+
+/// [`SERVICES`]' request.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServicesAsked {
+    /// The link's version.
+    #[serde(default = "v1")]
+    pub v: u32,
+    /// What is asked.
+    #[serde(rename = "do")]
+    pub what: ServicesDo,
+    /// Who asks, for the box's log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+impl ServicesAsked {
+    /// `what`, asked by `by`.
+    pub fn new(what: ServicesDo, by: Option<String>) -> ServicesAsked {
+        ServicesAsked {
+            v: VERSION,
+            what,
+            by,
+        }
+    }
+}
+
+/// What is asked of a box's services.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ServicesDo {
+    /// How they are.
+    Tell,
+    /// Turn one on or off.
+    Set {
+        /// Which.
+        id: protocol::ServiceId,
+        /// On.
+        enabled: bool,
+        /// Although it is in use.
+        confirm: bool,
+    },
+    /// Restart one.
+    Restart {
+        /// Which.
+        id: protocol::ServiceId,
+        /// Although it is in use.
+        confirm: bool,
+    },
+}
+
+/// [`SET_FOLLOW`]'s request.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetFollow {
+    /// The link's version.
+    #[serde(default = "v1")]
+    pub v: u32,
+    /// The box's own Codex; else the site server's.
+    pub own: bool,
+}
+
+/// [`ADMIN_PASSWORD`]'s request. (Never logged: its `Debug` doesn't show it.)
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AdminPassword {
+    /// The link's version.
+    #[serde(default = "v1")]
+    pub v: u32,
+    /// As it was typed.
+    pub password: String,
+}
+
+impl std::fmt::Debug for AdminPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdminPassword").finish_non_exhaustive()
+    }
 }
 
 /// [`HELLO`]'s request.
@@ -628,6 +718,44 @@ impl Link {
         crate::lock(&self.over_link).contains_key(fp)
     }
 
+    /// Asks the box `fp` something as the site's server, and gives its answer (blocking): over
+    /// the site's link when it asked over it last, else on the channel.
+    pub fn ask_box<T: serde::de::DeserializeOwned>(
+        &self,
+        fp: &str,
+        kind: &'static str,
+        body: &impl Serialize,
+    ) -> Result<T, protocol::ApiError> {
+        use protocol::{ApiError, ErrorCode};
+        let away = |why: String| {
+            ApiError::new(
+                ErrorCode::Unavailable,
+                format!("that server can't be reached now ({why})"),
+            )
+        };
+        let body = serde_json::to_vec(body)
+            .map_err(|e| ApiError::new(ErrorCode::Internal, e.to_string()))?;
+        let site = crate::lock(&self.site).as_ref().and_then(Weak::upgrade);
+        let r = match (self.box_over_link(fp), site, self.push_channel()) {
+            (true, Some(site), _) => {
+                super::link_stream::push_to_box(&site, fp, kind, &body, ASK_TIMEOUT)
+            }
+            (false, _, Some(ch)) => ch.request(fp, kind, &body, ASK_TIMEOUT),
+            _ => return Err(away("the site isn't running here".into())),
+        };
+        match r {
+            Ok(Reply::Ok(b)) => serde_json::from_slice(&b)
+                .map_err(|e| away(format!("its answer can't be read: {e}"))),
+            Ok(Reply::Error(e)) => Err(super::backups::remote::error_of(kind, &e)),
+            Ok(Reply::Unknown) => Err(ApiError::new(
+                ErrorCode::NotImplemented,
+                "that server's Vesper is too old for this: update it",
+            )),
+            Ok(Reply::Refused) => Err(away("it doesn't know this server as its site's".into())),
+            Err(e) => Err(away(e.to_string())),
+        }
+    }
+
     /// Sends `kind` to the box `fp` on a thread of its own: over the site's link when it asked
     /// over it last, else on the channel. (A box that doesn't answer polls anyway.)
     fn send_to_box(&self, fp: String, kind: &'static str, body: Vec<u8>) {
@@ -865,6 +993,14 @@ fn push_loop(link: Weak<Link>) {
     }
 }
 
+/// The answer to what was done, or why it wasn't.
+fn answered(r: Result<(), protocol::ApiError>) -> Reply {
+    match r {
+        Ok(()) => Reply::Ok(b"{}".to_vec()),
+        Err(e) => super::backups::remote::error_reply(&e),
+    }
+}
+
 /// The requests a box showing its own Codex answers for the boxes that show it.
 const BOX_SERVED: &[&str] = &[
     HELLO,
@@ -944,6 +1080,15 @@ impl CodexHandler {
             },
             write_through::SEARCH => self.search(link, payload),
             SITE_CODEXES => Ok(ok(&super::site_codexes::of_site(sh))),
+            SET_FOLLOW => serde_json::from_slice::<SetFollow>(payload)
+                .map_err(|_| Reply::Error("bad request".into()))
+                .map(|r| {
+                    // (A box says it of itself only.)
+                    answered(super::site_codexes::set_own(sh, &from.fingerprint, r.own))
+                }),
+            ADMIN_PASSWORD => serde_json::from_slice::<AdminPassword>(payload)
+                .map_err(|_| Reply::Error("bad request".into()))
+                .map(|r| answered(sh.site().admin_password_is(&from.fingerprint, &r.password))),
             _ => return Reply::Unknown,
         };
         if link.take_boxes_changed() {

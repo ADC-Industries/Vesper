@@ -1,6 +1,7 @@
 <script lang="ts">
   // The Launcher's main window: home (this PC's name, its site and the apps) and, behind the
-  // gear, the tabs (Programs, Diagnostics, Logs, This PC) with this PC's numbers.
+  // gear, the tabs (Programs, Services on a PC with the Vesper server, Diagnostics, Logs, This PC)
+  // with this PC's numbers.
   import * as L from "../logic";
   import type { LauncherState, Tab } from "../state.svelte";
   import ArrowLeft from "lucide-svelte/icons/arrow-left";
@@ -9,6 +10,7 @@
   import PcName from "./PcName.svelte";
   import SiteButton from "./SiteButton.svelte";
   import ProductsTab from "./ProductsTab.svelte";
+  import ServicesTab from "./ServicesTab.svelte";
   import DiagTab from "./DiagTab.svelte";
   import LogsTab from "./LogsTab.svelte";
   import PcTab from "./PcTab.svelte";
@@ -37,8 +39,12 @@
   let crashed = $derived((ov?.status.products ?? []).filter((p) => p.state === "failed").length);
   let updates = $derived(Object.keys(ov?.available ?? {}).length);
   let issues = $derived(st.diag.data?.doctor.problems ?? 0);
+  let server = $derived(st.serverInstalled());
+  // (The server was uninstalled while its services were shown.)
+  let tab = $derived<Tab>(st.tab === "services" && !server ? "products" : st.tab);
   let tabs = $derived<[Tab, string, number, string][]>([
     ["products", "Programs", crashed + updates, crashed || (j?.state === "joined" && ov?.channel.problem) ? "bad" : ""],
+    ...(server ? [["services", "Services", 0, ""] as [Tab, string, number, string]] : []),
     ["diag", "Diagnostics", st.diag.data ? st.diag.data.doctor.problems + st.diag.data.doctor.warnings : 0, "bad"],
     ["logs", "Logs", 0, ""],
     ["pc", "This PC", 0, ""],
@@ -93,20 +99,21 @@
           role="tab"
           id="tab-{id}"
           class="tab"
-          aria-selected={st.tab === id}
+          aria-selected={tab === id}
           aria-controls="panel"
           data-act="tab"
           data-v={id}
-          tabindex={st.tab === id ? 0 : -1}
+          tabindex={tab === id ? 0 : -1}
           onclick={() => void st.act(() => st.openTab(id))}
           >{n}{#if b}<span class="badge {cls}">{b}<span class="sr">{" "}need attention</span></span>{/if}</button
         >
       {/each}
     </div>
-    <div class="scroll body" id="panel" role="tabpanel" aria-labelledby="tab-{st.tab}">
-      {#if st.tab === "products"}<ProductsTab {st} />
-      {:else if st.tab === "diag"}<DiagTab {st} />
-      {:else if st.tab === "logs"}<LogsTab {st} />
+    <div class="scroll body" id="panel" role="tabpanel" aria-labelledby="tab-{tab}">
+      {#if tab === "products"}<ProductsTab {st} />
+      {:else if tab === "services"}<ServicesTab {st} />
+      {:else if tab === "diag"}<DiagTab {st} />
+      {:else if tab === "logs"}<LogsTab {st} />
       {:else}<PcTab {st} />{/if}
     </div>
     {/if}

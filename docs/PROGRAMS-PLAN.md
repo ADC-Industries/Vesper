@@ -96,6 +96,52 @@ back while the node **or the Site Manager** is away: the Site Manager looks name
 of control blocks new connections by name on every machine of the site (measured by the IDN
 maintainers, 2026-12-27). "Keep connected" holds a camera all the time, where the operator wants it.
 
+## Services
+
+One install does everything; what a server isn't meant for is turned off
+(`crates/protocol/src/services.rs`, `crates/vesper-server/src/services.rs`): Screens, Cantor,
+Transept and Codex each have a switch, Core (the API, the site, the node) has none.
+
+- **Off means not running.** The starter doesn't start that program, and it takes no memory. Its
+  settings and files stay. That is no crash: no restart, no notice, no black cover, no count;
+  the program's state is `off`.
+- **Which programs that is:** the desk with Cantor off; the display with Screens off; the switcher
+  only with Transept *and* Screens off (it records and streams the screens too). A new server has
+  Cantor off, so it starts without a desk program. The Codex is no program: its switch is the
+  existing choice of the library a server shows, and only a server in another server's site has
+  another one to go to.
+- **One truth each, in a file:** `machine/services.json` (`{"off": ["screens"]}`) for the screens,
+  Cantor's and Transept's own `enabled` for them. The starter reads them before it starts
+  anything (`services::turned_off`); one that is missing or damaged keeps no program from running.
+  After that control tells it (`FromProgram::Off`: the programs that are off, and no others).
+- **Turning off** is refused while something uses it, unless confirmed. Then recordings are
+  finished and streams closed by the program itself, and only then it is stopped
+  (`ToProgram::Off`: nothing is kept for a next run; the outputs go rather than hold a picture).
+- **Restarting** one (`FromProgram::Restart`) is a stop in order and a start. Core: the
+  answer first, then the node program and then control; the others go on as when one crashes.
+- **Asked while it is off**, everything answers at once: Cantor's and Transept's status with
+  `enabled: false`, the rest `409` "… is off on this server: turn it on first".
+- **Another server of the site** is asked and switched by the site's server over the box-to-Codex
+  link (`vesper.codex.services`); a box answers it only to its own site's server.
+- `--one-process`: Cantor and Transept are turned on and off in the process; the screens can't be.
+
+## What is wrong on a machine
+
+`GET /api/v1/server/faults` (`crates/vesper-server/src/faults.rs`) joins three things, each listed
+once:
+
+- **The machine's one list at its IDN Node** (`idn_node::host::Handle::faults`): the Node's own
+  problems and those the desk and the switcher hand it themselves. Control asks the node program
+  for it (`GET /node/faults`).
+- **Crashes**, counted by the starter in its memory (`ProgramStatus::crashes`: the last hour, at
+  most 128 a program). It is the one program that goes on when any other crashes, control too. A
+  stop or restart somebody asked for isn't counted. The counts start anew with the server.
+- **Services that are on and can't start**, with their `problem`.
+
+A program that is down is one fault with its crashes in the text; once it runs again it moves to
+the programs that restarted, for an hour. Another server of the site is asked over the same link as
+its services (`vesper.codex.faults`).
+
 ## What must be shown to work
 
 For each program: kill it hard, with sound playing, a recording running and an app connected.

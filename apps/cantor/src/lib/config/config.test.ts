@@ -15,8 +15,6 @@ import {
   readAllowList,
   sameFields,
   surfaceFields,
-  clockCmd,
-  clockDevices,
   fedInputs,
   identifyReceiverCmd,
   layersCmd,
@@ -24,7 +22,12 @@ import {
   nameCmd,
   nameRows,
   newLayerName,
+  netWaitCmd,
+  outputLimiterCmd,
   readClock,
+  readNetWait,
+  shortWaits,
+  shortWaitText,
   recallDefaultsCmd,
   scopeText,
   removeSourceCmd,
@@ -52,10 +55,8 @@ function desk() {
       main: { name: "Main", color: "" },
       stream: { name: "" },
       talkback: { channel: 5 },
-      clock: "device",
-      clock_device: "STAGE (Stage box)",
     },
-    clock: { source: "device", chosen: "device", device: "STAGE (Stage box)", ppm: 3.21 },
+    clock: { source: "site", in_use: "site", held_s: null },
     input_sources: [
       { input: 1, kind: "idn", via: "STAGE (Stage box)", via_channel: 1, origin: { device: "Stage box A", channel: "Mic 1" } },
       { input: 2, kind: "idn", via: "STAGE (Stage box)", via_channel: 2, origin: { device: "Stage box A", channel: "Mic 2" } },
@@ -197,14 +198,15 @@ describe("monitoring, snapshots and the engine", () => {
     expect(recallDefaultsCmd(undefined, null)).toEqual({ cmd: "recall_defaults", body: { fade_s: null } });
   });
 
-  it("reads the clock and makes its command", () => {
-    expect(readClock(desk())).toEqual({ chosen: "device", source: "device", device: "STAGE (Stage box)", ppm: 3.21 });
-    expect(readClock({}).chosen).toBe("auto");
-    expect(readClock({ clock: { chosen: "weird" } }).chosen).toBe("auto");
-    expect(clockDevices(desk())).toEqual(["STAGE (Stage box)"]);
-    expect(clockCmd("site")).toEqual({ cmd: "desk", body: { clock: "site" } });
-    expect(clockCmd("device", "STAGE (Stage box)")).toEqual({ cmd: "desk", body: { clock: "device", clock_device: "STAGE (Stage box)" } });
-    expect(clockCmd("device")).toBeNull();
+  it("says which clock the desk goes by", () => {
+    expect(readClock(desk()).text).toBe("The site's clock");
+    expect(readClock({ clock: { source: "site", in_use: "held", held_s: 7.4 } }).text).toBe("The site's clock, held for 7 s");
+    expect(readClock({ clock: { source: "card", in_use: "own" } }).text).toBe("The input sound card");
+    expect(readClock({ clock: { source: "own", in_use: "none" } }).text).toBe("This server's own clock");
+    expect(readClock({}).text).toBe("—");
+  });
+
+  it("says a block size with its length", () => {
     expect(blockText(64)).toBe("64 samples · 1.33 ms");
   });
 });
@@ -290,5 +292,42 @@ describe("who is on the OSC port", () => {
     // No Mackie port set: the first MIDI input that looks like one.
     const off = { ...read, mackie: { connected: false }, midiInputs: ["Midi Through Port-0", "X-Touch One"] };
     expect(surfaceFields(off)).toMatchObject({ mackieOn: false, mackiePort: "X-Touch One" });
+  });
+});
+
+describe("Engine: the output limiter and the wait for the network", () => {
+  it("sends only what changed of the limiter, its ceiling in range", () => {
+    expect(outputLimiterCmd({ on: true })).toEqual({ cmd: "output_limiter", body: { on: true } });
+    expect(outputLimiterCmd({ ceilingDb: -3.04 })).toEqual({ cmd: "output_limiter", body: { ceiling_db: -3 } });
+    expect(outputLimiterCmd({ ceilingDb: 6 }).body).toEqual({ ceiling_db: 0 });
+    expect(outputLimiterCmd({ ceilingDb: -90 }).body).toEqual({ ceiling_db: -24 });
+  });
+
+  it("reads and sets the wait", () => {
+    expect(readNetWait(null)).toEqual({ mode: "auto", ms: 20 });
+    expect(readNetWait({ settings: { net_wait: "ceiling", net_wait_ms: 35 } })).toEqual({ mode: "ceiling", ms: 35 });
+    expect(readNetWait({ settings: { net_wait: "fixed", net_wait_ms: 8 } })).toEqual({ mode: "fixed", ms: 8 });
+    expect(netWaitCmd("auto")).toEqual({ cmd: "desk", body: { net_wait: "auto" } });
+    expect(netWaitCmd("ceiling")).toEqual({ cmd: "desk", body: { net_wait: "ceiling", net_wait_ms: 20 } });
+    expect(netWaitCmd("ceiling", 4000).body).toEqual({ net_wait: "ceiling", net_wait_ms: 1000 });
+  });
+
+  it("names the sources that need a longer wait", () => {
+    const desk = {
+      lanes: [
+        { tx: "STAGE-A (Stage box)", net_ms: 5, net_learned_ms: 4 },
+        { tx: "BOOTH (Voice 1)", net_ms: 5, net_learned_ms: 11.2, wait_set_ms: 5, wait_needs_ms: 11.2 },
+        { feed: "Program", wait_set_ms: 5, wait_needs_ms: 7 },
+        null,
+      ],
+    };
+    const short = shortWaits(desk);
+    expect(short).toEqual([
+      { name: "BOOTH (Voice 1)", needsMs: 12 },
+      { name: "Program", needsMs: 7 },
+    ]);
+    expect(shortWaitText(short)).toBe("Too short, so sound drops out: BOOTH (Voice 1) needs 12 ms, Program needs 7 ms.");
+    expect(shortWaits({})).toEqual([]);
+    expect(shortWaitText([])).toBe("");
   });
 });

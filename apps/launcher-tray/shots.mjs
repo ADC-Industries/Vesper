@@ -15,6 +15,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "../../node_modules/playwright-core/index.mjs";
+import { stubServices } from "../oriel/test/stub/routes/services.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const UI = join(ROOT, "apps/oriel/dist");
@@ -213,6 +214,23 @@ async function api(route) {
     if (S.siteCodeRefused) return json({ error: { code: "conflict", message: "the server on this PC gave no site join code (401): this request needs a key" } }, 409);
     return json({ id: 4, code: "716 254", expiresAt: "2026-11-29T10:10:00Z", expiresInSeconds: 600, triesLeft: 5, issuer: "server machine" }, 201);
   }
+  if (p === "/services" || p.startsWith("/services/")) {
+    // The server on this PC, passed on: a change takes the site's admin password.
+    if (S.serverDown) return json({ error: { code: "unavailable", message: "the server on this PC doesn't answer" } }, 503);
+    const answer = () => json({ server: "Booth PC", reachable: true, at: new Date().toISOString(), services: S.services });
+    if (m === "GET") return answer();
+    const b = req.postDataJSON();
+    const s = S.services.find((x) => x.id === p.split("/")[2]);
+    if (b.password !== "blue lantern") return json({ error: { code: "forbidden", message: "the site's admin password is wrong or missing" } }, 403);
+    if (s.uses.length && !b.confirm && !b.enabled) return json({ error: { code: "liveShow", message: `${s.name} is in use`, live: s.uses.map((u) => u.text) } }, 409);
+    if (p === "/services/core/restart") {
+      // Answers first, then is away for a few seconds.
+      setTimeout(() => (S.serverDown = true), 300);
+      setTimeout(() => (S.serverDown = false), 5000);
+    }
+    if (m === "PUT") Object.assign(s, { enabled: b.enabled, state: b.enabled ? "running" : "off", uses: [] });
+    return answer();
+  }
   if (p === "/diagnostics") return json(doctor);
   if (p === "/catalogue") return json({ products: PRODUCTS.filter(([k, product]) => product && !S.installed[k]).map(([, product, name]) => ({ product, name, stable: "0.2.0" })) });
   if (/\/logs$/.test(p)) return route.fulfill({ contentType: "text/plain", body: ["Vesper 0.2.0 starting", "listening on 0.0.0.0:5555", "output 1 on display 2"].map((l, i) => `2026-11-29T09:0${i}:00Z  INFO ${l}`).join("\n") });
@@ -230,9 +248,9 @@ async function api(route) {
 }
 
 // ---------- taking them ----------
-// Four parts side by side, each its own process with its own stand-in; LAUNCHER_SHOTS_ONLY=<part>
+// Five parts side by side, each its own process with its own stand-in; LAUNCHER_SHOTS_ONLY=<part>
 // takes one alone.
-const PARTS = ["home", "setup", "window", "others"];
+const PARTS = ["home", "setup", "window", "services", "others"];
 const only = process.env.LAUNCHER_SHOTS_ONLY;
 if (only && !PARTS.includes(only)) throw new Error(`LAUNCHER_SHOTS_ONLY is one of ${PARTS.join(", ")}`);
 if (!only) {
@@ -356,9 +374,87 @@ try {
   if (only === "home") await homeShots();
   if (only === "setup") await setupShots();
   if (only === "window") await windowShots();
+  if (only === "services") await servicesShots();
   if (only === "others") await otherShots();
 } finally {
   await browser.close();
+}
+
+/** Behind the gear, Services: this PC's server; one in use turned off (both steps, the password,
+ *  wrong first), then on without a question and without the password again; Restart; a server
+ *  that doesn't answer; the smallest window; no tab on a PC without the server. */
+async function servicesShots() {
+  const expect = (ok, what) => ok || console.error("shots: services:", what);
+  const line = (id) => `li[data-service="${id}"]`;
+  const flip = (id) => click(`${line(id)} [data-act="service-switch"]`);
+  const isOn = (id) => page.getAttribute(`${line(id)} [data-act="service-switch"]`, "aria-checked");
+  fresh();
+  Object.assign(S, { role: "both", roleChosen: true, firstRun: false, installed: { oriel: true, "site-manager": true, server: true, codex: true }, site: { mode: "new", name: "Example Church" }, library: "here", join: JOINED, services: stubServices() });
+  setRun("done", []);
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.goto(BASE + "/");
+  await programs();
+  await click('[data-act="tab"][data-v="services"]');
+  await page.waitForSelector(line("core"));
+  await shot("80-services");
+  await page.setViewportSize({ width: 440, height: 640 });
+  await shot("80b-services-440");
+  await page.setViewportSize({ width: 800, height: 600 });
+  await flip("cantor");
+  await page.waitForSelector('[data-step="inUse"]');
+  await shot("81-services-in-use");
+  expect((await page.evaluate(() => document.activeElement?.textContent)) === "Cancel", "Cancel hasn't the focus");
+  await click('[data-act="service-yes"]');
+  await page.waitForSelector('[data-step="last"]');
+  await shot("82-services-last");
+  await click('[data-act="service-yes"]');
+  await page.waitForSelector('[data-testid="service-password"]');
+  await shot("83-services-password");
+  await page.keyboard.type("blue lamp");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector('[data-testid="service-password"] [role="alert"]');
+  await shot("84-services-password-wrong");
+  await page.setViewportSize({ width: 440, height: 640 });
+  await shot("84b-services-password-440");
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.keyboard.type("blue lantern");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(".scrim", { state: "detached" });
+  await sleep(300);
+  expect((await isOn("cantor")) === "false", "Cantor is still on");
+  await shot("85-services-off");
+  await flip("transept");
+  await sleep(400);
+  expect((await isOn("transept")) === "true" && !(await page.$(".scrim")), "turning on asked something, or didn't happen");
+  await click(`${line("transept")} [data-act="service-restart"]`);
+  await page.waitForSelector('[data-step="free"]');
+  await shot("86-services-restart-free");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".scrim", { state: "detached" });
+  await click(`${line("core")} [data-act="service-restart"]`);
+  await click('[data-act="service-yes"]');
+  await page.waitForSelector('[data-testid="services-restarting"]');
+  await sleep(3500);
+  expect(!(await page.$('[data-testid="services-silent"], [role="alert"]')), "an error while Core restarts");
+  await shot("86b-services-core-restarting");
+  await page.waitForSelector('[data-testid="services-restarting"]', { state: "detached" });
+  expect(!(await page.isDisabled(`${line("screens")} [data-act="service-switch"]`)), "the switches stay grey after Core's restart");
+  Object.assign(S.services[1], { enabled: true, state: "down", restarts: 2, problem: "The sound card “Example Audio 32” isn't connected" });
+  await sleep(3300);
+  await shot("87-services-crashed");
+  S.serverDown = true;
+  await page.waitForSelector('[data-testid="services-silent"]');
+  expect(await page.isDisabled(`${line("screens")} [data-act="service-switch"]`), "a silent server can be switched");
+  await shot("88-services-silent");
+  await page.goto(BASE + "/");
+  await programs();
+  await click('[data-act="tab"][data-v="services"]');
+  await page.waitForSelector('[data-testid="services-silent"]');
+  await shot("89-services-silent-from-start");
+  S.installed = { oriel: true };
+  S.role = "operator";
+  await tick();
+  expect(!(await page.$('[data-act="tab"][data-v="services"]')), "a PC without the server has the tab");
 }
 
 async function setupShots() {

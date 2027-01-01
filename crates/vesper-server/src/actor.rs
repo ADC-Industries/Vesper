@@ -22,7 +22,7 @@
 
 use crate::config::{ConfigError, ConfigOp, ConfigResult};
 use crate::data::ShowData;
-use crate::display_link::{self, Event};
+use crate::display_link::Event;
 use crate::show::{HeldSlide, LiveSlide, ShowError, ShowState, TimerOp};
 use crate::timers::Clock;
 use crate::wire::{Ask, PlayNow, TransportOp};
@@ -748,7 +748,7 @@ impl Actor {
                 for w in std::mem::take(&mut self.waiting) {
                     let r = match w.on {
                         On::Show(_) => Ok(()),
-                        On::Answer(_) => Err(display_link::away()),
+                        On::Answer(_) => Err(self.shared.display.away()),
                     };
                     (w.then)(self, r);
                 }

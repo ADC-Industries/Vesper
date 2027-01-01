@@ -1,10 +1,10 @@
 // The stream mix's requests (`/api/v1/transept/sound…`): faders, mutes and solos
-// (operators), the sources in the mix and the vertical version's desk bus (admins). While Cantor
+// (operators), the sources in the mix and the vertical version's desk bus and the output limiter (admins). While Cantor
 // mixes the stream, the faders move the desk (`desk:N`, the stream bus as the master). Each answer is applied to the status at once
 // (`transeptChanged` follows); a failure is a toast in the server's words. The meters
 // (`transeptSoundLevels`) are kept here for the strip.
 
-import type { PatchTranseptSoundLevel, PutTranseptSoundSource, TranseptSoundLevel, TranseptStreamMix } from "$protocol";
+import type { OutputLimiter, PatchTranseptSoundLevel, PutTranseptSoundSource, TranseptSoundLevel, TranseptStreamMix } from "$protocol";
 import { session } from "./session.svelte";
 import { toasts } from "./toasts.svelte";
 
@@ -52,6 +52,21 @@ class Sound {
       if (session.conn === conn) this.apply(mix);
     } catch (e) {
       if (session.conn === conn) toasts.error("The vertical version's sound didn't change", e);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** The limiter on Transept's own outputs (admins). */
+  async outputLimiter(limiter: OutputLimiter): Promise<void> {
+    const conn = session.conn;
+    if (!conn || this.busy) return;
+    this.busy = true;
+    try {
+      const mix = await conn.rest.request<TranseptStreamMix>("PUT", "/transept/sound/output-limiter", limiter);
+      if (session.conn === conn) this.apply(mix);
+    } catch (e) {
+      if (session.conn === conn) toasts.error("The output limiter didn't change", e);
     } finally {
       this.busy = false;
     }

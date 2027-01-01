@@ -9,6 +9,7 @@ import type { LauncherEntry, SiteDevice, SitePc } from "$protocol";
 import type { Status } from "@vesper/ui";
 import { failedAdds, platformLabel, seenAgo } from "@vesper/client/site";
 import { lastSeenText } from "./access";
+import { faultCounts } from "./faults";
 import { HEALTH, healthText, isVesperBox } from "./logic";
 
 export interface Machine {
@@ -67,14 +68,73 @@ export function machines(devices: SiteDevice[], pcs: SitePc[], launchers: Launch
   return out.sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
 }
 
-/** What a machine is, in a few words. */
-export function machineKind(m: Machine): string {
+/** The server this app is connected to, as its machine is found among the rows. */
+export interface OwnServer {
+  /** Its own IDN Node's fingerprint (`SiteStatus.idnNode`), when it has one. */
+  fingerprint: string | null;
+  name: string | null;
+}
+
+/** The machine runs a Vesper server: its Launcher or its name in the site says so. */
+export function isServer(m: Machine): boolean {
+  return !!m.launcher?.report.products.some((x) => x.product === "vesper" && !!x.version) || (!!m.device && isVesperBox(m.device));
+}
+
+/** The row of the server this app is connected to: by its Node's fingerprint, else (it has no
+ *  device in the site) a server of its name; null: it has none. */
+export function ownServer(list: Machine[], own: OwnServer): Machine | null {
+  const byNode = own.fingerprint ? list.find((m) => m.device?.fingerprint === own.fingerprint) : null;
+  return byNode ?? only(list.filter((m) => isServer(m) && !m.device), own.name ?? "", (m) => m.name);
+}
+
+/** It is there to show a screen. */
+function isDisplay(m: Machine): boolean {
+  const r = m.launcher?.report;
+  return !!r?.roles.includes("display") || !!r?.mosaicDisplay || m.device?.kind === "output";
+}
+
+export type Group = "servers" | "computers" | "screens" | "other";
+const GROUP_NAME: Record<Group, string> = { servers: "Servers", computers: "Computers", screens: "Screens", other: "Other" };
+
+/** Under which filter of the list a machine is (a computer that also runs a server is a server;
+ *  "other": what belongs to no Vesper program, such as a camera of the site). */
+export function machineGroup(m: Machine, server = isServer(m)): Group {
+  if (server) return "servers";
+  if (isDisplay(m)) return "screens";
+  return m.pc || m.launcher ? "computers" : "other";
+}
+
+export interface GroupFilter {
+  value: Group | "all";
+  label: string;
+  /** The worst of its machines' states, when something is wrong there. */
+  dot?: "warn" | "error";
+  title?: string;
+}
+
+/** The filters above the list: All and each group there is one of; none when there is only one
+ *  group. `own`: the row known to be a server (`ownServer`). */
+export function groupFilters(list: Machine[], own: Machine | null, now = Date.now()): GroupFilter[] {
+  const groups = (Object.keys(GROUP_NAME) as Group[]).flatMap((g): GroupFilter[] => {
+    const of = list.filter((m) => machineGroup(m, m === own || isServer(m)) === g);
+    if (!of.length) return [];
+    const states = of.map((m) => {
+      const { errors, warnings } = faultCounts(m.device);
+      const st = machineStatus(m, now).status;
+      return st === "error" || errors > 0 ? "error" : st === "warn" || warnings > 0 ? "warn" : null;
+    });
+    const wrong = states.filter(Boolean).length;
+    const dot = states.includes("error") ? "error" : wrong ? "warn" : undefined;
+    return [{ value: g, label: `${GROUP_NAME[g]} ${of.length}`, dot, title: wrong ? `${wrong} need${wrong === 1 ? "s" : ""} attention` : undefined }];
+  });
+  return groups.length > 1 ? [{ value: "all", label: `All ${list.length}` }, ...groups] : [];
+}
+
+/** What a machine is, in a few words (`server`: known to be a Vesper server). */
+export function machineKind(m: Machine, server = isServer(m)): string {
   if (m.pc?.browser) return "Web browser";
   const p = m.launcher ? platformLabel(m.launcher.report.platform) : (m.device?.machine?.os ?? null);
-  const roles = m.launcher?.report.roles ?? [];
-  const server = m.launcher?.report.products.some((x) => x.product === "vesper") || (!!m.device && isVesperBox(m.device));
-  const display = roles.includes("display") || !!m.launcher?.report.mosaicDisplay || m.device?.kind === "output";
-  const what = server ? "Vesper server" : display ? "Display" : m.device?.kind === "input" ? "Input" : m.pc || m.launcher ? "Computer" : "Device";
+  const what = server ? "Vesper server" : isDisplay(m) ? "Display" : m.device?.kind === "input" ? "Input" : m.pc || m.launcher ? "Computer" : "Device";
   return p ? `${what} · ${p}` : what;
 }
 

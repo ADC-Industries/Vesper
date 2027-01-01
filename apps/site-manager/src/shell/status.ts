@@ -3,7 +3,7 @@
 // (`GET /server/machine`, admins) and the logs (`GET /server/log`, the Launcher's through
 // `GET /server-machine/log`). README, "The server's machine (for Vesper Site Manager)".
 
-import type { CantorState, GpuDetails, ListenPort, LogTail, MachineDetails, NetInterface, OutputReport, ProgramStatus, TranseptStatus, VolumeInfo } from "$protocol";
+import type { GpuDetails, ListenPort, LogTail, MachineDetails, NetInterface, OutputReport, VolumeInfo } from "$protocol";
 import type { RestClient } from "@vesper/client";
 import type { Status } from "@vesper/ui";
 import { formatBytes } from "../lib/format";
@@ -12,9 +12,6 @@ import { formatBytes } from "../lib/format";
 export const statusApi = {
   outputs: (rest: RestClient) => rest.get<OutputReport[]>("/outputs/status"),
   machine: (rest: RestClient) => rest.get<MachineDetails>("/server/machine"),
-  programs: (rest: RestClient) => rest.get<ProgramStatus[]>("/server/programs"),
-  cantor: (rest: RestClient) => rest.get<CantorState>("/cantor").then((c) => c.status),
-  transept: (rest: RestClient) => rest.get<TranseptStatus>("/transept"),
   serverLog: (rest: RestClient, maxBytes: number) => rest.get<LogTail>("/server/log", { maxBytes }),
   launcherLog: (rest: RestClient, maxBytes: number) => rest.get<LogTail>("/server-machine/log", { maxBytes }),
 };

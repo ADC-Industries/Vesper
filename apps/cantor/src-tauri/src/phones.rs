@@ -22,14 +22,13 @@
 //!   thread of its own, which also owns the playback (some audio systems tie a device's
 //!   stream to the thread that opened it).
 //! - **Playing:** `idn_audio::Playback` on the chosen device with IDN's low-latency monitoring
-//!   settings (idn-audio's README: a [`LATENCY_MS`] buffer, the device run at the desk's rate
-//!   so nothing is resampled but the drift); each block pushed with its site time
-//!   (`push_timed` with `idn_open_protocol::audio::site_time`), so it plays by time where this
-//!   PC follows the site's clock, as IDN's docs say a receiver should. The volume is applied
+//!   settings (a small device buffer, [`LATENCY_MS`], the device run at the desk's rate); each
+//!   block is played by the numbers of its samples (`Playback::timed`, the block's `account`;
+//!   one without is counted as it arrives), at the lowest delay the way here allows. The volume is applied
 //!   here, copying the two channels into buffers kept from block to block (the same law as the
 //!   browser's player).
 //! - **Status** on a Tauri channel as JSON: `{"state": "connecting" | "connected" | "live" |
-//!   "lost" | "failed", "message"?, "via"?, "bufferMs"?, "outputMs"?, "underruns"?}`; `live`
+//!   "lost" | "failed", "message"?, "via"?, "delayMs"?, "missing"?}`; `live`
 //!   comes with the first sound and then about once a second with the playback's figures. The
 //!   webview falls back to the headphones socket's sound when it fails, is lost for a few
 //!   seconds or no sound comes (`apps/cantor/src/lib/phonesSwitch.ts`).
@@ -39,10 +38,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use idn_audio::timed::TimedIn;
 use idn_audio::{DeviceState, Playback, PlaybackConfig};
 use idn_open_protocol::input::{ConnectionState, Input, InputConfig, InputEvent};
 use idn_open_protocol::node::routing::ReceiverKind;
 use idn_open_protocol::node::Node;
+use idn_sound::counted::{stamp_of, CountSettings, Counted};
 use serde::Serialize;
 use serde_json::json;
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -51,8 +52,8 @@ use tauri::Manager;
 /// This program's name at the Node and as the source's receiver.
 pub const APP_NAME: &str = "Vesper Cantor";
 
-/// Sound held before the output device, ms: idn-audio's low-latency mode, for monitoring on a
-/// wired network (its README; a path with more jitter settles by itself, 2 ms an underrun).
+/// What the output device is asked for, ms: a buffer of about a quarter of it, at least 5 ms.
+/// The delay itself is what the way from the desk needs.
 pub const LATENCY_MS: u32 = 10;
 
 /// The desk's rate: the device is asked to run at it, so nothing is converted.
@@ -479,6 +480,8 @@ fn receive(
             return;
         }
     };
+    let mut timed = playback.timed();
+    let mut count = Counted::new(CountSettings::default());
     let mut live = false;
     let mut reported = Instant::now();
     let mut both: [Vec<f32>; 2] = Default::default();
@@ -487,6 +490,7 @@ fn receive(
             Some(InputEvent::State(s)) => match s {
                 ConnectionState::Connecting => send(channel, status("connecting", None, None)),
                 ConnectionState::Connected(_) | ConnectionState::Routed { .. } => {
+                    count.another_connection();
                     send(channel, status("connected", None, None))
                 }
                 ConnectionState::Lost(why) => {
@@ -501,15 +505,20 @@ fn receive(
                 };
                 let gain = volume_gain(volume.load(Ordering::Relaxed));
                 copy_pair(&mut both, &a.channels, pair, gain);
-                let site = idn_open_protocol::audio::site_time(
-                    a.header.timestamp,
-                    a.header.metadata.as_deref(),
-                );
-                playback.push_timed(a.header.sample_rate, &both, site);
+                let account = a.account.unwrap_or_else(|| {
+                    count.account(
+                        stamp_of(a.header.timestamp),
+                        a.header.sample_rate,
+                        both[0].len(),
+                        idn_audio::timed::now().0,
+                    )
+                });
+                timed.over(a.trip);
+                timed.arrived(&account, &both);
                 if !live || reported.elapsed() >= REPORT_EVERY {
                     live = true;
                     reported = Instant::now();
-                    send(channel, live_status(&playback, a.via))
+                    send(channel, live_status(&timed, a.via))
                 } else {
                     true
                 }
@@ -534,13 +543,14 @@ fn receive(
     }
 }
 
-/// `live` with the playback's figures: the buffer, the device's own delay, underruns.
-fn live_status(playback: &Playback, via: &str) -> serde_json::Value {
-    let st = playback.stats();
+/// `live` with the playback's figures: the delay from the desk to the ear, and the samples that
+/// came too late.
+fn live_status(timed: &TimedIn, via: &str) -> serde_json::Value {
     let mut v = status("live", None, Some(via));
-    v["bufferMs"] = json!((st.fill_ms * 10.0).round() / 10.0);
-    v["outputMs"] = json!(playback.output_delay().as_secs_f64() * 1000.0);
-    v["underruns"] = json!(st.underruns);
+    if let Some(ns) = timed.played_ns() {
+        v["delayMs"] = json!((ns as f64 / 100_000.0).round() / 10.0);
+    }
+    v["missing"] = json!(timed.missing_samples());
     v
 }
 

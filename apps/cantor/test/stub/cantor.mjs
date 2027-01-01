@@ -1,11 +1,13 @@
 // Cantor's routes for Oriel's stub server (apps/oriel/test/stub/server.mjs, `addRoutes`): the
 // server says it has Cantor, who this window is (`GET /site/session`) and Cantor's status
-// (`GET /api/v1/cantor`: `CantorState`; `PUT` turns it on or off, with `cantorChanged`). `control` sets the role, the site's access,
+// (`GET /api/v1/cantor`: `CantorState`; `PUT` sets the block size); its service turned on and
+// off (`/server/services`, with `cantorChanged`). `control` sets the role, the site's access,
 // the setting and the desk's state between shots; `PATCH` applies the Console's commands to a
 // synthetic desk (test/stub/cantorDesk.mjs); `GET /cantor/plugins` and `/cantor/plugin-params`
 // answer synthetic plugins. Cantor Live 3: markers on recordings (`/cantor/markers`,
 // `/cantor/recordings/{name}/markers…`). Synthetic data only.
 
+import { ownServiceRoute } from "../../../oriel/test/stub/routes/services.mjs";
 import { PLUGINS, applyCommands, busSources, deskState, newDesk, pluginParams, siteSources } from "./cantorDesk.mjs";
 
 /** The routes' state, changed by the shots between pages. */
@@ -55,6 +57,8 @@ export function cantorControl() {
     feedback: [],
     /** Cantor Live 3: markers dropped by the show (Vesper's setting). */
     autoMarkers: true,
+    /** The output limiter (Vesper's setting): off until a person turns it on. */
+    outputLimiter: { on: false, ceilingDb: -1 },
     /** The control surfaces as set (`/cantor/surfaces`): off. */
     surfaces: { mackie: null, osc: null },
     /** The desk falling behind real time (`CantorBehind`; null: it never did). */
@@ -379,6 +383,7 @@ export function cantorState(c) {
       offerStarters: !!c.offerStarters,
       feedback: c.feedback ?? [],
       autoMarkers: c.autoMarkers !== false,
+      outputLimiter: c.outputLimiter ?? { on: false, ceilingDb: -1 },
       ...(running && c.surfaces?.osc
         ? { osc: { clients: (c.oscClients ?? []).length, subscribers: (c.oscClients ?? []).filter((x) => x.subscriber).length, refused: (c.oscRefused ?? []).length, refusedKey: refusedKey(c.oscRefused ?? []) } }
         : {}),
@@ -474,6 +479,9 @@ export const cantorRoutes = (c) => (ctx) => (req, res, { path, query }) => {
     });
     return true;
   }
+  const service = () => ({ admin: c.role === "admin", enabled: c.enabled });
+  const switched = (on) => ((c.enabled = on), ctx.push({ type: "cantorChanged", cantor: cantorState(c).status }));
+  if (ownServiceRoute(ctx, req, res, path, "cantor", service, switched)) return true;
   if (path === "/cantor") {
     if (req.method === "PUT") {
       let body = "";

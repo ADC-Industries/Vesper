@@ -2240,6 +2240,8 @@ mod tests {
             skipped_pictures: 0,
             skipping: false,
             sound_move_us: 0,
+            sound_left_out: 0,
+            sound_moved: 0,
             paused: false,
             adaptive: false,
             target_kbps: 0,

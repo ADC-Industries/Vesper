@@ -19,6 +19,7 @@ export * from "./monitorClient.svelte";
 export * from "./pairing";
 export * from "./preview";
 export * from "./rest";
+export * from "./services";
 export * from "./siteKey";
 export * from "./siteSession";
 export * from "./socket";

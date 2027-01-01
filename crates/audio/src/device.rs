@@ -8,17 +8,20 @@
 //! here through WASAPI or ALSA (`IDN_AUDIO_HOST=asio` has no host to pick).
 //!
 //! Both are paced by the wall clock: the engine writes one period, then waits until the next
-//! one is due. A sound card's clock runs a little off the machine's; `idn-audio`'s lane
-//! corrects for that (a slow resampling servo), so the bus keeps the machine's time and the
-//! card plays it at a steady latency.
+//! one is due. A sound card's clock runs a little off the machine's; IDN's sound engine evens
+//! that out. Each period is numbered by the pace it is written at (`idn_sound::counted`), and
+//! every sample is played one stated delay after its place: the latency asked for, or more
+//! where the way to the card needs it. So the bus keeps the machine's time, and when a sample
+//! is heard is known, not guessed.
 
 use crate::SAMPLE_RATE;
 use anyhow::anyhow;
-use idn_audio::{
-    DeviceProblem, DeviceState, DeviceStatus, Direction, Lane, Playback, PlaybackConfig,
-};
+use idn_audio::timed::TimedIn;
+use idn_audio::{DeviceProblem, DeviceState, DeviceStatus, Direction, Playback, PlaybackConfig};
+use idn_sound::counted::{CountSettings, Counted};
+use idn_sound::time::{Account, start_of};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -49,11 +52,22 @@ pub trait Output: Send {
     fn health(&mut self) -> Option<Health> {
         None
     }
-    /// Frames the device has played and its rate (`None`: no device), for the real-time
-    /// check.
-    fn played(&mut self) -> Option<(u64, u32)> {
+    /// Frames the device had played at a moment not long ago, and its rate (`None`: no device,
+    /// or nothing known yet), for the real-time check.
+    fn played(&mut self) -> Option<Played> {
         None
     }
+}
+
+/// What a device had played ([`Output::played`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Played {
+    /// When.
+    pub at: Instant,
+    /// Frames since it was opened.
+    pub frames: u64,
+    /// Its rate.
+    pub rate: u32,
 }
 
 /// Wall-clock pacing: a period is due `lead` frames before its time.
@@ -87,17 +101,31 @@ impl Pacer {
         (self.written - self.played(Instant::now())).max(0)
     }
 
+    /// The next period's place on the pace's timeline (after a stall that started it over, it
+    /// is ahead by the time lost). Starts the pace.
+    fn place(&mut self) -> Instant {
+        let start = *self.start.get_or_insert_with(Instant::now);
+        start + Duration::from_secs_f64(self.written as f64 / SAMPLE_RATE as f64)
+    }
+
+    /// Starts the timeline over from now when the thread had starved (did not run for over
+    /// 200 ms): 1 then, else 0.
+    fn stalled(&mut self) -> u32 {
+        let now = Instant::now();
+        let Some(start) = self.start else { return 0 };
+        if self.played(now) <= self.written + SAMPLE_RATE as i64 / 5 {
+            return 0;
+        }
+        let back = Duration::from_secs_f64(self.written as f64 / SAMPLE_RATE as f64);
+        self.start = Some(now.checked_sub(back).unwrap_or(start));
+        1
+    }
+
     /// Counts `frames` written and waits until the next period is due. Returns 1 when the
     /// thread had starved (did not run for over 200 ms): the timeline starts over from now.
     fn wrote(&mut self, frames: usize) -> u32 {
-        let now = Instant::now();
-        let start = *self.start.get_or_insert(now);
-        let mut xruns = 0;
-        if self.played(now) > self.written + SAMPLE_RATE as i64 / 5 {
-            xruns = 1;
-            let back = Duration::from_secs_f64(self.written as f64 / SAMPLE_RATE as f64);
-            self.start = Some(now.checked_sub(back).unwrap_or(start));
-        }
+        self.start.get_or_insert_with(Instant::now);
+        let xruns = self.stalled();
         self.written += frames as i64;
         let due = self.written - self.lead;
         if let Some(s) = self.start {
@@ -253,33 +281,75 @@ fn open_cards() -> std::sync::MutexGuard<'static, Vec<(String, String, usize)>> 
     OPEN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// What a device thread hands back: the lane to push into and the device's channels.
-type Opened = Result<(Lane, usize), String>;
+/// What a device thread hands back: where the blocks go in, the device's channels and its
+/// description.
+type Opened = Result<(TimedIn, usize, String), String>;
+
+/// How often the device's thread notes what the device has played ([`Output::played`]).
+const LOOK: Duration = Duration::from_millis(250);
 
 /// A sound card through `idn-audio`: a [`Playback`] (kept on a thread of its own, where it
-/// was started, until this is dropped) with one lane, pushed one period at a time and paced
-/// by the wall clock. When a block is heard comes from the lane ([`Lane::latency`]: what it
-/// holds plus the device's output delay, from the device's callback timestamps).
+/// was started, until this is dropped) that plays by sample number ([`Playback::timed`]), given
+/// one period at a time and paced by the wall clock. When a block is heard comes from the
+/// engine: its place on the machine's timeline plus the delay played.
 pub struct SoundCard {
     name: String,
     channels: usize,
-    lane: Option<Lane>,
+    timed: Option<TimedIn>,
+    /// Numbers the periods.
+    count: Counted,
+    /// The next period's account, once one was written.
+    next: Option<Account>,
+    /// The delay asked for, and the delay until the first block has played.
+    floor: Duration,
     status: Arc<Mutex<Option<DeviceStatus>>>,
     changed: Arc<AtomicBool>,
-    /// Dropped (with the lane) to close the device.
+    played: Arc<Mutex<Option<Played>>>,
+    /// Dropped (with the sound's way in) to close the device.
     _stop: SyncSender<()>,
     pace: Pacer,
-    planar: Vec<Vec<f32>>,
-    routes: Vec<(usize, u16)>,
-    routes_for: (usize, Vec<u32>),
-    underruns: u64,
+    /// The device's channels, and the same by the map before while it changes.
+    rows: Vec<Vec<f32>>,
+    before: Vec<Vec<f32>>,
+    map: Option<Vec<u32>>,
+    missing: u64,
     writes: u64,
 }
 
+/// The bus on the device's channels: bus channel `c` is added to device channel `map[c]`, or
+/// `c` where the map has no entry; a channel the device doesn't have is left out.
+fn lay_out(rows: &mut Vec<Vec<f32>>, device: usize, bus: &[f32], ch: usize, map: &[u32]) {
+    let frames = bus.len() / ch;
+    rows.resize_with(device, Vec::new);
+    for r in rows.iter_mut() {
+        r.clear();
+        r.resize(frames, 0.0);
+    }
+    for c in 0..ch {
+        let to = map.get(c).map_or(c, |m| *m as usize);
+        if let Some(row) = rows.get_mut(to) {
+            for (d, x) in row.iter_mut().zip(bus.iter().skip(c).step_by(ch)) {
+                *d += x;
+            }
+        }
+    }
+}
+
+/// Goes from `before` to `rows` over the block.
+fn blend(rows: &mut [Vec<f32>], before: &[Vec<f32>]) {
+    for (r, b) in rows.iter_mut().zip(before) {
+        let n = r.len().max(1) as f32;
+        for (i, (x, old)) in r.iter_mut().zip(b).enumerate() {
+            let k = (i + 1) as f32 / n;
+            *x = old + (*x - old) * k;
+        }
+    }
+}
+
 impl SoundCard {
-    /// Opens `name` (see [`resolve`]; `""` / `default`: the system default) holding
-    /// `latency_ms` of sound before the device (which is asked for a buffer of about a quarter
-    /// of that). Blocks until the device has opened or failed to.
+    /// Opens `name` (see [`resolve`]; `""` / `default`: the system default) to be heard
+    /// `latency_ms` after a period is written, or later where the device needs more (it is
+    /// asked for a buffer of about a quarter of that). Blocks until the device has opened or failed to.
     pub fn open(name: &str, latency_ms: u32) -> anyhow::Result<SoundCard> {
         let device = resolve(name, &proc_cards());
         let shown = device.clone().unwrap_or_else(|| "default".into());
@@ -293,7 +363,8 @@ impl SoundCard {
         let changed = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::sync_channel::<Opened>(1);
         let (stop, stopped) = std::sync::mpsc::sync_channel::<()>(1);
-        let (st, ch) = (status.clone(), changed.clone());
+        let played: Arc<Mutex<Option<Played>>> = Arc::new(Mutex::new(None));
+        let (st, ch, pl) = (status.clone(), changed.clone(), played.clone());
         let cfg = PlaybackConfig {
             device: device.clone(),
             latency_ms,
@@ -301,9 +372,9 @@ impl SoundCard {
         };
         std::thread::Builder::new()
             .name("audio device".into())
-            .spawn(move || device_thread(cfg, tx, stopped, st, ch))
+            .spawn(move || device_thread(cfg, tx, stopped, st, ch, pl))
             .map_err(|e| anyhow!("audio device thread: {e}"))?;
-        let (lane, channels) = match rx.recv() {
+        let (timed, channels, description) = match rx.recv() {
             Ok(Ok(v)) => v,
             Ok(Err(e)) => {
                 // Why, as the device's probe says it.
@@ -316,30 +387,39 @@ impl SoundCard {
             }
             Err(_) => return Err(anyhow!("cannot open {asked}: the device thread ended")),
         };
-        let description = lane.stats().device;
+        let floor = Duration::from_millis(latency_ms.into());
+        timed.follow_group(floor.as_nanos() as i64);
         log::info!(
-            "audio: opened {shown} ({description}): {channels} ch, holding {latency_ms} ms \
-             before the device"
+            "audio: opened {shown} ({description}): {channels} ch, heard after {latency_ms} ms \
+             or what the device needs"
         );
         open_cards().push((shown.clone(), description, channels));
         Ok(SoundCard {
             name: shown,
             channels,
-            lane: Some(lane),
+            timed: Some(timed),
+            count: Counted::new(CountSettings::default()),
+            next: None,
+            floor,
             status,
             changed,
+            played,
             _stop: stop,
             pace: Pacer::new(0),
-            planar: Vec::new(),
-            routes: Vec::new(),
-            routes_for: (0, Vec::new()),
-            underruns: 0,
+            rows: Vec::new(),
+            before: Vec::new(),
+            map: None,
+            missing: 0,
             writes: 0,
         })
     }
 
-    fn lane(&self) -> &Lane {
-        self.lane.as_ref().expect("lane until dropped")
+    /// When the next period is heard, from now, by the engine's figures.
+    fn heard_in(&self) -> Option<Duration> {
+        let (timed, next) = (self.timed.as_ref()?, self.next.as_ref()?);
+        let at = timed.here(start_of(next.first, next.rate))? + i128::from(timed.played_ns()?);
+        let ns = at - idn_audio::timed::now().0;
+        Some(Duration::from_nanos(ns.clamp(0, 10_000_000_000) as u64))
     }
 }
 
@@ -349,6 +429,7 @@ fn device_thread(
     stop: Receiver<()>,
     status: Arc<Mutex<Option<DeviceStatus>>>,
     changed: Arc<AtomicBool>,
+    played: Arc<Mutex<Option<Played>>>,
 ) {
     let playback = match Playback::start(&cfg) {
         Ok(p) => p,
@@ -361,21 +442,31 @@ fn device_thread(
         *status.lock().unwrap_or_else(|e| e.into_inner()) = Some(s.clone());
         changed.store(true, Ordering::Release);
     });
-    let lane = playback.lane();
+    let timed = playback.timed();
     let channels = playback.device_channels() as usize;
-    if tx.send(Ok((lane, channels))).is_err() {
+    let description = playback.stats().device;
+    if tx.send(Ok((timed, channels, description))).is_err() {
         return;
     }
     // Until the sound card is dropped.
-    let _ = stop.recv();
+    while let Err(RecvTimeoutError::Timeout) = stop.recv_timeout(LOOK) {
+        let s = playback.stats();
+        if s.device_rate > 0 {
+            *played.lock().unwrap_or_else(|e| e.into_inner()) = Some(Played {
+                at: Instant::now(),
+                frames: s.frames_out,
+                rate: s.device_rate,
+            });
+        }
+    }
     drop(playback);
 }
 
 impl Drop for SoundCard {
     fn drop(&mut self) {
-        // The lane goes first (what it holds fades out), then the device thread closes the
-        // device (`_stop` is dropped after this).
-        self.lane = None;
+        // The sound ends first, then the device thread closes the device (`_stop` is dropped
+        // after this).
+        self.timed = None;
         let mut open = open_cards();
         if let Some(i) = open.iter().position(|o| o.0 == self.name) {
             open.remove(i);
@@ -393,35 +484,43 @@ impl Output for SoundCard {
     }
 
     fn latency(&mut self) -> Duration {
-        self.lane().latency()
+        self.heard_in().unwrap_or(self.floor)
     }
 
     fn write(&mut self, bus: &[f32], channels: usize, map: &[u32]) -> anyhow::Result<u32> {
         let ch = channels.max(1);
         let frames = bus.len() / ch;
-        if self.routes_for.0 != ch || self.routes_for.1 != map {
-            self.routes = (0..ch)
-                .map(|c| (c, map.get(c).copied().unwrap_or(c as u32) as u16))
-                .collect();
-            self.routes_for = (ch, map.to_vec());
+        lay_out(&mut self.rows, self.channels, bus, ch, map);
+        if self.map.as_deref() != Some(map) {
+            // Another map: from the old one to the new one over this period.
+            if let Some(old) = self.map.replace(map.to_vec()) {
+                lay_out(&mut self.before, self.channels, bus, ch, &old);
+                blend(&mut self.rows, &self.before);
+            }
         }
-        self.planar.resize_with(ch, Vec::new);
-        for (c, p) in self.planar.iter_mut().enumerate() {
-            p.clear();
-            p.extend(bus.iter().skip(c).step_by(ch).take(frames));
-        }
-        self.lane.as_ref().expect("lane until dropped").push(
+        let mut xruns = self.pace.stalled();
+        let place = self
+            .pace
+            .place()
+            .saturating_duration_since(crate::epoch())
+            .as_nanos();
+        // (A stamp of 0 would say there is none.)
+        let account = self.count.account(
+            Some(place as i128 + 1),
             SAMPLE_RATE,
-            &self.planar,
-            &self.routes,
+            frames,
+            idn_audio::timed::now().0,
         );
-        let mut xruns = self.pace.wrote(frames);
-        // Underruns, twice a second.
+        let timed = self.timed.as_mut().expect("until dropped");
+        timed.arrived(&account, &self.rows);
+        self.next = Some(account.skip(frames));
+        xruns += self.pace.wrote(frames);
+        // Sound that wasn't there in time, looked at twice a second.
         self.writes += 1;
         if self.writes.is_multiple_of(50) {
-            let u = self.lane().stats().underruns;
-            xruns += u.saturating_sub(self.underruns) as u32;
-            self.underruns = u;
+            let missing = self.timed.as_ref().map_or(0, TimedIn::missing_samples);
+            xruns += u32::from(missing > self.missing);
+            self.missing = missing;
         }
         Ok(xruns)
     }
@@ -443,9 +542,8 @@ impl Output for SoundCard {
         })
     }
 
-    fn played(&mut self) -> Option<(u64, u32)> {
-        let s = self.lane().stats();
-        (s.device_rate > 0).then_some((s.frames_out, s.device_rate))
+    fn played(&mut self) -> Option<Played> {
+        *self.played.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -704,6 +802,40 @@ mod tests {
         assert!((el - 0.48).abs() < 0.03, "elapsed {el}");
         let d = o.latency().as_secs_f64() * SAMPLE_RATE as f64;
         assert!((800.0..=1100.0).contains(&d), "delay {d}");
+    }
+
+    #[test]
+    fn the_bus_lies_on_the_mapped_channels() {
+        let bus = [0.1, 0.2, 0.1, 0.2];
+        let mut rows = Vec::new();
+        lay_out(&mut rows, 4, &bus, 2, &[3]);
+        assert_eq!(rows, [[0.0; 2], [0.2; 2], [0.0; 2], [0.1; 2]]);
+        // Two on one are added, and one the device doesn't have is left out.
+        lay_out(&mut rows, 2, &bus, 2, &[1, 1]);
+        assert_eq!(rows[0], [0.0; 2]);
+        assert!((rows[1][0] - 0.3).abs() < 1e-6, "{rows:?}");
+        lay_out(&mut rows, 2, &bus, 2, &[0, 9]);
+        assert_eq!(rows, [[0.1; 2], [0.0; 2]]);
+    }
+
+    #[test]
+    fn another_map_is_gone_to_without_a_step() {
+        let mut rows = vec![vec![1.0; 4], vec![0.0; 4]];
+        blend(&mut rows, &[vec![0.0; 4], vec![1.0; 4]]);
+        assert_eq!(rows, [[0.25, 0.5, 0.75, 1.0], [0.75, 0.5, 0.25, 0.0]]);
+    }
+
+    #[test]
+    fn a_stall_starts_the_pace_over_with_a_hole() {
+        let mut p = Pacer::new(0);
+        let first = p.place();
+        p.written = 480;
+        assert_eq!(p.stalled(), 0);
+        assert_eq!((p.place() - first).as_millis(), 10);
+        std::thread::sleep(Duration::from_millis(260));
+        assert_eq!(p.stalled(), 1);
+        assert!((p.place() - first).as_millis() >= 250);
+        assert_eq!(p.stalled(), 0);
     }
 
     #[test]

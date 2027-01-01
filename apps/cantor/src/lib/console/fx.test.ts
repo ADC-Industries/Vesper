@@ -123,8 +123,7 @@ describe("a channel's effects", () => {
     expect(f.sends).toHaveLength(8);
     expect(f.sends[0]).toEqual({ on: true, level: -14, tap: "post_fader", pan: null });
     expect(f.sends[1]!.tap).toBe("pre_eq");
-    expect(f.denoise).toBe(true);
-    expect(f.denoiseAmount).toBe(100);
+    expect(f.noise).toEqual({ on: true, kind: "speech", amount: 100, learned: false, learning: false });
     expect(f.deesser).toEqual({ on: true, freq: 7000, threshold: -28, range: 8, split: false });
     expect(f.limiter).toEqual({ on: false, ceiling: -1, release: 50 });
     expect(f.insertPoint).toBe("pre");

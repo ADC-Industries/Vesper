@@ -67,9 +67,8 @@ pub struct EngineStatus {
     pub state: OutputState,
     /// Why the configured device is not used.
     pub detail: Option<String>,
-    /// Output latency (from mixing a block to hearing it), ms: on a sound card what its lane
-    /// holds plus the device's output delay, as `idn-audio` measures them (updated every
-    /// second).
+    /// Output latency (from mixing a block to hearing it), ms: on a sound card the delay
+    /// IDN's sound engine plays at, the device's own included (updated every second).
     pub latency_ms: f64,
     /// Device channels.
     pub device_channels: usize,
@@ -585,11 +584,10 @@ fn run(cfg: EngineConfig, sh: Arc<Shared>, rx: Receiver<Cmd>) {
             }
             _ => {}
         }
-        // When this block will be heard: now + the output's latency (on a sound card what
-        // its lane holds plus the device's output delay, as idn-audio measures them; the
-        // first block is heard when the next pushed sample would be). Smoothed: the lane's
-        // queue moves in device callbacks (a few ms), sampled at this thread's wake-ups; a
-        // step of 20 ms or more (the device started, a reopen) is taken at once.
+        // When this block will be heard: now + the output's latency (on a sound card the
+        // block's place on the timeline plus the delay IDN's sound engine plays at). Smoothed:
+        // a delay that moves does so slowly; a step of 20 ms or more (the device started, a
+        // reopen) is taken at once.
         let now = Instant::now();
         let latency = out.latency().as_secs_f64();
         let measured =
@@ -655,11 +653,12 @@ fn run(cfg: EngineConfig, sh: Arc<Shared>, rx: Receiver<Cmd>) {
         if state == OutputState::Ok {
             let now = Instant::now();
             match pace {
-                None => pace = out.played().map(|(p, _)| (now, p)),
+                None => pace = out.played().map(|p| (p.at, p.frames)),
                 Some((t0, p0)) if now - t0 >= Duration::from_secs(2) => {
                     pace = None;
-                    if let Some((p, rate)) = out.played() {
-                        let r = p.saturating_sub(p0) as f64 / (now - t0).as_secs_f64();
+                    if let Some(p) = out.played().filter(|p| p.at > t0) {
+                        let r = p.frames.saturating_sub(p0) as f64 / (p.at - t0).as_secs_f64();
+                        let rate = p.rate;
                         if (r / rate as f64 - 1.0).abs() > 0.02 {
                             let msg = format!(
                                 "{} does not play in real time ({:.0} % of {rate} Hz; \
@@ -675,7 +674,7 @@ fn run(cfg: EngineConfig, sh: Arc<Shared>, rx: Receiver<Cmd>) {
                             est = None;
                             publish(out.as_mut(), state, &detail, &device);
                         } else {
-                            pace = Some((now, p));
+                            pace = Some((p.at, p.frames));
                         }
                     }
                 }

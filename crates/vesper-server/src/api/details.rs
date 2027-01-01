@@ -24,7 +24,11 @@ async fn programs(State(app): State<AppState>) -> ApiResult<Vec<protocol::Progra
 async fn stats(State(app): State<AppState>) -> ApiResult<ServerStats> {
     let sh = app.shared.clone();
     let thumbs = app.thumbs.clone();
-    let display: Numbers = sh.display.ask(Ask::Numbers).await?;
+    let display: Numbers = if sh.display.is_off() {
+        Numbers::default()
+    } else {
+        sh.display.ask(Ask::Numbers).await?
+    };
     let s = tokio::task::spawn_blocking(move || {
         let mut caches = display.caches;
         // (Its caches for live screens stay empty.)

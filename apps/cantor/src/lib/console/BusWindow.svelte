@@ -10,7 +10,7 @@
   // matrix mix, Contents (what goes into it), and for an FX bus, Effect (its rack: FxRack).
   // Previous / Next step through every bus. Feedback (EQ & dynamics, every bus but the headphones): off,
   // detect or notch, the ring heard now ("Feedback 2.47 kHz"), the notches placed (up to six)
-  // and "Clear notches", with plain help.
+  // and "Clear notches", with plain help. Noise suppression (EQ & dynamics, every bus): NoiseCard.
   import type { BusKind } from "./desk";
   import { busCmd, busCode, busDest } from "./commands";
   import { BAND_COLORS, EQ_SHOWN, type Ctl, bandShapes, compPath, freqText, gainText, thresholdX } from "./channel";
@@ -24,6 +24,7 @@
   import Fader from "./Fader.svelte";
   import GeqPanel from "./GeqPanel.svelte";
   import MatrixContents from "./MatrixContents.svelte";
+  import NoiseCard from "./NoiseCard.svelte";
   import FxRack from "./FxRack.svelte";
   import type { FxBusView, FxReturnTo } from "./fx";
   import Param from "./Param.svelte";
@@ -350,6 +351,7 @@
                   <p class="lnote">{FEEDBACK_HELP[fbMode]}</p>
                 </section>
               {/if}
+              <NoiseCard strip={{ kind: bus.kind, index: bus.index }} name={bus.name} noise={bus.noise} {ctl} testid="bw-denoise" />
             </div>
           </div>
         {:else if shownTab === "fx" && fx && fxReturn}

@@ -25,7 +25,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -103,6 +103,8 @@ pub struct DisplayLink {
     /// Who waits for the state the display has.
     kept: Mutex<Option<oneshot::Sender<Option<ShowState>>>>,
     events: Mutex<Option<UnboundedSender<Event>>>,
+    /// Screens is turned off ([`crate::services`]): there is no display to wait for.
+    off: AtomicBool,
     /// When its renderer has time to spare.
     pub gate: Gate,
 }
@@ -130,13 +132,10 @@ impl Default for DisplayLink {
             plays: Mutex::default(),
             kept: Mutex::default(),
             events: Mutex::new(None),
+            off: AtomicBool::new(false),
             gate: Gate::default(),
         }
     }
-}
-
-pub(crate) fn away() -> ApiError {
-    ApiError::new(ErrorCode::Unavailable, "the display is not running")
 }
 
 impl Out {
@@ -321,12 +320,25 @@ impl DisplayLink {
 
     /// Asks the display something ([`Ask`] says what comes back).
     pub async fn ask<T: DeserializeOwned>(&self, ask: Ask) -> Result<T, ApiError> {
-        read(self.put(ask).await)
+        self.read(self.put(ask).await)
     }
 
     /// The same from a blocking thread.
     pub fn ask_blocking<T: DeserializeOwned>(&self, ask: Ask) -> Result<T, ApiError> {
-        read(self.put(ask).blocking_recv())
+        self.read(self.put(ask).blocking_recv())
+    }
+
+    fn read<T: DeserializeOwned>(
+        &self,
+        r: Result<Result<Value, ApiError>, oneshot::error::RecvError>,
+    ) -> Result<T, ApiError> {
+        let v = r.map_err(|_| self.away())??;
+        serde_json::from_value(v).map_err(|e| {
+            ApiError::new(
+                ErrorCode::Internal,
+                format!("the display's answer can't be read: {e}"),
+            )
+        })
     }
 
     /// How the display is.
@@ -337,6 +349,35 @@ impl DisplayLink {
     /// The display is there. (While it is away [`DisplayLink::status`] is what it said last.)
     pub fn is_there(&self) -> bool {
         lock(&self.out).to.is_some()
+    }
+
+    /// Screens is turned on or off here ([`crate::services`]).
+    pub(crate) fn set_off(&self, off: bool) {
+        if self.off.swap(off, Ordering::SeqCst) != off && off && !self.is_there() {
+            self.nothing_runs();
+        }
+    }
+
+    /// Screens is turned off.
+    pub fn is_off(&self) -> bool {
+        self.off.load(Ordering::SeqCst)
+    }
+
+    /// Why it doesn't answer.
+    pub(crate) fn away(&self) -> ApiError {
+        let why = if self.is_off() {
+            "Screens is turned off on this server"
+        } else {
+            "the display is not running"
+        };
+        ApiError::new(ErrorCode::Unavailable, why)
+    }
+
+    /// Nothing of what it said last is so any more.
+    fn nothing_runs(&self) {
+        *lock(&self.status) = Arc::default();
+        self.event(Event::Plays(Vec::new()));
+        self.event(Event::Status);
     }
 
     /// The screen runs.
@@ -372,6 +413,9 @@ impl DisplayLink {
         lock(&self.asks).clear();
         self.gate.ends(None);
         self.event(Event::Gone);
+        if self.is_off() {
+            self.nothing_runs();
+        }
     }
 }
 
@@ -385,18 +429,6 @@ impl Out {
             self.send(None);
         }
     }
-}
-
-fn read<T: DeserializeOwned>(
-    r: Result<Result<Value, ApiError>, oneshot::error::RecvError>,
-) -> Result<T, ApiError> {
-    let v = r.map_err(|_| away())??;
-    serde_json::from_value(v).map_err(|e| {
-        ApiError::new(
-            ErrorCode::Internal,
-            format!("the display's answer can't be read: {e}"),
-        )
-    })
 }
 
 /// How long the display may take to answer a connection.
@@ -497,13 +529,14 @@ pub(crate) async fn connect(
     }
 }
 
-/// The display was told to stop: its going is nothing to say.
+/// The display was told to stop, or is off: its going is nothing to say.
 fn stops(sh: &std::sync::Weak<Shared>) -> bool {
     let Some(sh) = sh.upgrade() else { return true };
     let of = |p: &vesper_programs::Entry| {
-        p.status.role == ProgramRole::Display && p.status.state == ProgramState::Stopping
+        p.status.role == ProgramRole::Display
+            && matches!(p.status.state, ProgramState::Stopping | ProgramState::Off)
     };
-    (sh.programs.as_ref()).is_some_and(|p| p.borrow().iter().any(of))
+    sh.display.is_off() || (sh.programs.as_ref()).is_some_and(|p| p.borrow().iter().any(of))
 }
 
 /// Takes what the display says.

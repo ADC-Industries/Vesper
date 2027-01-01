@@ -283,6 +283,10 @@ struct Timed {
     at: Option<Instant>,
     /// Being brought back to its time.
     easing: bool,
+    /// What was taken last was all there: the next sample follows on it.
+    whole: bool,
+    /// After a pause made while it sounded: so many samples until it is as loud as it was.
+    soft: usize,
 }
 
 impl Timed {
@@ -294,6 +298,8 @@ impl Timed {
     const JUMP: i64 = RATE as i64 / 100;
     /// Eased by one sample in so many.
     const EASE: usize = 500;
+    /// ... where it sounds, blended over so many samples: going on as it was into its new place.
+    const BLEND: usize = RATE / 200;
 
     /// `b` ends or begins so many samples after `a` (negative: before it).
     fn samples(a: Instant, b: Instant) -> i64 {
@@ -356,18 +362,47 @@ impl Timed {
         if off.abs() > Timed::JUMP {
             self.easing = false;
             let quiet = off.clamp(0, n as i64) as usize;
+            // (What would have come now: it ends softly, or goes over into what comes instead. The
+            // frames move against the sound when the site's clock takes over.)
+            let on = if self.whole { Timed::BLEND } else { 0 };
+            let on: Vec<_> = self.buf.iter().take(on).copied().collect();
+            if quiet > 0 && self.whole {
+                self.soft = Timed::BLEND;
+            }
             self.drop_first(off.min(0).unsigned_abs() as usize);
             let mut out = vec![[0.0; 2]; quiet];
             out.extend(self.first(n - quiet));
+            for (i, (s, o)) in out.iter_mut().zip(on).enumerate() {
+                let x = Timed::part(i);
+                *s = [0, 1].map(|c| if i < quiet { 0.0 } else { s[c] * x } + o[c] * (1.0 - x));
+            }
+            self.begins(&mut out[quiet..]);
+            self.whole &= quiet < n;
             return out;
         }
-        if !self.easing {
-            return self.first(n);
+        let mut out = if self.easing {
+            // (Late: a little less than the frame's time is played in it, else a little more.)
+            let few = (off.unsigned_abs() as usize).min((n / Timed::EASE).max(1));
+            let m = if off > 0 { n - few } else { n + few };
+            stretched(&self.first(m), n)
+        } else {
+            self.first(n)
+        };
+        self.begins(&mut out);
+        out
+    }
+
+    /// The share of the new in sample `i` of a blend.
+    fn part(i: usize) -> f32 {
+        (i + 1) as f32 / (Timed::BLEND + 1) as f32
+    }
+
+    /// After a pause the sound begins softly.
+    fn begins(&mut self, out: &mut [[f32; 2]]) {
+        for s in out.iter_mut().take(self.soft) {
+            *s = s.map(|v| v * Timed::part(Timed::BLEND - self.soft));
+            self.soft -= 1;
         }
-        // (Late: a little less than the frame's time is played in it, else a little more.)
-        let few = (off.unsigned_abs() as usize).min((n / Timed::EASE).max(1));
-        let m = if off > 0 { n - few } else { n + few };
-        stretched(&self.first(m), n)
     }
 
     /// The first `n`, and silence where there are fewer.
@@ -375,6 +410,7 @@ impl Timed {
         let there = n.min(self.buf.len());
         let mut out: Vec<_> = self.buf.iter().take(there).copied().collect();
         out.resize(n, [0.0; 2]);
+        self.whole = there == n;
         self.drop_first(there);
         out
     }
@@ -1771,6 +1807,42 @@ mod tests {
         }
     }
 
+    /// The frames move against the sound, as when the site's clock takes over: it is in its new
+    /// place at once, and neither the way there nor a pause before it is a click.
+    #[test]
+    fn frames_that_move_do_not_click() {
+        let t0 = Instant::now();
+        let turn = std::f32::consts::TAU * 740.0 / RATE as f32;
+        for moved in [-50i64, -40, -33, -14, -11, 11, 14, 33, 50] {
+            // (Wherever in the tone it happens.)
+            for phase in 0..16 {
+                let tone = |i: usize| (i as f32 * turn + phase as f32 * 0.4).sin() * 0.5;
+                let mut q = Timed::default();
+                for b in 0..100 {
+                    let x: Vec<f32> = (0..480).map(|i| tone(b * 480 + i)).collect();
+                    q.push(&x, &x, t0 + Duration::from_millis(10 * b as u64));
+                }
+                let mut out = Vec::new();
+                for k in 0..20u32 {
+                    let by = if k < 10 { 0 } else { moved };
+                    let from = Duration::from_millis((100 + by) as u64) + FRAME * k;
+                    out.extend(q.take(N, t0 + from).iter().map(|s| s[0]));
+                }
+                let clicks = out.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs());
+                let most = clicks.fold(0.0, f32::max);
+                assert!(most < 0.01, "{moved} ms, phase {phase}: {most}");
+                let last = q.at.unwrap().duration_since(t0).as_secs_f64();
+                let due = 0.1 + moved as f64 / 1000.0 + 20.0 / 30.0;
+                // (After a pause of a whole frame the last 7 ms of 40 are eased.)
+                let near = if moved == -40 { 0.007 } else { 0.0025 };
+                assert!(
+                    (last - due).abs() < near,
+                    "{moved} ms: at {last}, not {due}"
+                );
+            }
+        }
+    }
+
     /// The display away and back, an output that stood still, one that got faster: silence where
     /// there is nothing, and the sound at its time from then on.
     #[test]
@@ -1792,19 +1864,20 @@ mod tests {
         assert!((got[479][0] - 0.11).abs() < 0.0005, "{}", got[479][0]);
         // A hole of 100 ms, then sound again.
         put(&mut q, 300, 400);
-        assert_eq!(q.take(480, at(250))[0], [0.0; 2]);
-        assert!((q.take(480, at(350))[0][0] - 0.35).abs() < 0.0005);
+        // (Blended over 5 ms where it goes on elsewhere.)
+        assert_eq!(q.take(480, at(250))[479], [0.0; 2]);
+        assert!((q.take(480, at(350))[479][0] - 0.36).abs() < 0.0005);
         // Run dry, and back after more than a second.
         q.take(RATE / 10, at(360));
         assert_eq!(q.take(480, at(460))[0], [0.0; 2]);
         put(&mut q, 2000, 2100);
-        assert!((q.take(480, at(2050))[0][0] - 2.05).abs() < 0.0005);
+        assert!((q.take(480, at(2050))[479][0] - 2.06).abs() < 0.0005);
         // Heard 30 ms sooner than said before: the newer word.
         put(&mut q, 2070, 2200);
-        assert!((q.take(480, at(2120))[0][0] - 2.12).abs() < 0.0005);
+        assert!((q.take(480, at(2120))[479][0] - 2.13).abs() < 0.0005);
         // Frames that stopped for long: at most a second is kept.
         put(&mut q, 2200, 5000);
         assert!(q.buf.len() <= RATE);
-        assert!((q.take(480, at(4900))[0][0] - 4.9).abs() < 0.0005);
+        assert!((q.take(480, at(4900))[479][0] - 4.91).abs() < 0.0005);
     }
 }

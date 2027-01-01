@@ -52,7 +52,7 @@ export type MainState =
   | { kind: "unsupported" }
   /** The role can't mix (a viewer). `signIn`: the site has user accounts. */
   | { kind: "notAllowed"; signIn: boolean }
-  /** The setting is off on this server: an admin can turn it on. */
+  /** Turned off on this server: an admin can turn it on. */
   | { kind: "off"; canTurnOn: boolean }
   /** On: the pages (`problem`: why the desk doesn't run). */
   | { kind: "on"; problem: string | null };
@@ -202,7 +202,7 @@ export function deskLine(state: MainState): { status: Status; text: string } {
     case "on":
       return state.problem ? { status: "error", text: state.problem } : { status: "ok", text: "The desk is running" };
     case "off":
-      return { status: "off", text: "Cantor is off on this server" };
+      return { status: "off", text: "Cantor is turned off on this server" };
     case "loading":
       return { status: "warn", text: "Reading the desk…" };
     case "unsupported":

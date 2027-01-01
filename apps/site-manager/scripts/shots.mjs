@@ -62,7 +62,7 @@ const context = await browser.newContext({ viewport: { width: w, height: h }, de
 const page = await context.newPage();
 watch(page);
 page.on("console", (m) => {
-  if (m.type() === "error" && !/WebSocket|ERR_EMPTY_RESPONSE|ERR_CONNECTION|501|40[0-9]|423/.test(m.text())) console.error(`[${w}] console: ${m.text()}`);
+  if (m.type() === "error" && !/WebSocket|ERR_EMPTY_RESPONSE|ERR_CONNECTION|50[13]|40[0-9]|423/.test(m.text())) console.error(`[${w}] console: ${m.text()}`);
 });
 page.on("pageerror", (e) => console.error(`[${w}] page error: ${e.message}\n${e.stack}`));
 

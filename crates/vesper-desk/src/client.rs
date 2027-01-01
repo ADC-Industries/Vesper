@@ -6,7 +6,7 @@
 //! server. Its answer is then `unavailable`.
 
 use crate::markers::ShowCue;
-use crate::serve::{CueSaid, DeskStatus, StreamMeters, StreamMove, Taken};
+use crate::serve::{CueSaid, DeskStatus, RecordingNow, StreamMeters, StreamMove, Taken};
 use crate::stream::TakenBuses;
 use axum::extract::Request;
 use axum::http::HeaderMap;
@@ -47,6 +47,16 @@ impl Client {
 
     pub async fn status(&self) -> Result<DeskStatus, ApiError> {
         self.way.get("/desk/status").await
+    }
+
+    /// The recording being made.
+    pub async fn recording(&self) -> Result<Option<RecordingNow>, ApiError> {
+        self.way.get("/desk/recording").await
+    }
+
+    /// Turns Cantor on, or off with a recording finished first.
+    pub async fn set_enabled(&self, on: bool) -> Result<DeskStatus, ApiError> {
+        self.way.post("/desk/enabled", &on, LONG).await
     }
 
     /// The show's cue, which happened at `at` ([`crate::Cantor::show_cue`]).

@@ -450,7 +450,7 @@ impl Exports {
         }
         // The site part goes first, as the last check before anything changes: IDN checks the
         // passphrase, that it is a Site Manager's backup and that no other machine joined.
-        let site_staged = if req.site {
+        let (site_staged, stop_first) = if req.site {
             let Some(inner) = opened.site.clone() else {
                 return Err(ApiError::invalid(
                     "site",
@@ -484,9 +484,9 @@ impl Exports {
                 files = staged.files.len(),
                 "the site's Site Manager from a Codex export is staged: it takes the site's place at the server's next start"
             );
-            true
+            (true, staged.stop_first)
         } else {
-            false
+            (false, None)
         };
 
         let mut result = ImportResult {
@@ -562,6 +562,7 @@ impl Exports {
         if site_staged {
             result.site_staged = true;
             result.restart_needed = true;
+            result.stop_first = stop_first;
         }
         if let Some(p) = crate::lock(&self.state).imports.remove(id) {
             let _ = std::fs::remove_file(p.path);

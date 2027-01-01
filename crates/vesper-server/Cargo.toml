@@ -1,6 +1,6 @@
 [package]
 name = "vesper-server"
-version = "0.5.27"
+version = "0.5.28"
 edition.workspace = true
 license.workspace = true
 description = "Vesper, the headless render/playout server: show state, render loops, outputs, control API (REST + WebSocket), pairing, mDNS"
@@ -51,28 +51,28 @@ displays = { path = "../displays" }
 media = { path = "../media" }
 audio = { path = "../audio" }
 # The site's Site Manager (run by `vesper-site`) and the IDN library's types the Codex uses.
-idn-common = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
-idn-site-manager = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
-idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
+idn-common = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
+idn-site-manager = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
 # The Codex's media library over this machine's link (`codex::Server::library_over_link`).
-idn-library = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
-idn-doctor = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
-idn-web = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92", features = ["http-client"] }
+idn-library = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
+idn-doctor = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
+idn-web = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94", features = ["http-client"] }
 # Live captions (docs/CAPTIONS-PLAN.md): whisper.cpp in IDN's captions worker process (the
 # `vesper` binary). On the GPU through Vulkan with the crate's `gpu` feature: on Linux always
 # (below), elsewhere with this crate's `gpu-captions` feature (building it needs the Vulkan
 # headers and glslc). whisper's Vulkan instance lives in the worker, never in the server.
 # The same whisper is the media library's transcriber (`transcripts`).
-idn-captions = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92", default-features = false }
+idn-captions = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94", default-features = false }
 # IDN's FFmpeg side (`idn_doctor`, `media_worker`; the system FFmpeg the media
 # crate links anyway; also the live-source tests' H.264 test source).
-idn-ffmpeg = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92", default-features = false }
+idn-ffmpeg = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94", default-features = false }
 # Mosaic's checked HTTPS to display boxes (`mosaic::client`): IDN's `lan_client_config` is a
 # rustls client config; the same rustls (and features) the IDN library uses.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # Signage's data feeds (`signage::feeds`): IDN's feed reader (Google Sheets, CSV/TSV, JSON,
 # XML/RSS); it turns on the IDN library's HTTP client, which also reads the weather.
-idn-feeds = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
+idn-feeds = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
 anyhow = "1.0.104"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -121,25 +121,25 @@ libc = "0.2.191"
 [target.'cfg(target_os = "linux")'.dependencies]
 # Captions on the GPU on Linux (Vulkan: `libvulkan-dev` and `glslc` to build; at run time the
 # Vulkan loader the renderer already needs). A box without a Vulkan GPU runs whisper on the CPU.
-idn-captions = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92", default-features = false, features = ["gpu"] }
+idn-captions = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94", default-features = false, features = ["gpu"] }
 
 [dev-dependencies]
 # The client's side of a sign-in with the admin password.
 vesper-login = { path = "../vesper-login" }
 # A desk's engine by itself, to look into what Vesper's keeps (`cantor_live_3`).
-idn-mixer = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
+idn-mixer = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
 tempfile = "3.27.0"
 tokio-tungstenite = "0.30.0"
 tokio = { version = "1.53.3", features = ["io-util"] }
 # A link stream for the Vesper API over the link (`LinkStream` over an in-memory pipe).
-idn-link = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
+idn-link = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
 # A musician's phone stand-in for Cantor's talkback tests and measurements: IDN Voice's client
 # library (`cantor_voice` tests).
-idn-voice-client = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
+idn-voice-client = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
 # Cloud backup's tests: whether rclone is where IDN runs it (`site::cloud_backup`).
-idn-rclone = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92" }
+idn-rclone = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
 # The in-ear receiver (a musician's phone) as the test client of Cantor's phones' port.
-idn-iem = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.57-Beta92", default-features = false, features = ["receiver"] }
+idn-iem = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94", default-features = false, features = ["receiver"] }
 # A fake GitHub for the release checker's tests.
 vesper-releases = { path = "../vesper-releases", features = ["fake"] }
 # A fake YouVersion Platform for the online Bible tests.

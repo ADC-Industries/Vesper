@@ -16,6 +16,8 @@
 // Stub control (not part of the API): `POST /api/v1/__stub/updates` with
 //   {"reset": true}   everything as at start
 //   {"apply": true}   every machine's queued actions "happen" (as its Launcher would)
+//   {"without": "m-booth"}      that machine has no Launcher
+//   {"newServer": "Youth Box"}  a Vesper server's Launcher whose server hasn't joined the site
 
 let NOW = Date.now();
 const at = (minAgo) => new Date(NOW - minAgo * 60_000).toISOString();
@@ -136,8 +138,8 @@ function initial() {
           roles: ["display"],
           products: [
             {
-              product: "vesper",
-              name: "Vesper",
+              product: "vesper-mosaic-display",
+              name: "Mosaic Display",
               version: "0.1.0",
               state: "running",
               restarts: 0,
@@ -217,6 +219,11 @@ export default function updatesRoutes(ctx) {
         const v = b.length ? JSON.parse(b.toString()) : {};
         if (v.reset) st = initial();
         if (v.apply) apply();
+        if (v.without) st.launchers = st.launchers.filter((l) => l.report.machineId !== v.without);
+        if (v.newServer) {
+          const booth = initial().launchers[0];
+          st.launchers.push({ ...booth, report: { ...booth.report, machineId: "m-new", machineName: v.newServer, roles: ["presentation"] } });
+        }
         json(res, 200, { ok: true });
       });
       return true;

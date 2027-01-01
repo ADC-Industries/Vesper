@@ -707,17 +707,13 @@ async fn turning_transept_off_stops_the_recording() {
         s["recording"]["state"] == "live" && s["recording"]["bytes"].as_u64() > Some(0)
     })
     .await;
-    ok(
-        &call(
-            addr,
-            "PUT",
-            "/api/v1/transept",
-            Some(json!({"enabled": false})),
-        )
-        .await,
-        200,
-        "turn it off",
-    );
+    // Not without a word about the recording.
+    let off = async |body| call(addr, "PUT", "/api/v1/transept", Some(body)).await;
+    let r = off(json!({"enabled": false})).await;
+    assert_eq!(r.status, 409);
+    assert_eq!(r.json()["error"]["code"], "liveShow");
+    let r = off(json!({"enabled": false, "confirm": true})).await;
+    ok(&r, 200, "turn it off");
     status_until(addr, "stopped with Transept", 10, |s| s["busy"] == false).await;
     let files = files_in(&fx.dir.join("recordings/transept"));
     assert_eq!(files.len(), 1, "{files:?}");

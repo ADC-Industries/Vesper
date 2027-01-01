@@ -306,19 +306,24 @@ async fn those_chosen_are_recorded_and_all_files_say_when_they_begin() {
     // (The cameras' files; each is compared with the one that began next to it, as the camera's
     // own clock runs beside the program's.)
     let iso = |n: &str| n.contains(" - ");
+    let mut off = Vec::new();
     for (n, p) in &same {
         let others = same.iter().filter(|(m, _)| iso(m) && m != n);
         let next = others.min_by_key(|(_, o)| (o.timecode - p.timecode).abs());
         let next = next.unwrap().1;
         let apart = p.timecode - next.timecode;
-        // The program shows a camera a picture or two later than the camera's own tap gives it
-        // for the same program frame (measured with IDN Beta92).
+        // The program shows a camera in a scene, drawn ahead of the frame that shows it: up to
+        // two pictures behind the camera's own (IDN's changelog, v0.4.58-Beta93), and one more
+        // here: the camera's clock runs beside the program's, so a picture may fall on either
+        // side of a frame. (Seen: 1 to 3.)
         let shown = (p.phase - next.phase - apart + 20).rem_euclid(40) - 20;
-        let least = if iso(n) { -1 } else { -3 };
-        assert!(
-            (least..=1).contains(&shown),
-            "{n}: {apart} frames apart by its timecode, its picture {shown} off: {all:?}"
-        );
+        eprintln!("ISOS {n:?}: {apart} frames apart, its picture {shown} off");
+        let allowed = if iso(n) { -1..=1 } else { -3..=0 };
+        if !allowed.contains(&shown) {
+            off.push(format!(
+                "{n:?}: {apart} frames apart by its timecode, its picture {shown} off"
+            ));
+        }
         let first = same[0].1;
         let (apart, created) = (p.timecode - first.timecode, p.created - first.created);
         assert!(
@@ -326,6 +331,7 @@ async fn those_chosen_are_recorded_and_all_files_say_when_they_begin() {
             "{n}: made {created} s apart: {all:?}"
         );
     }
+    assert!(off.is_empty(), "{off:?}: {all:?}");
     server.shutdown().await.unwrap();
 }
 

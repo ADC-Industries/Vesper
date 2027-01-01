@@ -83,6 +83,13 @@ impl DeskLink {
             DeskLink::Here(c) => c.reload_restored(),
             DeskLink::There(d) => {
                 // (A desk that is away takes them as it starts.)
+                if !d.is_there() {
+                    if let Some(sh) = d.server() {
+                        // (It runs again if they turn it on.)
+                        sh.services.look();
+                    }
+                    return;
+                }
                 if let Err(e) = wait(&d.rt, d.client.reload_restored()) {
                     tracing::warn!("Cantor: the restored settings: {}", e.message);
                 }
@@ -171,6 +178,7 @@ impl RemoteDesk {
 
     fn heard(&self, h: Heard) {
         let Some(sh) = self.server() else { return };
+        sh.services.look();
         let told = match h {
             Heard::Event(v) => match serde_json::from_value::<DeskTold>(v) {
                 Ok(t) => Some(t),
@@ -224,28 +232,32 @@ impl RemoteDesk {
         }
     }
 
+    /// The status, also while the desk program can't be asked.
+    pub fn status(&self) -> CantorStatus {
+        let k = lock(&self.known);
+        match &k.told {
+            Some(t) if k.here => t.desk.status.clone(),
+            _ => self.away(&k),
+        }
+    }
+
     /// The status while the desk program can't be asked.
     pub fn away_status(&self) -> CantorStatus {
         self.away(&lock(&self.known))
     }
 
     fn away(&self, k: &Known) -> CantorStatus {
-        let DeskStatus { status, .. } = k.told.clone().map(|t| t.desk).unwrap_or_else(|| {
-            let kept = std::fs::read(&self.settings)
-                .ok()
-                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-            DeskStatus {
-                status: CantorStatus {
-                    enabled: kept.is_some_and(|v| v["enabled"] == true),
-                    ..CantorStatus::default()
-                },
-                ..DeskStatus::default()
-            }
-        });
+        let DeskStatus { status, .. } = k.told.clone().map(|t| t.desk).unwrap_or_default();
+        // (Its settings: they may have changed since it ran.)
+        let kept = std::fs::read(&self.settings)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        let enabled = kept.is_some_and(|v| v["enabled"] == true);
         CantorStatus {
+            enabled,
             running: false,
             version: 0,
-            problem: status.enabled.then(|| STARTS_AGAIN.to_owned()),
+            problem: enabled.then(|| STARTS_AGAIN.to_owned()),
             talker: false,
             feedback: Vec::new(),
             osc: None,

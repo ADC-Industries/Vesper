@@ -795,13 +795,32 @@ async fn the_desk_killed_the_stream_has_transept_s_own_mix_at_once() {
             (m.max(x), n + usize::from(x > 0.01))
         })
     };
+    // When, in ms after the desk was killed, and by how much.
+    let k2 = 2.0 * (STEP * 0.74).cos();
+    for (i, w) in heard.left[(k - 20) * W..].windows(3).enumerate() {
+        let off = f64::from(w[2]) - k2 * f64::from(w[1]) + f64::from(w[0]);
+        if off.abs() > 0.01 {
+            let at = i as f64 / RATE as f64 * 1000.0 - ms(20);
+            eprintln!("CLICK at {at:.2} ms: {off:.3}, samples {w:.4?}");
+        }
+    }
     let end = peaks.len();
     let (away, returned) = (clicks(k - 20, went + 20), clicks(went + 20, end));
-    let gaps = (silent(k, went + 20), silent(went + 20, end));
+    // (Both mixes are the same tone here, the desk's later: in the fade to the own mix and the
+    // 100 ms crossfade back they can cancel each other out, for up to 5 and 10 ms. That is no gap;
+    // anything longer or outside the fades is.)
+    let fades = (went.saturating_sub(8).max(k), back.saturating_sub(20));
+    let cancelled = (silent(fades.0, went), silent(fades.1.max(went + 20), back));
+    let but = |all: f64, c: f64, most: f64| if c <= most { all - c } else { all };
+    let gaps = (
+        but(silent(k, went + 20), cancelled.0, 5.0),
+        but(silent(went + 20, end), cancelled.1, 10.0),
+    );
     eprintln!(
         "DESK killed, the stream: Transept's own mix after {} ms, the desk's again after {} ms; \
-         silent for {} ms going and {} ms coming back; clicks (the largest, how many): {away:.3?} \
-         going, {returned:.3?} coming back; the desk's level {loud:.2}",
+         silent for {} ms going and {} ms coming back (cancelled in the fades: \
+         {cancelled:?} ms); clicks (the largest, how many): {away:.3?} going, {returned:.3?} coming \
+         back; the desk's level {loud:.2}",
         ms(went - k),
         ms(back - k),
         gaps.0,
@@ -862,7 +881,8 @@ async fn what_is_fed_is_heard_in_one_process_too() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn nobody_reaches_the_desk_program_without_a_key() {
     use vesper_server::cantor::access::ROUTES;
-    let v = Vesper::start_with("prog-desk-gate", &["--no-trust-localhost"]).await;
+    let fx = with_cantor("prog-desk-gate");
+    let v = Vesper::start_in(fx, "prog-desk-gate", &["--no-trust-localhost"]).await;
     let end = Instant::now() + Duration::from_secs(60);
     while !v.log().contains("desk is ready") {
         assert!(Instant::now() < end, "the desk program runs");

@@ -430,8 +430,12 @@ async fn operators_mix_and_admins_set_up() {
             json!([{"cmd": "channel", "body": {"n": 1, "source": 12}}]),
         ),
         (
-            "the clock",
-            json!([{"cmd": "desk", "body": {"clock": "own"}}]),
+            "the wait for the network",
+            json!([{"cmd": "desk", "body": {"net_wait": "auto"}}]),
+        ),
+        (
+            "the output limiter",
+            json!([{"cmd": "output_limiter", "body": {"on": true}}]),
         ),
         (
             "PFL/AFL with another desk key",
@@ -498,13 +502,13 @@ async fn operators_mix_and_admins_set_up() {
             "/api/v1/cantor",
             Some(&admin),
             cmds(json!([
-                {"cmd": "desk", "body": {"clock": "own"}},
+                {"cmd": "desk", "body": {"net_wait": "auto"}},
                 {"cmd": "snapshot_fade", "body": {"name": "Morning", "fade_s": 3}}
             ])),
         )
         .await,
         200,
-        "an admin sets the clock and a fade",
+        "an admin sets the wait for the network and a fade",
     );
     let audit = ok(
         &call(addr, "GET", "/api/v1/site/audit", Some(&admin), None).await,
@@ -544,7 +548,10 @@ async fn the_desk_is_backed_up_and_restored() {
     ok(
         &patch(
             addr,
-            json!([{"cmd": "channel", "body": {"n": 7, "name": "Organ", "fader": -9.0}}]),
+            json!([
+                {"cmd": "output_limiter", "body": {"on": true, "ceiling_db": -3.0}},
+                {"cmd": "channel", "body": {"n": 7, "name": "Organ", "fader": -9.0}}
+            ]),
         )
         .await,
         200,
@@ -619,7 +626,8 @@ async fn the_desk_is_backed_up_and_restored() {
             addr,
             json!([
                 {"cmd": "channel", "body": {"n": 7, "name": "Piano"}},
-                {"cmd": "snapshot_delete", "body": {"name": "Advent"}}
+                {"cmd": "snapshot_delete", "body": {"name": "Advent"}},
+                {"cmd": "output_limiter", "body": {"on": false}}
             ]),
         )
         .await,
@@ -657,6 +665,15 @@ async fn the_desk_is_backed_up_and_restored() {
     assert!(named(&st["desk"], "Piano").is_none(), "{}", st["desk"]);
     assert!(has_snapshot(&st["desk"], "Advent"), "{}", st["desk"]);
     assert_eq!(st["status"]["snapshotFades"]["Advent"], 4.0, "{st}");
+    // The output limiter a person had turned on, too, and the engine's with it.
+    assert_eq!(
+        st["status"]["outputLimiter"],
+        json!({"on": true, "ceilingDb": -3.0})
+    );
+    cantor_until(addr, "the restored desk limits its outputs", |s| {
+        s["desk"]["settings"]["last_stage"]["on"] == true
+    })
+    .await;
     let kept: Value =
         serde_json::from_slice(&std::fs::read(fx.dir.join("machine/cantor.json")).unwrap())
             .unwrap();

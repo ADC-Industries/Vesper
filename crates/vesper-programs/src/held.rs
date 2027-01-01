@@ -44,6 +44,11 @@ impl Held {
         Ok(held)
     }
 
+    /// Lets go of them all: what they showed goes off.
+    pub fn clear(&self) {
+        lock(&self.0).clear();
+    }
+
     fn answer(&self, s: &UnixStream) -> Result<()> {
         s.set_read_timeout(Some(LIMIT))?;
         s.set_write_timeout(Some(LIMIT))?;

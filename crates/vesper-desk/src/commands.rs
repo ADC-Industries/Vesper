@@ -30,6 +30,7 @@
 //! fade kept by Vesper (`snapshot_save` takes an optional `fade_s` too); [`TALK`],
 //! [`STARTERS_DISMISS`] and [`RECORDING_STOPPED_DISMISS`] (`{id}`) (operators);
 //! [`AUTO_MARKERS`] (`{on}`, admins: Vesper's automatic markers in recordings);
+//! [`OUTPUT_LIMITER`] (`{on, ceiling_db}`, admins: the limiter on every desk output);
 //! and Config's setup (admins): [`WEDGES`], [`TALKBACK_CHANNEL`], [`LAYERS`] (the custom
 //! fader layers) and [`RECALL_DEFAULTS`] (what a recall takes, and the fade, when it names
 //! none).
@@ -39,7 +40,7 @@ use protocol::{
     ApiError, CANTOR_AUX_BUSES, CANTOR_CHANNELS, CANTOR_INPUTS, CANTOR_MAX_FADE_S,
     CANTOR_MAX_LAYER_NAME, CANTOR_MAX_LAYER_STRIPS, CANTOR_MAX_LAYERS, CANTOR_MAX_SNAPSHOT_NAME,
     CANTOR_MAX_SNAPSHOTS, CANTOR_VESPER_CHANNEL, CantorLayer, CantorLayerStrip, CantorRecallScope,
-    SiteRole,
+    OUTPUT_LIMITER_MIN_DB, OutputLimiter, SiteRole,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -90,6 +91,36 @@ pub const LAYERS: &str = "layers";
 /// none is kept for the snapshot (`{scope?: {channels, buses, outputs}, fade_s?}`; what is
 /// given changes, `fade_s` null: the default again).
 pub const RECALL_DEFAULTS: &str = "recall_defaults";
+
+/// Vesper's own command: the limiter on every desk output (`{on?, ceiling_db?}`; what is given
+/// changes).
+pub const OUTPUT_LIMITER: &str = "output_limiter";
+
+/// [`OUTPUT_LIMITER`]'s body on top of the limiter as it is (`now`), checked.
+pub fn output_limiter(body: &Value, now: OutputLimiter) -> Result<OutputLimiter, ApiError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Patch {
+        on: Option<bool>,
+        ceiling_db: Option<f32>,
+    }
+    let p: Patch = serde_json::from_value(body.clone())
+        .map_err(|e| invalid(OUTPUT_LIMITER, &e.to_string()))?;
+    if p.on.is_none() && p.ceiling_db.is_none() {
+        return Err(invalid(OUTPUT_LIMITER, "give on and/or ceiling_db"));
+    }
+    OutputLimiter {
+        on: p.on.unwrap_or(now.on),
+        ceiling_db: p.ceiling_db.unwrap_or(now.ceiling_db),
+    }
+    .checked()
+    .ok_or_else(|| {
+        ApiError::invalid(
+            "ceiling_db",
+            format!("the limiter's ceiling is {OUTPUT_LIMITER_MIN_DB} to 0 dBFS"),
+        )
+    })
+}
 
 /// The desk's DCAs (IDN's count).
 const DCAS: u16 = 16;
@@ -210,10 +241,18 @@ pub fn scope_body(scope: &CantorRecallScope) -> Value {
 const OPERATOR_DESK_KEYS: &[&str] = &["solo_afl", "automix"];
 
 /// The engine's settings Vesper doesn't offer are refused: audio follows video (`desk`'s `afv`, a
-/// channel's `follows`) and a channel for the ears only (`iem_only`).
+/// channel's `follows`) and a channel for the ears only (`iem_only`); and those Vesper sets itself
+/// ([`super::live::keep_ours`]): the outputs' `last_stage` ([`OUTPUT_LIMITER`] is its switch) and
+/// `record_buffer_s`.
 fn check_offered(cmd: &str, body: &Value) -> Result<(), ApiError> {
+    if cmd == "desk" && body.get("last_stage").is_some() {
+        return Err(invalid(
+            cmd,
+            &format!("`last_stage` is set with the command `{OUTPUT_LIMITER}`"),
+        ));
+    }
     let keys: &[&str] = match cmd {
-        "desk" => &["afv"],
+        "desk" => &["afv", "record_buffer_s"],
         "channel" | "channels" => &["follows", "iem_only"],
         _ => return Ok(()),
     };
@@ -501,6 +540,10 @@ pub fn needed(cmd: &str, body: &Value) -> Result<SiteRole, ApiError> {
             recall_defaults(body)?;
             return Ok(SiteRole::Admin);
         }
+        OUTPUT_LIMITER => {
+            output_limiter(body, OutputLimiter::default())?;
+            return Ok(SiteRole::Admin);
+        }
         STARTERS_DISMISS => return Ok(SiteRole::Operator),
         RECORDING_STOPPED_DISMISS => {
             stopped_id(body)?;
@@ -563,6 +606,7 @@ pub fn needed(cmd: &str, body: &Value) -> Result<SiteRole, ApiError> {
         | C::SnapshotFromRecording { .. }
         | C::PeaksMake { .. }
         | C::FeedbackClear { .. }
+        | C::DenoiseLearn { .. }
         | C::Starter { .. } => SiteRole::Operator,
         C::Desk { .. }
         | C::Output { .. }
@@ -748,6 +792,8 @@ mod tests {
         op("matrix", json!({"matrix": 1, "loudness": false}));
         op("fx", json!({"fx": 4, "loudness": true}));
         op("loudness_reset", json!({}));
+        op("denoise_learn", json!({"channel": 3, "step": "start"}));
+        op("denoise_learn", json!({"bus": "stream", "step": "clear"}));
         op("dca", json!({"dca": 1, "fader": -6.0}));
         op("snapshot_recall", json!({"name": "Sunday"}));
         op("clear_solo", json!({}));
@@ -755,13 +801,14 @@ mod tests {
         admin("channel", json!({"n": 3, "source": 12}));
         admin("channel", json!({"n": 1, "link": true}));
         admin("bus", json!({"bus": 2, "safe": true}));
-        admin("desk", json!({"clock": "site"}));
+        admin("desk", json!({"net_wait": "auto"}));
+        admin("desk", json!({"net_wait": "ceiling", "net_wait_ms": 20}));
         admin("output", json!({"out": 1, "source": "bus:1"}));
         admin("snapshot_save", json!({"name": "Sunday", "fade_s": 2.0}));
         admin("snapshot_delete", json!({"name": "Sunday"}));
         admin(SNAPSHOT_FADE, json!({"name": "Sunday", "fade_s": 1.5}));
         op("desk", json!({"solo_afl": true}));
-        admin("desk", json!({"solo_afl": true, "clock": "own"}));
+        admin("desk", json!({"solo_afl": true, "net_wait": "auto"}));
         op("talkback", json!({"on": true}));
         admin("talkback", json!({"channel": 4}));
         op(
@@ -820,7 +867,7 @@ mod tests {
         op(RECORDING_STOPPED_DISMISS, json!({"id": 5}));
         admin(
             "desk",
-            json!({"automix": true, "solo_afl": true, "clock": "own"}),
+            json!({"automix": true, "solo_afl": true, "net_wait": "auto"}),
         );
         admin("desk", json!({"feedback": {"notch_db": 6.0}}));
         for (cmd, body) in [
@@ -829,10 +876,44 @@ mod tests {
             ("channel", json!({"n": 3, "follows": "Cam 1"})),
             ("channels", json!({"n": [3, 4], "follows": ""})),
             ("channel", json!({"n": 3, "iem_only": true})),
+            ("desk", json!({"record_buffer_s": 4})),
         ] {
             let e = needed(cmd, &body).unwrap_err();
             assert!(e.message.contains("isn't offered"), "{e:?}");
         }
+        // The output limiter: an admin's, by Vesper's own command alone.
+        admin(OUTPUT_LIMITER, json!({"on": true}));
+        admin(OUTPUT_LIMITER, json!({"ceiling_db": -3}));
+        for body in [
+            json!({}),
+            Value::Null,
+            json!({"on": 1}),
+            json!({"ceiling_db": 1}),
+            json!({"ceiling_db": -30}),
+            json!({"on": true, "look_ahead_ms": 5}),
+        ] {
+            assert!(needed(OUTPUT_LIMITER, &body).is_err(), "{body}");
+        }
+        let e = needed("desk", &json!({"last_stage": {"on": true}})).unwrap_err();
+        assert!(e.message.contains(OUTPUT_LIMITER), "{e:?}");
+        let on = OutputLimiter {
+            on: true,
+            ceiling_db: -3.0,
+        };
+        assert_eq!(
+            output_limiter(&json!({"ceiling_db": -6.0}), on).unwrap(),
+            OutputLimiter {
+                on: true,
+                ceiling_db: -6.0
+            }
+        );
+        assert_eq!(
+            output_limiter(&json!({"on": false}), on).unwrap(),
+            OutputLimiter {
+                on: false,
+                ceiling_db: -3.0
+            }
+        );
         for (cmd, body) in [
             ("lock", json!({"on": true})),
             ("restart", json!({})),

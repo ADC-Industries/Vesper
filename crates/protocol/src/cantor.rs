@@ -130,6 +130,46 @@ pub struct CantorLayer {
     pub strips: Vec<CantorLayerStrip>,
 }
 
+/// The lowest ceiling of an [`OutputLimiter`], dBFS (the highest is 0).
+pub const OUTPUT_LIMITER_MIN_DB: f32 = -24.0;
+
+/// An output limiter's ceiling unless a person set another, dBFS.
+pub const OUTPUT_LIMITER_DEFAULT_DB: f32 = -1.0;
+
+/// The output limiter: no output it covers leaves above the ceiling (so none clips), and each
+/// is 1 ms later. Off until a person turns it on, on the sound desk
+/// ([`CantorStatus::output_limiter`]) and on Transept
+/// ([`crate::TranseptStreamMix::output_limiter`]) each for itself.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputLimiter {
+    /// On.
+    pub on: bool,
+    /// The highest level that leaves, dBFS ([`OUTPUT_LIMITER_MIN_DB`] to 0).
+    pub ceiling_db: f32,
+}
+
+impl Default for OutputLimiter {
+    fn default() -> Self {
+        OutputLimiter {
+            on: false,
+            ceiling_db: OUTPUT_LIMITER_DEFAULT_DB,
+        }
+    }
+}
+
+impl OutputLimiter {
+    /// With its ceiling to a tenth of a dB; `None`: a ceiling out of range.
+    pub fn checked(self) -> Option<Self> {
+        (OUTPUT_LIMITER_MIN_DB..=0.0)
+            .contains(&self.ceiling_db)
+            .then(|| OutputLimiter {
+                ceiling_db: (self.ceiling_db * 10.0).round() / 10.0,
+                ..self
+            })
+    }
+}
+
 /// What a snapshot's recall takes when the recall names nothing (Config ▸ Snapshots): the
 /// channels, the buses (with DCAs, mute groups, talkback) and the output patch with its
 /// delays. All three by default.
@@ -266,9 +306,13 @@ pub struct CantorStatus {
     /// `recall_defaults`; [`CANTOR_DEFAULT_FADE_S`] on a new server).
     #[serde(default)]
     pub default_fade_s: f32,
-    /// Vesper's own settings' version (wedges, layers, recall defaults, snapshot fades): it
-    /// grows with every change of them, which leaves `version` (the desk's) as it is. A read
-    /// is newer than another by (`version`, `config_version`).
+    /// The desk's output limiter (admins set it, `output_limiter`): off until a person turns
+    /// it on.
+    #[serde(default)]
+    pub output_limiter: OutputLimiter,
+    /// Vesper's own settings' version (wedges, layers, recall defaults, snapshot fades, output
+    /// limiter): it grows with every change of them, which leaves `version` (the desk's) as it is.
+    /// A read is newer than another by (`version`, `config_version`).
     #[serde(default)]
     pub config_version: u64,
     /// A new desk: the starters are offered ("Spoken service", "Worship band") until one is
@@ -427,6 +471,21 @@ pub enum CantorProblem {
         #[ts(optional)]
         free_bytes: Option<u64>,
     },
+    /// The recording being made can't be written as fast as it comes (the desk's
+    /// `recorder_late`): told before any of it is lost. How far behind it is and what was lost
+    /// is in the desk state's `record` (`lag_s`, `dropped_blocks`).
+    RecordingLate {
+        /// The recording's name (its folder).
+        recording: String,
+    },
+    /// Something is wrong with the desk's sound, in the desk's words.
+    Sound {
+        /// The desk's name for it: `sound_missing`, `source_clock_wrong`, `clock_here_wrong`,
+        /// `clock_restarted`, `realtime_refused` or `plugins_late`.
+        problem: String,
+        /// What it is.
+        error: String,
+    },
     /// The desk started before this machine's IDN Node was there: its outputs on the network
     /// take no receiver (they would be unencrypted). The sound cards work. Once the Node is
     /// there the desk opens them by itself within seconds, nothing interrupted.
@@ -553,6 +612,11 @@ pub struct PutCantor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub block: Option<u16>,
+    /// Turn it off although it is in use (else `409 liveShow`, as
+    /// [`crate::SetService::confirm`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub confirm: bool,
 }
 
 /// One desk command: the engine's command name and its body.
@@ -1173,6 +1237,27 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn an_output_limiter_is_off_until_set_and_its_ceiling_is_checked() {
+        let off = CantorStatus::default().output_limiter;
+        assert_eq!(
+            serde_json::to_value(off).unwrap(),
+            json!({"on": false, "ceilingDb": -1.0})
+        );
+        let at = |ceiling_db| {
+            let l = OutputLimiter {
+                on: true,
+                ceiling_db,
+            };
+            l.checked().map(|l| l.ceiling_db)
+        };
+        assert_eq!(at(-3.04), Some(-3.0));
+        assert_eq!((at(-24.0), at(0.0)), (Some(-24.0), Some(0.0)));
+        for bad in [-24.5, 0.5, f32::NAN, f32::NEG_INFINITY] {
+            assert_eq!(at(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn the_headphones_idn_messages_read_as_the_app_takes_them() {
         let m = CantorHeadphonesMessage::IdnSource {
             source: "BOX (Cantor)".into(),
@@ -1229,7 +1314,8 @@ mod tests {
         assert_eq!(
             serde_json::to_value(PutCantor {
                 enabled: true,
-                block: Some(128)
+                block: Some(128),
+                confirm: false,
             })
             .unwrap(),
             json!({"enabled": true, "block": 128})

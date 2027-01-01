@@ -4,14 +4,15 @@
   // input's own sound, and one sound card input of the box (device and first channel).
   // Levels, mutes and solos are on the Switcher page's strip. While Vesper Cantor runs on the
   // server the stream is mixed in Cantor (its Stream bus); these sources are the stream's sound
-  // when it doesn't. The vertical version's desk bus (when it's switched on its own) is here too.
+  // when it doesn't. The vertical version's desk bus (when it's switched on its own) is here too,
+  // and the limiter on Transept's own outputs (off until a person turns it on).
   import Lock from "lucide-svelte/icons/lock";
   import Select from "@vesper/ui/Select.svelte";
   import Switch from "@vesper/ui/Switch.svelte";
   import type { AudioInputDeviceInfo, TranseptSoundKind } from "$protocol";
   import { session } from "./session.svelte";
   import { sound } from "./sound.svelte";
-  import { CANTOR_VERTICAL_BUS, MAX_SOURCES, canTapMore, deskBusOptions, sourceChoices, toggledSources } from "./streamMix";
+  import { CANTOR_VERTICAL_BUS, LIMITER_MIN_DB, MAX_SOURCES, canTapMore, deskBusOptions, limiterWith, sourceChoices, toggledSources } from "./streamMix";
 
   let t = $derived(session.transept);
   let mix = $derived(t?.streamMix);
@@ -67,6 +68,14 @@
   $effect(() => {
     vbus = mix?.cantorVerticalBus ?? CANTOR_VERTICAL_BUS;
   });
+
+  let limiter = $derived(mix?.outputLimiter ?? { on: false, ceilingDb: -1 });
+  /** The ceiling typed: sent unless it is empty; the field then shows what the server has. */
+  async function ceilingChanged(ev: Event) {
+    const input = ev.currentTarget as HTMLInputElement;
+    if (input.value.trim() !== "" && Number.isFinite(input.valueAsNumber)) await sound.outputLimiter(limiterWith(limiter, { ceilingDb: input.valueAsNumber }));
+    input.value = String(limiter.ceilingDb);
+  }
 
   function cardChanged() {
     if (card) set({ key: "card", kind: "card" }, true);
@@ -129,6 +138,31 @@
       <Select options={busOptions} bind:value={vbus} label="Desk bus for the vertical version" disabled={!canEdit || sound.busy} onchange={(v) => void sound.verticalBus(v === CANTOR_VERTICAL_BUS ? null : v)} />
     </div>
   </div>
+  <div class="vbus" data-testid="sound-output-limiter">
+    <div class="txt">
+      <span class="nm">Output limiter</span>
+      <span class="detail">Stops the sound of Transept's own outputs on the network from clipping, and makes it 1 ms later. Streams and recordings carry the stream mix, which this doesn't change.</span>
+      {#if limiter.on}
+        <label class="ceiling">
+          <span>Never louder than</span>
+          <input
+            class="field"
+            type="number"
+            min={LIMITER_MIN_DB}
+            max="0"
+            step="0.5"
+            value={limiter.ceilingDb}
+            disabled={!canEdit || sound.busy}
+            aria-label="Output limiter ceiling, dBFS"
+            data-testid="limiter-ceiling"
+            onchange={(ev) => void ceilingChanged(ev)}
+          />
+          <span>dBFS</span>
+        </label>
+      {/if}
+    </div>
+    <Switch checked={limiter.on} label="Output limiter" disabled={!canEdit || sound.busy || !mix} onchange={(on) => void sound.outputLimiter(limiterWith(limiter, { on }))} />
+  </div>
 </div>
 
 <style>
@@ -170,6 +204,16 @@
     border: 1px solid var(--line);
     border-radius: var(--r-card);
     background: var(--surface-panel);
+  }
+  .ceiling {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 6px;
+    font-size: var(--fs-sm);
+  }
+  .ceiling input {
+    width: 76px;
   }
   .pick {
     flex: none;

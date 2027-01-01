@@ -739,7 +739,14 @@ pub struct Site {
     pc_naming: Mutex<()>,
     /// Remote access: its settings, tokens and the Vesper API's link handler ([`remote`]).
     remote: Mutex<remote::Remote>,
+    /// Fills in how much is wrong on each machine, set by the server
+    /// ([`Site::report_faults`]).
+    faults: RwLock<Option<FaultsReport>>,
 }
+
+/// Fills [`protocol::SiteDevice::faults`] of a devices list that an app reads. Blocking
+/// allowed, but not on another machine.
+pub type FaultsReport = Arc<dyn Fn(&mut [protocol::SiteDevice]) + Send + Sync>;
 
 /// Reads the machine's IDN Node's status for `SiteStatus.idnNode` (blocking allowed: the
 /// status is read on a blocking thread).
@@ -876,6 +883,7 @@ impl Site {
             pc_names: Mutex::new(HashMap::new()),
             pc_naming: Mutex::new(()),
             remote: Mutex::new(remote::Remote::load(&machine)),
+            faults: RwLock::new(None),
         }))
     }
 

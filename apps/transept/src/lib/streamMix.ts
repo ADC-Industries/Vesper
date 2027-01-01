@@ -3,6 +3,7 @@
 // The server's routes: `/api/v1/transept/sound…` (protocol README, "Stream mix").
 
 import type {
+  OutputLimiter,
   PutTranseptSoundSource,
   TranseptCameraEntry,
   TranseptInputEntry,
@@ -19,6 +20,16 @@ export const MAX_DB = 10;
 export const MAX_SOURCES = 8;
 /** At most this many cameras and inputs carry sound (the engine's limit). */
 export const MAX_TAPPED = 7;
+
+/** The lowest ceiling of the output limiter, dBFS (the server's `OUTPUT_LIMITER_MIN_DB`); the
+ *  highest is 0. */
+export const LIMITER_MIN_DB = -24;
+
+/** `now` with a change, its ceiling kept in range and to 0.1 dB. */
+export function limiterWith(now: OutputLimiter, change: Partial<OutputLimiter>): OutputLimiter {
+  const to = { ...now, ...change };
+  return { on: to.on, ceilingDb: Math.min(0, Math.max(LIMITER_MIN_DB, Math.round(to.ceilingDb * 10) / 10)) };
+}
 
 /** Fader travel (0–100) against dB, as the owner's design scales it: 0 dB at 80. */
 const CURVE: [number, number][] = [

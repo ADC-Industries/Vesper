@@ -60,7 +60,8 @@ pub struct Hello {
     /// The zero of every program's timecodes ([`vesper_clock`] value): the starter's start, so
     /// a program started again numbers its frames and sound as before.
     pub epoch: u64,
-    /// This account's own folder for what outlives a program but not the starter.
+    /// This account's own folder for what outlives a program but not the starter. A file of a
+    /// program's own there is named `<role>-…`: it goes when the program is turned off.
     pub folder: PathBuf,
 }
 
@@ -84,6 +85,9 @@ pub enum ToProgram {
     Log(String),
     /// Finish and end.
     Stop,
+    /// The same, and it isn't started again until somebody turns it on: nothing of it is to be
+    /// left for a next run.
+    Off,
 }
 
 /// A line from a program.
@@ -97,6 +101,11 @@ pub enum FromProgram {
     /// It has pictures on the desktop at these places now (x, y, width, height in pixels):
     /// should it crash, black windows are put there until its next run has them again.
     Covers { places: Vec<[i32; 4]> },
+    /// Control's word: these programs are turned off, and no others. One that runs is stopped
+    /// in order; one that was turned off and isn't in it any more is started.
+    Off { roles: Vec<crate::Role> },
+    /// Control's word: stop `role` in order and start it again (nothing for one that is off).
+    Restart { role: crate::Role },
 }
 
 /// Before a [`FromProgram`]: any other line on a program's standard output (a library's
