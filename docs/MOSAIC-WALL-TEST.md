@@ -1,13 +1,13 @@
-# Video walls on Vesper Mosaic Display: the owner's hardware test
+# Video walls on Vesper Mosaic: the owner's hardware test
 
-Lane D5 (`docs/MOSAIC-DISPLAY-PLAN.md` §4, §11) built video walls on Vesper Mosaic Display
+Lane D5 (`docs/MOSAIC-DISPLAY-PLAN.md` §4, §11) built video walls on Vesper Mosaic
 boxes. The tile maths, the flip timing decision, the sync settings and the server's wall
 settings are tested automatically. What needs real displays is whether the tiles look like
 one picture and stay in step. Plan about 30 minutes.
 
 ## What you need
 
-- **Two display boxes** (x86-64 mini PCs, Ubuntu LTS, Vesper Mosaic Display 0.2.x with D5,
+- **Two display boxes** (x86-64 mini PCs, Ubuntu LTS, Vesper Mosaic 0.2.x with D5,
   no desktop on the display card), each joined to the site (Vesper Site Manager ▸ Devices shows both
   online), on a **wired** network. Wi-Fi is a known risk.
 - **Three identical displays**, all set to the **same refresh rate** (60 Hz): two on box A
@@ -61,7 +61,7 @@ one picture and stay in step. Plan about 30 minutes.
 | `… · n late (k lately)` keeps rising on one screen | That box can't show pictures in time (slow decode or render, a busy network) | Check that box's Diagnostics; try a wired port; a lower resolution source |
 | `No frame sync` | The screen shows the source but not in the sync group (an older box, or its tile didn't arrive) | Update the box; check "update this box" on its card |
 | `… · in wall:Other` | The tile is in another wall's group | Edit the walls so each screen is in one wall |
-| The delays differ by more than a frame | The boxes disagree on the group's delay (an old IDN library on one) | Update both boxes to the same Vesper Mosaic Display version |
+| The delays differ by more than a frame | The boxes disagree on the group's delay (an old IDN library on one) | Update both boxes to the same Vesper Mosaic version |
 | In step, but the screens visibly differ | The site clock isn't shared (a box's IDN Node not in the site) or the displays add different latency (a TV's picture processing) | Check Vesper Site Manager ▸ Devices; set both displays to "game" / "PC" mode |
 
 ## Please report

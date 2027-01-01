@@ -57,6 +57,24 @@ pub fn run_system_installer(
         }
         InstallKind::Dir { .. } => return Ok(()),
     };
+    run(&mut cmd, deb, dpkg)
+}
+
+/// Installs packages from the system's own repositories by name (blocking), as
+/// [`run_system_installer`] installs a `.deb`.
+pub fn install_named(dpkg: &DpkgConfig, packages: &[String]) -> Result<(), String> {
+    let mut cmd = std::process::Command::new(&dpkg.apt);
+    cmd.args(APT_INSTALL)
+        .arg(APT_NO_RECOMMENDS)
+        .args(packages)
+        .envs(APT_ENV)
+        .env_remove("LANGUAGE");
+    run(&mut cmd, true, dpkg)
+}
+
+/// Runs an installer; apt's (`deb`) once nothing else installs, again when it lost the lock and,
+/// once, with fresh package lists.
+fn run(cmd: &mut std::process::Command, deb: bool, dpkg: &DpkgConfig) -> Result<(), String> {
     cmd.stdin(std::process::Stdio::null());
     let deadline = Instant::now() + Duration::from_secs(dpkg.lock_timeout_secs);
     let mut refreshed = false;
@@ -183,11 +201,12 @@ const LOCKED: [&str; 3] = [
 ];
 
 /// What apt says when its package lists are out of date (or were never fetched).
-const STALE_LISTS: [&str; 4] = [
+const STALE_LISTS: [&str; 5] = [
     "Unable to fetch some archives",
     "is not installable",
     "has no installation candidate",
     "404  Not Found",
+    "Unable to locate package",
 ];
 
 /// A path apt reads as a package file, not a package name (it has a `/`).

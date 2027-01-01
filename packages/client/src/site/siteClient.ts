@@ -1,10 +1,11 @@
 // Typed REST client for the site (crates/protocol/README.md, "Site" and "Site access and
 // pairing"): status and settings, the admin password, the session (unlock, sign in), the PCs,
 // pairing codes, devices, join requests and codes, the approval window, PCs waiting for
-// approval, the site's API keys, users, audit, events, remote access, cloud backup and this
+// approval, the site's phones, its API keys, users, audit, events, remote access, cloud backup and this
 // server's membership of another site. Plain TypeScript over a RestClient; errors stay `ApiRequestError`s.
 
 import type {
+  AddPhone,
   OffSiteJoin,
   OffSiteJoinMade,
   OffSiteJoinMake,
@@ -29,7 +30,11 @@ import type {
   FinishSetup,
   ApprovePairing,
   MintPairingCode,
+  PatchPhone,
   PcRole,
+  Phone,
+  PhoneKind,
+  PhonePairing,
   PutPc,
   SetAdminPassword,
   SitePairingCode,
@@ -157,6 +162,23 @@ export class SiteClient {
   putPc = (id: string, body: PutPc) => this.rest.request<SitePc>("PUT", `/site/pcs/${enc(id)}`, body);
   /** Removes a PC: every key of it is revoked (admins). */
   removePc = (id: string) => this.rest.request<void>("DELETE", `/site/pcs/${enc(id)}`);
+
+  /** The site's phones, archived ones too, with what the sound desk gives each. */
+  phones = () => this.rest.get<Phone[]>("/phones");
+  /** A new phone (operators): its pairing code and QR code. */
+  addPhone = (name?: string, kind: PhoneKind = "phone") =>
+    this.rest.request<PhonePairing>("POST", "/phones", { ...(name?.trim() ? { name: name.trim() } : {}), ...(kind === "phone" ? {} : { kind }) } satisfies AddPhone);
+  /** A phone's name or expiry (admins). */
+  patchPhone = (id: string, body: PatchPhone) => this.rest.request<Phone>("PATCH", `/phones/${enc(id)}`, body);
+  /** A new pairing code (admins; operators for one that never paired): the phone paired before
+   *  is signed out at once. */
+  newPhoneCode = (id: string) => this.rest.request<PhonePairing>("POST", `/phones/${enc(id)}/code`);
+  /** Off, and kept (admins). */
+  archivePhone = (id: string) => this.rest.request<Phone>("POST", `/phones/${enc(id)}/archive`);
+  /** An archived phone on again, signed in as before (admins). */
+  reactivatePhone = (id: string) => this.rest.request<Phone>("POST", `/phones/${enc(id)}/reactivate`);
+  /** Gone from the site, and so from every program (admins). */
+  removePhone = (id: string) => this.rest.request<void>("DELETE", `/phones/${enc(id)}`);
 
   /** The server's rolling pairing code (admins). */
   pairingCode = () => this.rest.get<SitePairingCode>("/site/pairing-code");

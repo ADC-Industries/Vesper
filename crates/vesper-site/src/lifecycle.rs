@@ -489,6 +489,7 @@ impl Site {
         self.expire_sessions();
         self.expire_minted();
         self.expire_pairings();
+        self.expire_phones();
         self.restore_drive_tick();
         self.follow_membership();
         self.start_again();

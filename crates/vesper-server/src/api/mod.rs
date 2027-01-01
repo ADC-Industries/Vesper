@@ -53,6 +53,7 @@
 //! | `GET/PUT /api/v1/remote-compat` | the Remote API compatibility layer: on/off, port, listening ([`crate::remote_compat`]) |
 //! | `GET  /api/v1/presence`, `POST /api/v1/presence/locks`, `DELETE /api/v1/presence/locks/{kind}/{id}` | who has what open, edit locks ([`crate::presence`]) |
 //! | `/api/v1/site/...` | the site: joins, join codes, devices, users, tokens, audit (see [`crate::site::api`]) |
+//! | `/api/v1/phones…` | the site's phones: added with a code, named, archived, removed; each phone's own pairing and session ([`phones`]) |
 //! | `/api/v1/updates/...` | the site's update channel: signed packages, the Vesper Launchers' reports and queued actions ([`updates`], G10) |
 //! | `/api/v1/mosaic/...` | the site's display boxes, their screens and channels (Vesper Mosaic, see [`crate::mosaic`]) |
 //! | `/api/v1/signage/...` | the site's signage channels, playlists, feeds and override (see [`crate::signage`]) |
@@ -79,8 +80,8 @@
 //! `tauri://localhost`); preflight `OPTIONS` requests need no token. Everything outside `/api`
 //! is the built control UI ([`crate::ServerConfig::ui_dir`]) with a single-page-app fallback
 //! to `index.html`, except `/admin/`, which is Vesper Site Manager's own build
-//! ([`crate::ServerConfig::site_manager_ui`]); neither needs a token (the apps pair
-//! themselves).
+//! ([`crate::ServerConfig::site_manager_ui`]), and `/mix/`, the musicians' mix page in the same
+//! build ([`MIX_PAGE`]); none needs a token (the apps pair themselves).
 
 // Each area keeps its own routes (`routes()`), merged by [`router`].
 mod cantor;
@@ -100,6 +101,7 @@ mod machine;
 mod media;
 mod mosaic;
 mod passing;
+mod phones;
 mod presence;
 mod remote;
 mod reports;
@@ -146,8 +148,8 @@ use model::{
     PlaylistItemKind, PlaylistNodeKind, Presentation, PresentationId, SlideId,
 };
 use protocol::{
-    ApiError, Command, CommandResponse, ErrorCode, LibrarySummary, MediaAssetInfo, MediaBinDetail,
-    MediaBinItemInfo, MediaBinNode, MediaBinNodeType, PairRequest, PlaylistDetail,
+    ApiError, Command, CommandResponse, ErrorCode, LibrarySummary, MIX_PAGE, MediaAssetInfo,
+    MediaBinDetail, MediaBinItemInfo, MediaBinNode, MediaBinNodeType, PairRequest, PlaylistDetail,
     PlaylistItemDetail, PlaylistMedia, PlaylistNodeType, PlaylistTreeNode, PresentationSummary,
     ServerInfo,
 };
@@ -256,6 +258,7 @@ pub const CAPABILITIES: &[&str] = &[
     "transcripts",
     "readyCheck",
     "services",
+    "phones",
 ];
 
 /// Builds the router.
@@ -321,6 +324,7 @@ pub fn router(app: AppState) -> Router {
         .merge(updates::routes())
         .merge(server_machine::routes())
         .merge(services::routes())
+        .merge(phones::routes(&app))
         .merge(faults::routes())
         .merge(machine::routes())
         .merge(mosaic::routes())
@@ -354,7 +358,18 @@ pub fn router(app: AppState) -> Router {
 /// under it is always one of the build's files.
 const SITE_MANAGER_PATH: &str = "/admin";
 
-/// Everything outside `/api/v1`: Vesper Site Manager under `/admin/`, the control UI (a
+/// The mix page's file in Vesper Site Manager's build: that build is served at [`MIX_PAGE`]
+/// too, with this file for its first page.
+const MIX_PAGE_FILE: &str = "/mix.html";
+
+/// What of `path` is under `base` (without its last `/`): empty, or from its `/` on.
+fn under<'a>(path: &'a str, base: &str) -> Option<&'a str> {
+    path.strip_prefix(base)
+        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Everything outside `/api/v1`: Vesper Site Manager under `/admin/`, the musicians' mix page
+/// under `/mix/`, the control UI (a
 /// single-page app: unknown paths get `index.html`), or a JSON 404 for `/api/...` and where the
 /// app isn't there.
 async fn ui_or_not_found(State(app): State<AppState>, req: Request) -> Response {
@@ -363,20 +378,21 @@ async fn ui_or_not_found(State(app): State<AppState>, req: Request) -> Response 
     if api || !matches!(*req.method(), Method::GET | Method::HEAD) {
         return not_found_route(req).await.into_response();
     }
-    if let Some(rest) = path.strip_prefix(SITE_MANAGER_PATH)
-        && (rest.is_empty() || rest.starts_with('/'))
-    {
-        return match &app.site_manager_ui {
-            // (Its files are named relative to the page: it needs the slash.)
-            Some(_) if rest.is_empty() => {
-                axum::response::Redirect::permanent("/admin/").into_response()
-            }
-            Some(dir) => {
-                let rest = rest.to_owned();
-                site_manager_file(dir, &rest, req).await
-            }
-            None => not_found_route(req).await.into_response(),
+    let mix = under(path, MIX_PAGE.trim_end_matches('/'));
+    if let Some(rest) = mix.or_else(|| under(path, SITE_MANAGER_PATH)) {
+        let Some(dir) = &app.site_manager_ui else {
+            return not_found_route(req).await.into_response();
         };
+        // (Its files are named relative to the page: it needs the slash.)
+        if rest.is_empty() {
+            return axum::response::Redirect::permanent(&format!("{path}/")).into_response();
+        }
+        let file = match rest {
+            "/" if mix.is_some() => MIX_PAGE_FILE,
+            rest => rest,
+        }
+        .to_owned();
+        return site_manager_file(dir, &file, req).await;
     }
     match &app.ui_dir {
         Some(dir) => {
@@ -552,9 +568,10 @@ async fn authenticate(
         // Signing in with the admin password, from a computer that isn't paired.
         || (req.method() == Method::POST
             && (path == "/api/v1/site/admin-login" || path.starts_with("/api/v1/site/admin-login/")))
-        // A musician's phone: its pairing code, then its own credential (`crate::cantor::voice`).
+        // A phone of the site's: its pairing code, then its own credential (`phones`).
         || (req.method() == Method::POST
-            && (path == "/api/v1/cantor/voice/enrol" || path == "/api/v1/cantor/voice/session"))
+            && (path == "/api/v1/phones/enrol" || path == "/api/v1/phones/session"))
+        || (req.method() == Method::GET && path == "/api/v1/phones/packs")
         || ((req.method() == Method::GET || req.method() == Method::DELETE)
             && path.starts_with("/api/v1/pair/"));
     let launcher = launcher.filter(|_| updates::launcher_route(req.method(), path));

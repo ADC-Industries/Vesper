@@ -73,8 +73,8 @@ describe("Updates words", () => {
     expect(roleLabel("siteManager")).toBe("Site Manager");
     expect(roleLabel("somethingNew")).toBe("somethingNew");
     expect(productName("oriel")).toBe("Vesper Oriel");
-    expect(productName("vesper-mosaic-display")).toBe("Vesper Mosaic Display");
-    expect(productName("mosaic-display")).toBe("Vesper Mosaic Display");
+    expect(productName("vesper-mosaic-display")).toBe("Vesper Mosaic");
+    expect(productName("mosaic-display")).toBe("Vesper Mosaic");
     expect(seenAgo(10)).toBe("just now");
     expect(seenAgo(185)).toBe("3 min ago");
     expect(healthLine({ cpus: 8, cpuPercent: 12.4, memoryTotal: 16 * 2 ** 30, memoryAvailable: 8 * 2 ** 30, diskTotal: 100 * 2 ** 30, diskFree: 50 * 2 ** 30, gpus: ["amdgpu"] })).toBe(

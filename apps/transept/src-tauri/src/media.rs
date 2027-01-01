@@ -4,7 +4,7 @@
 //!
 //! - **The Node:** the one the Vesper Launcher hosts for this PC's link (its endpoint in
 //!   `GET /launcher/v1/link`, `nodeEndpoint`), else the machine's own (a Vesper server or
-//!   Mosaic Display on this PC hosts it on the machine's endpoint, which IDN's
+//!   Mosaic on this PC hosts it on the machine's endpoint, which IDN's
 //!   `Node::connect` finds). Its `secure_config` and `link_config` let the inputs take the
 //!   site's encrypted sources; on the server's own machine IDN takes the pictures from the
 //!   output's shared memory by itself (`machine/1`: no encode, no network).
@@ -190,7 +190,7 @@ fn status(state: &str, message: Option<&str>, via: Option<&str>) -> InvokeRespon
 pub enum NodeVia {
     /// The Node the Launcher hosts for this PC's link.
     Launcher,
-    /// The machine's own Node (a Vesper server or Mosaic Display hosts it, or an installed one).
+    /// The machine's own Node (a Vesper server or Mosaic hosts it, or an installed one).
     Machine,
 }
 

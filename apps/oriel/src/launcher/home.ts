@@ -15,7 +15,7 @@ const APPS: [string, string, string][] = [
 ];
 const BACKGROUND: [string, string, string][] = [
   ["server", "Vesper server", "Sends slides and media to your screens"],
-  ["display", "Mosaic Display", "Makes this PC drive a TV or projector"],
+  ["display", "Mosaic", "Makes this PC drive a TV or projector"],
 ];
 
 /** What a click on an app's button does (null: nothing now). */

@@ -8,7 +8,7 @@
 //! network checks come along as they are ([`DiagReport::idn`]): the same report Oriel's
 //! Diagnostics dialog and the Launcher already show.
 //!
-//! First answered by Vesper Mosaic Display (`GET diagnostics` on the box, [`crate::mosaic_box`];
+//! First answered by Vesper Mosaic (`GET diagnostics` on the box, [`crate::mosaic_box`];
 //! its section [`BOX_SECTION`]), which the site's server fetches for Vesper Site Manager ▸ Devices
 //! (`GET /api/v1/mosaic/boxes/{machine}/diagnostics`).
 

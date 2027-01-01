@@ -2,7 +2,7 @@
 //!
 //! Vesper's shared Rust client for a site's Vesper server, used by the Vesper Launcher (its
 //! pairing, the update channel, the PC's app keys it holds) and meant for Oriel's native side
-//! and Vesper Mosaic Display:
+//! and Vesper Mosaic:
 //!
 //! - [`pairing`]: `POST /api/v1/pair` and waiting for an admin's approval, answers in words for
 //!   people;

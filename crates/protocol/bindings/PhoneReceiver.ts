@@ -2,26 +2,19 @@
 
 /**
  * Where a phone's in-ear receiver (IDN's `idn_iem::receiver`) reaches the desk: its address
- * with the port (`desk` in the receiver's configuration), the site CA to pin (the port
- * presents the certificate the site signed), and the desk's UDP ports for firewalls.
+ * with the port (`desk` in the receiver's configuration), whose certificate it presents, and
+ * the desk's UDP ports for firewalls. The site CA to pin is the session's.
  */
-export type CantorVoiceDesk = { 
+export type PhoneReceiver = { 
 /**
  * `HOST:PORT` (the host the phone reached this server by; the phones' HTTPS port).
  */
 address: string, 
 /**
- * The phones' HTTPS port ([`CANTOR_PHONE_PORT`] unless the server was told another).
+ * The phones' HTTPS port ([`crate::CANTOR_PHONE_PORT`] unless the server was told
+ * another).
  */
 port: number, 
-/**
- * The site CA certificate, PEM: what the receiver pins (`Trust::Certificate`).
- */
-siteCa: string, 
-/**
- * The site CA's fingerprint (64 hex digits, as the site shows it), to compare.
- */
-siteCaFingerprint: string, 
 /**
  * The fingerprint of the desk's own certificate in the site (64 hex digits): the receiver
  * takes this machine alone (`machine` in its configuration), not any other of the site

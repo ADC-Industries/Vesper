@@ -4,7 +4,7 @@
 //! | Role | Made true | Undone |
 //! |---|---|---|
 //! | presentation server | the Vesper server's service enabled and started (`vesper.service`, or `vesper-display.service` when that one is enabled; Windows: the "Vesper" task) | disabled and stopped |
-//! | display box (Mosaic) | no Vesper server (disabled and stopped); Vesper Mosaic Display installed (the "Add app" machinery: the site's channel, else GitHub), its service told the Launcher's machine ID (a systemd drop-in; Windows: a file in the box's state folder) and enabled and started (Windows: its logon task "Vesper Mosaic Display", in the display account's automatic sign-in), then joined to the site with a code the site's server makes for this machine ([`crate::channel::Channel::join_code`], so nobody types a second code; `vesper-mosaic-display --idn-node client-only join CODE`, which hands it to the Node the service hosts) | its service stopped and disabled (the package stays installed, with the box's site membership) |
+//! | display box (Mosaic) | no Vesper server (disabled and stopped); Vesper Mosaic installed (the "Add app" machinery: the site's channel, else GitHub), its service told the Launcher's machine ID (a systemd drop-in; Windows: a file in the box's state folder) and enabled and started (Windows: its logon task "Vesper Mosaic Display", in the display account's automatic sign-in), then joined to the site with a code the site's server makes for this machine ([`crate::channel::Channel::join_code`], so nobody types a second code; `vesper-mosaic-display --idn-node client-only join CODE`, which hands it to the Node the service hosts) | its service stopped and disabled (the package stays installed, with the box's site membership) |
 //!
 //! Since the roles of `docs/LAUNCHER-PLAN.md` "Roles and products" ([`crate::machine`]), a
 //! role chosen with `PUT /launcher/v1/machine` also installs what it ticks and removes what is
@@ -18,7 +18,7 @@
 //! | Cantor | `cantorInstall` (as Oriel) | `cantorRemove` (as Oriel) |
 //! | Vesper server | `serverInstall`, then `serverOn`; for a server joining a site `siteJoin` (the server joins it, `POST /api/v1/site/join` on this PC); for one set up from a backup `restore` ([`crate::restore`]); `ownJoin` (the Launcher joins its own server's site with that server's code) | `serverOff`, `serverBackup` (its library and settings copied into the Launcher's `backups/`), `serverRemove` |
 //! | Codex | `library`: the server's library here or the site's (recorded; the server keeps a library by itself while it runs its own site) | the same step |
-//! | Mosaic Display | as the display box role above | `mosaicOff`, then `mosaicRemove` |
+//! | Mosaic | as the display box role above | `mosaicOff`, then `mosaicRemove` |
 //!
 //! **An app never fails a server's setup.** On a PC with the server, an app
 //! ([`crate::machine::APPS`]) that can't be had or installed is left out: its step is `skipped`
@@ -37,12 +37,12 @@
 //! picks a role. Each step is recorded in `roles.json` as it succeeds, so a run that failed
 //! (no site yet, the server unreachable) is retried from where it stopped, every minute and as
 //! soon as the machine joins the site. A role whose undo has begun leaves `applied` at once, and
-//! Vesper Mosaic Display's service is stopped whenever the display role isn't wanted, so a run
+//! Vesper Mosaic's service is stopped whenever the display role isn't wanted, so a run
 //! that stopped partway never leaves the machine half set up when the roles change back.
 //!
-//! No IDN Node is installed with the Launcher (the server and Vesper Mosaic Display host the
+//! No IDN Node is installed with the Launcher (the server and Vesper Mosaic host the
 //! machine's Node; `docs/MOSAIC-DISPLAY-PLAN.md` §6a, §7). Windows display boxes get Vesper
-//! Mosaic Display too (its installer registers the logon task; the role's note asks for the
+//! Mosaic too (its installer registers the logon task; the role's note asks for the
 //! automatic sign-in, [`WINDOWS_AUTOLOGON_NOTE`]).
 
 use crate::config::InstallKind;
@@ -65,12 +65,12 @@ pub const APPS_RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 /// site).
 const JOIN_RETRY: Duration = Duration::from_millis(500);
 
-/// Vesper Mosaic Display's product and unit.
+/// Vesper Mosaic's product and unit.
 const MOSAIC: &str = crate::mosaic_display::PRODUCT_ID;
 const MOSAIC_UNIT: &str = crate::mosaic_display::UNIT;
 const MOSAIC_TASK: &str = crate::mosaic_display::TASK;
 
-/// PowerShell's arguments that print the state of Vesper Mosaic Display's task (`Ready`,
+/// PowerShell's arguments that print the state of Vesper Mosaic's task (`Ready`,
 /// `Running`, `Disabled`, …: the enum's names, the same in every Windows language, unlike
 /// `schtasks /Query`'s), or fail when there is no such task.
 const TASK_STATE: [&str; 4] = [
@@ -85,14 +85,14 @@ pub fn task_running(state: &str) -> bool {
     state.trim().eq_ignore_ascii_case("running")
 }
 
-/// The drop-in that hands Vesper Mosaic Display's service the machine ID.
+/// The drop-in that hands Vesper Mosaic's service the machine ID.
 fn mosaic_drop_in(machine_id: &str) -> String {
     format!(
         "# Written by the Vesper Launcher (display box role): the box reports the Launcher's\n# machine ID to the site's server.\n[Service]\nEnvironment=VESPER_MACHINE_ID={machine_id}\n"
     )
 }
 
-/// The drop-in the display box role writes for Vesper Mosaic Display's unit (in
+/// The drop-in the display box role writes for Vesper Mosaic's unit (in
 /// [`crate::config::SystemConfig::systemd_dir`]).
 pub const MOSAIC_DROP_IN: &str = "vesper-mosaic-display.service.d/vesper-launcher.conf";
 
@@ -109,7 +109,7 @@ pub struct RolesFile {
     /// The roles made true on the machine.
     #[serde(default)]
     pub applied: Vec<String>,
-    /// The display box role set up Vesper Mosaic Display (its service is the Launcher's to
+    /// The display box role set up Vesper Mosaic (its service is the Launcher's to
     /// enable, start after an install, and stop again when the role goes).
     #[serde(default)]
     pub mosaic: bool,
@@ -211,7 +211,7 @@ pub enum Step {
     ServerOn,
     /// The Vesper server's service stopped and disabled.
     ServerOff,
-    /// Vesper Mosaic Display installed ("Add app": the site's channel, else GitHub).
+    /// Vesper Mosaic installed ("Add app": the site's channel, else GitHub).
     MosaicInstall,
     /// Its service told the machine ID, enabled and started.
     MosaicOn,
@@ -242,7 +242,7 @@ pub enum Step {
     ServerBackup,
     /// The Vesper server uninstalled.
     ServerRemove,
-    /// Vesper Mosaic Display uninstalled.
+    /// Vesper Mosaic uninstalled.
     MosaicRemove,
     /// The library's setting for the server here.
     Library,
@@ -299,13 +299,13 @@ impl Step {
         match self {
             Step::ServerOn => "Start the Vesper server (and at every boot)",
             Step::ServerOff => "Stop the Vesper server here (a display box runs none)",
-            Step::MosaicInstall => "Install Vesper Mosaic Display",
+            Step::MosaicInstall => "Install Vesper Mosaic",
             Step::MosaicOn if cfg!(windows) => {
-                "Start Vesper Mosaic Display (at the display account's automatic sign-in)"
+                "Start Vesper Mosaic (at the display account's automatic sign-in)"
             }
-            Step::MosaicOn => "Start Vesper Mosaic Display (from boot, no desktop)",
+            Step::MosaicOn => "Start Vesper Mosaic (from boot, no desktop)",
             Step::MosaicJoin => "Join the display box to the site",
-            Step::MosaicOff => "Stop Vesper Mosaic Display (it stays installed)",
+            Step::MosaicOff => "Stop Vesper Mosaic (it stays installed)",
             Step::OrielInstall => "Install Oriel",
             Step::OrielRemove => "Remove Oriel",
             Step::SiteManagerInstall => "Install Vesper Site Manager",
@@ -317,7 +317,7 @@ impl Step {
             Step::ServerInstall => "Install the Vesper server",
             Step::ServerBackup => "Back up the server's library and settings",
             Step::ServerRemove => "Remove the Vesper server",
-            Step::MosaicRemove => "Remove Vesper Mosaic Display",
+            Step::MosaicRemove => "Remove Vesper Mosaic",
             Step::Library => "Set where the site's library is kept",
             Step::SiteJoin => "Join the server to the site",
             Step::Restore => "Restore the backup",
@@ -759,11 +759,7 @@ impl Launcher {
         let mut left = protocol::LauncherLeft::default();
         let mut problems = Vec::new();
         if let Some(s) = &site {
-            left.site_name = Some(if s.site_name.is_empty() {
-                s.server_name.clone()
-            } else {
-                s.site_name.clone()
-            });
+            left.site_name = Some(s.shown_name().to_string());
             let c = s.client().with_timeout(Duration::from_secs(15));
             let machine = self.machine_id().to_string();
             let (token, server) = (s.token.clone(), s.server.clone());
@@ -825,7 +821,7 @@ impl Launcher {
     }
 
     /// Stops what needs a site, the machine having left its own: the display box role's Vesper
-    /// Mosaic Display (stopped and disabled, as `mosaicOff`; it stays installed). The role
+    /// Mosaic (stopped and disabled, as `mosaicOff`; it stays installed). The role
     /// isn't made true any more: it is set up again (and the box joined) once the machine is
     /// in a site again. The products stopped, by name.
     async fn stop_what_needs_a_site(self: &Arc<Self>) -> Result<Vec<String>, String> {
@@ -856,8 +852,8 @@ impl Launcher {
         }
         match r {
             Ok(Some(note)) if note.starts_with('-') => Ok(Vec::new()),
-            Ok(_) => Ok(vec!["Vesper Mosaic Display".to_string()]),
-            Err(e) => Err(format!("Vesper Mosaic Display couldn't be stopped: {e}")),
+            Ok(_) => Ok(vec!["Vesper Mosaic".to_string()]),
+            Err(e) => Err(format!("Vesper Mosaic couldn't be stopped: {e}")),
         }
     }
 
@@ -1377,7 +1373,7 @@ impl Launcher {
             Step::MosaicOff => {
                 if !self.mosaic_installed().await {
                     self.set_mosaic(false);
-                    return Ok(Some("-Vesper Mosaic Display isn't installed".into()));
+                    return Ok(Some("-Vesper Mosaic isn't installed".into()));
                 }
                 if cfg!(windows) {
                     // Ended and disabled: its trigger repeats every minute.
@@ -1403,14 +1399,14 @@ impl Launcher {
         }
     }
 
-    /// Whether `product` is a service the roles run (Vesper Mosaic Display on a display box
+    /// Whether `product` is a service the roles run (Vesper Mosaic on a display box
     /// the role set up): it is enabled and started after each install, so its health check
     /// (and a first install's) can pass.
     pub(crate) fn role_runs(&self, product: &str) -> bool {
         product == MOSAIC && lock(&self.roles_file).mosaic
     }
 
-    /// Whether `product` is a service the roles have stopped: Vesper Mosaic Display while no
+    /// Whether `product` is a service the roles have stopped: Vesper Mosaic while no
     /// display role runs it ([`Launcher::role_runs`]) and its service isn't running (an
     /// admin's own start of it is still health checked). Its install neither starts it nor
     /// is checked by its health URL.
@@ -1436,7 +1432,7 @@ impl Launcher {
         self.start_mosaic().await
     }
 
-    /// Vesper Mosaic Display's service enabled and started with the Launcher's machine ID in
+    /// Vesper Mosaic's service enabled and started with the Launcher's machine ID in
     /// its unit ([`Launcher::mosaic_machine_id`]). A service already running when that drop-in
     /// was written or changed (an admin started it, or the ID changed) read its machine ID at
     /// its start, and `enable --now` doesn't restart it: it is restarted, so the box reports
@@ -1459,7 +1455,7 @@ impl Launcher {
         Ok(())
     }
 
-    /// Whether Vesper Mosaic Display is installed: dpkg's word (its package), else the
+    /// Whether Vesper Mosaic is installed: dpkg's word (its package), else the
     /// Launcher's record when dpkg can't be asked. A record dpkg contradicts (the package
     /// removed outside the Launcher, `apt remove`) is forgotten, so the role installs it again
     /// rather than counting it as installed and failing on its masked unit for ever (R9 A3-1).
@@ -1499,7 +1495,7 @@ impl Launcher {
         }
     }
 
-    /// The machine ID handed to Vesper Mosaic Display's service (a systemd drop-in, with
+    /// The machine ID handed to Vesper Mosaic's service (a systemd drop-in, with
     /// `daemon-reload` when it changed): the Launcher's state folder, where its ID file is,
     /// isn't readable by the service's user, and the box must report the Launcher's ID.
     /// Whether the drop-in was written (or its reload was owed): a running service then still
@@ -1513,7 +1509,7 @@ impl Launcher {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         {
             return Err(format!(
-                "the machine ID {id:?} can't be handed to Vesper Mosaic Display"
+                "the machine ID {id:?} can't be handed to Vesper Mosaic"
             ));
         }
         let path = sys.systemd_dir.join(MOSAIC_DROP_IN);
@@ -1540,7 +1536,7 @@ impl Launcher {
         Ok(true)
     }
 
-    /// Windows: Vesper Mosaic Display's logon task enabled and started, the machine ID in the
+    /// Windows: Vesper Mosaic's logon task enabled and started, the machine ID in the
     /// box's state folder first ([`crate::mosaic_display::write_machine_id_copy`]; a box
     /// already running with another ID is ended and started again, as on Linux). The task runs
     /// only while the display account is signed in: when it isn't, the box starts at its next
@@ -1551,13 +1547,13 @@ impl Launcher {
         let changed = crate::mosaic_display::write_machine_id_copy(&sys.mosaic_display_state, &id)
             .map_err(|e| {
                 format!(
-                    "can't hand the machine ID to Vesper Mosaic Display in {}: {e}",
+                    "can't hand the machine ID to Vesper Mosaic in {}: {e}",
                     sys.mosaic_display_state.display()
                 )
             })?;
         let state = run(Path::new("powershell"), &TASK_STATE).await.map_err(|e| {
             format!(
-                "Vesper Mosaic Display's scheduled task \"{MOSAIC_TASK}\" isn't there ({e}): run its installer again"
+                "Vesper Mosaic's scheduled task \"{MOSAIC_TASK}\" isn't there ({e}): run its installer again"
             )
         })?;
         if changed && task_running(&state) {
@@ -1576,7 +1572,7 @@ impl Launcher {
     /// A product installed (`key`: `oriel`, `server`, `display`), as "Add app" installs one:
     /// the newest version for this machine from where the person chose ([`Source`]: the site's
     /// channel, else GitHub; or the packages given), verified, installed and health checked
-    /// (Vesper Mosaic Display's service is started for that: [`Launcher::role_runs`]). Its
+    /// (Vesper Mosaic's service is started for that: [`Launcher::role_runs`]). Its
     /// progress is kept for the screens ([`Launcher::machine_run`]).
     ///
     /// [`Source`]: crate::machine::Source
@@ -2273,7 +2269,7 @@ mod tests {
             plan(&v(&["presentation"]), &[], mosaic(false)),
             vec![ServerOff]
         );
-        // A display role applied without Vesper Mosaic Display's service has nothing to undo.
+        // A display role applied without Vesper Mosaic's service has nothing to undo.
         assert_eq!(
             plan(&v(&["display"]), &v(&["presentation"]), mosaic(false)),
             vec![ServerOn]
@@ -2281,7 +2277,7 @@ mod tests {
         assert_eq!(acted(&v(&["mixer", "display"])), v(&["display"]));
     }
 
-    /// A display box gets Vesper Mosaic Display: installed, started, then joined;
+    /// A display box gets Vesper Mosaic: installed, started, then joined;
     /// undone by stopping it (the package stays). Where it can't be set up, nothing is
     /// stopped: the one step says why.
     #[test]
@@ -2328,7 +2324,7 @@ mod tests {
         assert!(WINDOWS_AUTOLOGON_NOTE.contains("no picture from a service"));
         let e = another_node_error("w", "e");
         if cfg!(windows) {
-            assert!(e.contains("Vesper Mosaic Display"), "{e}");
+            assert!(e.contains("Vesper Mosaic"), "{e}");
         } else {
             assert!(e.contains("systemctl restart vesper-mosaic-display"), "{e}");
         }

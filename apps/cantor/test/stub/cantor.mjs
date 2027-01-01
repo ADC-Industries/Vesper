@@ -7,6 +7,7 @@
 // answer synthetic plugins. Cantor Live 3: markers on recordings (`/cantor/markers`,
 // `/cantor/recordings/{name}/markers…`). Synthetic data only.
 
+import { phonePairing } from "../../../oriel/test/stub/phones.mjs";
 import { ownServiceRoute } from "../../../oriel/test/stub/routes/services.mjs";
 import { PLUGINS, applyCommands, busSources, deskState, newDesk, pluginParams, siteSources } from "./cantorDesk.mjs";
 
@@ -38,12 +39,13 @@ export function cantorControl() {
       { name: "Speech", strips: [16, 17, 18, 31, 32, "dca:4"] },
     ],
     wedges: [1, 2],
+    packs: [7, 8],
     recallScope: { channels: true, buses: true, outputs: true },
     defaultFadeS: 0.2,
     block: 64,
     /** The block the desk runs (after Apply & restart audio). */
     runningBlock: undefined,
-    /** Phones (`/cantor/voice`). */
+    /** Phones (`/cantor/voice`, `/phones`). */
     voice: newVoice(),
     /** Cantor Live: the recordings (`/cantor/recordings`), the one being made (the desk's
      *  `record`) and the soundcheck (the desk's `soundcheck`). */
@@ -209,27 +211,24 @@ function recordingsRoute(c, ctx, req, res, path, query) {
   return false;
 }
 
-// ---- Phones (`/cantor/voice…`), synthetic ----
-
-const DAY = 86_400_000;
-const T0 = Date.UTC(2026, 11, 13, 15, 0, 0);
+// ---- Phones (the desk's part `/cantor/voice…`, the site's `/phones…`), synthetic ----
 
 const device = (id, name, more = {}) => ({
   id,
   name,
   user: `phone:${id}`,
+  kind: "phone",
   state: "active",
-  createdMs: T0,
-  pairedMs: T0 + 60_000,
-  onExpiry: "archive",
   muted: false,
   mixes: [],
+  packs: [],
+  mixing: false,
   talking: false,
   ...more,
 });
 
-/** The phones as the shots start: four paired (one talking, one muted), two archived (one had
- *  paired: brought back as it was; one never did: a new code). */
+/** The phones as the shots start: four paired (one talking, one muted), one waiting for its
+ *  code, two archived; and two tablets' browsers, one with its mix page open. */
 export function newVoice() {
   return {
     available: true,
@@ -243,10 +242,13 @@ export function newVoice() {
     devices: [
       device("p1", "Drums", { mixes: ["drums"], talking: true }),
       device("p2", "Keys", { mixes: ["keys", "drums"] }),
-      device("p3", "Bass", { mixes: ["drums", "keys"], muted: true, expiresMs: T0 + 30 * DAY }),
-      device("p4", "Guest vocal", { mixes: ["keys"], expiresMs: T0 + 2 * DAY, onExpiry: "delete" }),
+      device("p3", "Bass", { mixes: ["drums", "keys"], muted: true }),
+      device("p4", "Guest vocal", { mixes: ["keys"] }),
       device("p5", "Sub guitar", { state: "archived", mixes: ["keys"] }),
-      device("p6", "Spare phone", { state: "archived", pairedMs: undefined }),
+      device("p6", "Spare phone", { state: "archived" }),
+      device("p7", "New singer", { state: "pending" }),
+      device("p8", "Bass tablet", { kind: "browser", packs: [7], mixing: true }),
+      device("p9", "Guitar tablet", { kind: "browser" }),
     ],
   };
 }
@@ -259,32 +261,7 @@ export function voiceState(c) {
   return { ...c.voice, devices: c.voice.devices.map((d) => (d.state === "active" && LISTENING[d.id] ? { ...d, listening: LISTENING[d.id] } : d)) };
 }
 
-/** A QR-looking picture for the shots (not a readable code). */
-function fakeQr(text) {
-  const n = 29;
-  let seed = [...text].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);
-  const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) >>> 16) & 1;
-  const finder = (x, y) => [[0, 0], [n - 7, 0], [0, n - 7]].some(([fx, fy]) => x >= fx && x < fx + 7 && y >= fy && y < fy + 7);
-  const on = (x, y) => {
-    for (const [fx, fy] of [[0, 0], [n - 7, 0], [0, n - 7]]) {
-      if (x >= fx && x < fx + 7 && y >= fy && y < fy + 7) {
-        const dx = x - fx, dy = y - fy;
-        return dx === 0 || dx === 6 || dy === 0 || dy === 6 || (dx >= 2 && dx <= 4 && dy >= 2 && dy <= 4);
-      }
-    }
-    return !finder(x, y) && rnd() === 1;
-  };
-  let d = "";
-  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (on(x, y)) d += `M${x + 4},${y + 4}h1v1h-1z`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n + 8} ${n + 8}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
-}
-
 let nextDevice = 10;
-function pairingOf(d) {
-  const code = "7KQ4M-X9PRT";
-  return { device: d, code, link: `vesper-cantor://pair?server=booth-a.local:51000&code=${code.replace("-", "")}`, qrSvg: fakeQr(code), expiresMs: Date.now() + DAY };
-}
-
 const readBody = (req) =>
   new Promise((resolve) => {
     let body = "";
@@ -316,49 +293,37 @@ function voiceRoute(c, ctx, req, res, path) {
     });
     return true;
   }
-  if (path === "/cantor/voice/devices" && req.method === "POST") {
-    const d = device(`p${nextDevice++}`, `Phone ${v.devices.length + 1}`, { state: "pending", pairedMs: undefined, codeExpiresMs: Date.now() + DAY });
-    v.devices.push(d);
-    ctx.json(res, 200, pairingOf(d));
-    return true;
-  }
-  if (path === "/cantor/voice/devices" && req.method === "DELETE") {
-    v.devices = [];
-    return send(), true;
-  }
-  const m = /^\/cantor\/voice\/devices\/([^/]+)(?:\/(archive|reactivate|code))?$/.exec(path);
-  if (!m) return false;
+  const m = /^\/cantor\/voice\/devices\/([^/]+)$/.exec(path);
+  if (!m || req.method !== "PATCH") return false;
   const d = v.devices.find((x) => x.id === decodeURIComponent(m[1]));
   if (!d) return ctx.apiError(res, 404, "notFound", "no such phone"), true;
-  if (m[2] === "archive" && req.method === "POST") {
-    d.state = "archived";
-    return send(), true;
-  }
-  if (m[2] === "reactivate" && req.method === "POST") {
-    if (d.state !== "archived" || !d.pairedMs) return ctx.apiError(res, 409, "conflict", "never paired: give it a new pairing code"), true;
-    if (d.expiresMs && d.expiresMs < Date.now()) d.expiresMs = undefined;
-    d.state = "active";
-    return send(), true;
-  }
-  if (m[2] === "code" && req.method === "POST") {
-    if (d.state === "active") return ctx.apiError(res, 409, "conflict", "paired: archive it first"), true;
-    Object.assign(d, { state: "pending", pairedMs: undefined, codeExpiresMs: Date.now() + DAY, expiresMs: undefined });
-    ctx.json(res, 200, pairingOf(d));
-    return true;
-  }
-  if (!m[2] && req.method === "DELETE") {
-    v.devices = v.devices.filter((x) => x !== d);
-    return send(), true;
-  }
-  if (!m[2] && req.method === "PATCH") {
+  void readBody(req).then((b) => {
+    for (const k of ["muted", "mixes", "packs"]) if (b[k] !== undefined) d[k] = b[k];
+    send();
+  });
+  return true;
+}
+
+/** The site's phones, as far as this app uses them: add one, a new code, remove one (admins). */
+function phonesRoute(c, ctx, req, res, path) {
+  const v = c.voice;
+  if (path === "/phones" && req.method === "POST") {
     void readBody(req).then((b) => {
-      for (const k of ["name", "muted", "mixes", "onExpiry"]) if (b[k] !== undefined) d[k] = b[k];
-      if (b.expiresMs !== undefined) d.expiresMs = b.expiresMs ?? undefined;
-      send();
+      const d = device(`p${nextDevice++}`, b.name || `New ${b.kind ?? "phone"} ${v.devices.length + 1}`, { kind: b.kind ?? "phone", state: "pending" });
+      v.devices.push(d);
+      ctx.json(res, 200, phonePairing(d));
     });
     return true;
   }
-  return false;
+  const m = /^\/phones\/([^/]+?)(\/code)?$/.exec(path);
+  const d = m && v.devices.find((x) => x.id === decodeURIComponent(m[1]));
+  if (!d) return ctx.apiError(res, 404, "notFound", "no such phone"), true;
+  if (m[2] && req.method === "POST") return ctx.json(res, 200, phonePairing(d)), true;
+  if (m[2] || req.method !== "DELETE") return false;
+  if (c.role !== "admin") return ctx.apiError(res, 403, "forbidden", "for the site's admins"), true;
+  v.devices = v.devices.filter((x) => x !== d);
+  res.writeHead(204).end();
+  return true;
 }
 
 /** `CantorState` as the server sends it: Vesper's status and the desk's state (null while it doesn't run). */
@@ -373,6 +338,7 @@ export function cantorState(c) {
       snapshotFades: Object.fromEntries(c.snapshots.map((n) => [n, 0.2])),
       vesperInput: 63,
       wedges: c.wedges ?? [],
+      packs: c.packs ?? [],
       talkbackInput: 62,
       talker: false,
       layers: c.layers ?? [],
@@ -404,6 +370,7 @@ const refusedKey = (refused) =>
 /** `addRoutes` entry: `(ctx) => handler`. */
 export const cantorRoutes = (c) => (ctx) => (req, res, { path, query }) => {
   if (path.startsWith("/cantor/voice") && voiceRoute(c, ctx, req, res, path)) return true;
+  if (path.startsWith("/phones") && phonesRoute(c, ctx, req, res, path)) return true;
   if ((path === "/cantor/markers" || /^\/cantor\/recordings\/[^/]+\/markers/.test(path)) && markersRoute(c, ctx, req, res, path)) return true;
   if (path === "/cantor/surfaces") {
     if (c.role !== "admin") return ctx.apiError(res, 403, "forbidden", "for the site's admins"), true;

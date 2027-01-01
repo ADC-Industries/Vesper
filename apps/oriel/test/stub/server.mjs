@@ -41,6 +41,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { packsClosed, packsHeard, packsOpened } from "./packs.mjs";
 import { presenceStub } from "./routes/presence.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -507,7 +508,9 @@ export async function startStub({ port = 0, host = "127.0.0.1", dist = resolve(H
   }
 
   function serveStatic(res, urlPath) {
-    const rel = normalize(decodeURIComponent(urlPath)).replace(/^([/\\])+/, "");
+    // (`/mix/`: the mix page of Site Manager's build, as the server has it.)
+    const path = urlPath === "/mix/" ? "/mix.html" : urlPath.replace(/^\/mix\//, "/");
+    const rel = normalize(decodeURIComponent(path)).replace(/^([/\\])+/, "");
     let file = join(dist, rel);
     if (!file.startsWith(dist) || !existsSync(file) || statSync(file).isDirectory()) file = join(dist, "index.html");
     if (!existsSync(file)) {
@@ -530,10 +533,12 @@ export async function startStub({ port = 0, host = "127.0.0.1", dist = resolve(H
   httpServer.on("upgrade", (req, socket) => {
     const u = new URL(req.url ?? "/", "http://stub");
     const key = req.headers["sec-websocket-key"];
-    if (current !== "local" || u.pathname !== "/api/v1/ws" || !key) return socket.destroy();
+    const packs = u.pathname === "/api/v1/phones/packs";
+    if (current !== "local" || (u.pathname !== "/api/v1/ws" && !packs) || !key) return socket.destroy();
     socket.write(
       "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" + `Sec-WebSocket-Accept: ${wsAccept(key)}\r\n\r\n`,
     );
+    if (packs) return packsOpened(new WsPeer(socket, packsHeard, packsClosed), u.searchParams.get("token"));
     const peer = new WsPeer(socket, onText, (p) => peers.delete(p));
     peers.add(peer);
     peer.send(hello);

@@ -1,8 +1,10 @@
-// Phones (the musicians' phones: IDN Voice talkback and the in-ear mixes), its decisions pure
-// (unit tested): the device lists, the expiry date, which send changes ask first, the in-ear
-// mixes and their levels read from the desk's state, who listens to which mix.
+// Phones (the musicians' phones: IDN Voice talkback and the in-ear mixes; the browsers that set
+// an in-ear pack), its decisions pure (unit tested): the device lists, which send changes ask
+// first, the in-ear mixes and their levels read from the desk's state, who listens to which mix,
+// the in-ear packs.
 //
-// The server's side: `/api/v1/cantor/voice…` (protocol README, "Cantor ▸ Phones"); the desk's
+// The server's side: `/api/v1/cantor/voice…` (protocol README, "Cantor ▸ Phones"; the phones
+// themselves are the site's, "The site's phones"); the desk's
 // in-ear mixes are the engine's own (`settings.iem_mixes`, `iem.mixes[].who`), changed with
 // `iem_mix` like any desk command.
 
@@ -15,50 +17,19 @@ export const LATENCIES: { value: CantorVoiceLatency; label: string; title: strin
   { value: "datagram", label: "Lowest", title: "As Low, sent without resending: a lost packet is a gap, never a delay" },
 ];
 
-/** The devices in use (paired or waiting for their code), and the archived ones. */
-export function deviceLists(v: CantorVoice | null | undefined): { live: CantorVoiceDevice[]; archived: CantorVoiceDevice[] } {
-  const all = v?.devices ?? [];
-  const byName = (a: CantorVoiceDevice, b: CantorVoiceDevice) => a.name.localeCompare(b.name) || a.createdMs - b.createdMs;
-  return {
-    live: all.filter((d) => d.state !== "archived").sort(byName),
-    archived: all.filter((d) => d.state === "archived").sort(byName),
-  };
-}
-
-/** A date input's value (`YYYY-MM-DD`, local) for `ms`; "" for none. */
-export function dateValue(ms: number | null | undefined): string {
-  if (!ms) return "";
-  const d = new Date(ms);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-
-/** The expiry for a date input's value: the end of that day, local (null for ""; undefined
- *  for a date that isn't one). */
-export function expiryOf(value: string): number | null | undefined {
-  if (!value) return null;
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  if (!m) return undefined;
-  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 23, 59, 59);
-  return Number.isNaN(d.getTime()) ? undefined : d.getTime();
+/** The devices in use (paired or waiting for their code), and the archived ones' names. */
+export function deviceLists(v: CantorVoice | null | undefined): { live: CantorVoiceDevice[]; archived: string[] } {
+  const all = [...(v?.devices ?? [])].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  return { live: all.filter((d) => d.state !== "archived"), archived: all.filter((d) => d.state === "archived").map((d) => d.name) };
 }
 
 /** A device's state in words for its row. */
-export function deviceStatus(d: CantorVoiceDevice, now = Date.now()): string {
-  if (d.state === "pending") {
-    if (d.codeExpiresMs && d.codeExpiresMs < now) return "Its pairing code ran out: make a new one";
-    return "Waiting for the phone to enter its pairing code";
-  }
-  if (d.state === "archived") return "Archived: off, kept here";
+export function deviceStatus(d: CantorVoiceDevice): string {
+  if (d.state === "pending") return "Waiting for its pairing code";
+  if (d.kind === "browser") return d.mixing ? "Its mix page is open" : "Paired";
   if (d.muted) return "Muted: its talk is off";
   if (d.talking) return "Talking";
   return "Paired";
-}
-
-/** How an archived phone comes back: on again with the sign-in it had (it paired before), or
- *  a new pairing code (it never paired). */
-export function comeBack(d: CantorVoiceDevice): "reactivate" | "code" {
-  return d.pairedMs ? "reactivate" : "code";
 }
 
 /** The send change needs the operator's yes: the main mix or the stream turned on. */
@@ -165,6 +136,15 @@ export function toggleMix(allowed: readonly string[], mix: string, on: boolean, 
   else s.delete(mix);
   const ids = order.map((m) => m.id);
   return [...s].sort((a, b) => (ids.indexOf(a) + 1 || 999) - (ids.indexOf(b) + 1 || 999));
+}
+
+/** The aux buses marked as in-ear packs, by name (`aux`: the desk's names). */
+export const packChoices = (packs: readonly number[], aux: readonly string[]): { bus: number; name: string }[] => packs.map((bus) => ({ bus, name: aux[bus - 1] ?? `Aux ${bus}` }));
+
+/** What unmarking aux `n` takes away, asked first (null: nobody has it). */
+export function unmarkWarning(v: CantorVoice | null | undefined, n: number, name: string): string | null {
+  const who = (v?.devices ?? []).filter((d) => d.packs.includes(n)).map((d) => d.name).sort((a, b) => a.localeCompare(b));
+  return who.length ? `${who.join(", ")} can't set ${name} any more. The mix itself stays as it is.` : null;
 }
 
 /** A level in dB for the mix table ("−∞" at the bottom). */

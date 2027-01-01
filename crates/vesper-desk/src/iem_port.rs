@@ -8,7 +8,7 @@
 //! - **Where:** HTTPS on [`protocol::CANTOR_PHONE_PORT`] (IDN's desk network port, 29215),
 //!   on every address. Its certificate is the one the site signed for Cantor's own site
 //!   membership ([`super::Cantor::membership`]; `idn_web::lan::server_config`), so the phone
-//!   pins the site CA (`POST /cantor/voice/session` gives it). The flow's audio is the desk's
+//!   pins the site CA (its session gives it, `POST /phones/session`). The flow's audio is the desk's
 //!   own UDP port (29224, and multicast 29253).
 //! - **Who:** a site token for the desk with the scope `iem:<mix>` alone, checked by the
 //!   desk's token check (the site's keys through Cantor's membership, the users' "not

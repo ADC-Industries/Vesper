@@ -25,7 +25,7 @@ export function boxSummary(b: Pick<MosaicBox, "reachable" | "problem" | "screens
 
 /** The program a display machine runs, in words. */
 export function boxProduct(b: Pick<MosaicBox, "version">): string {
-  return b.version ? `Vesper Mosaic Display ${b.version}` : "Vesper Mosaic Display";
+  return b.version ? `Vesper Mosaic ${b.version}` : "Vesper Mosaic";
 }
 
 /** Where a machine's address came from, in words: an admin's overrides the site's. */

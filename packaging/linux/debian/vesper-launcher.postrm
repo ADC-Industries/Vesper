@@ -5,6 +5,11 @@ if [ -d /run/systemd/system ]; then
     systemctl --system daemon-reload >/dev/null || true
 fi
 
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+    # Vesper Camera's driver isn't loaded at the start any more (the Launcher wrote these).
+    rm -f /etc/modprobe.d/vesper-camera.conf /etc/modules-load.d/vesper-camera.conf
+fi
+
 if [ "$1" = "remove" ]; then
     deb-systemd-helper mask vesper-launcher.service >/dev/null || true
 fi

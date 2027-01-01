@@ -1,4 +1,4 @@
-//! Vesper Mosaic Display on Windows (`docs/MOSAIC-DISPLAY-PLAN.md` §2, §10; owner decision 6):
+//! Vesper Mosaic on Windows (`docs/MOSAIC-DISPLAY-PLAN.md` §2, §10; owner decision 6):
 //! the box runs in the session of an account Windows signs in to automatically, started by
 //! the scheduled task "Vesper Mosaic Display" at that account's logon
 //! (`packaging/windows/vesper-mosaic-display-task.ps1`), and shows its screens as borderless
@@ -26,7 +26,7 @@ pub const LOG_FILE: &str = r"logs\vesper-mosaic-display.log";
 /// and startup tasks, and no one sees its desktop.
 pub fn session_problem(id: Option<u32>) -> Option<String> {
     (id == Some(0)).then(|| {
-        "Vesper Mosaic Display runs as a service or startup task (Windows session 0), whose \
+        "Vesper Mosaic runs as a service or startup task (Windows session 0), whose \
          windows no one sees: it must run in the display account's session (the scheduled task \
          \"Vesper Mosaic Display\" at that account's sign-in; run its installer again)"
             .to_string()
@@ -93,7 +93,7 @@ pub fn autologon_problem(
     };
     (same_account(&named) == Some(false)).then(|| {
         format!(
-            "Windows signs in automatically as {user}, but Vesper Mosaic Display runs for {me}: \
+            "Windows signs in automatically as {user}, but Vesper Mosaic runs for {me}: \
              after a restart the screens stay dark. Run the box's installer again for {user}, or \
              set the automatic sign-in to {me}"
         )

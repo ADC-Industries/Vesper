@@ -8,10 +8,14 @@
 //!        [--no-site-manager] [--site-api-port 29202]
 //!        [--codex-channel-port <port>] [--codex-cache-gib 32] [--one-process]
 //! vesper services [enable|disable|restart <service>] [--force] [--json] [--server <address>]
+//! vesper prepare-gpu
 //! ```
 //!
 //! `vesper services` lists what the server that runs does (screens, Cantor, Transept, Codex) and
 //! turns it on or off (`vesper_server::services_cli`).
+//!
+//! `vesper prepare-gpu` has the GPU's driver compile the server's shaders ahead of its start and
+//! ends (`vesper_server::prepare_gpu`; the installers run it).
 //!
 //! The server is several programs (`docs/PROGRAMS-PLAN.md`, crate `vesper_programs`), all of
 //! this binary: `vesper` starts them, starts one that crashed again, and stops them in order.
@@ -304,6 +308,10 @@ fn main() -> std::process::ExitCode {
     }
     // Before any thread exists (setting the environment is unsafe once threads run).
     vesper_server::vulkan_encode_off();
+    // `vesper prepare-gpu`: for the installers; starts nothing.
+    if let Some(code) = vesper_server::prepare_gpu::run_if_asked() {
+        return code;
+    }
     let a = Args::parse();
     let done = if a.role.is_none() && !a.one_process {
         start_programs(&a)
@@ -671,6 +679,9 @@ async fn display(a: Args, duty: Duty) -> anyhow::Result<()> {
     )));
     #[cfg(windows)]
     vesper_server::displays::cover::told_to(Box::new(Duty::covers));
+    // For the site's time and identity on what it sends and receives.
+    let node = programs::MachineNode::new(duty.client(Role::Node), "Vesper screens");
+    tokio::spawn(node.keep(output::idn::use_node));
     let start = tokio::task::spawn_blocking(move || Display::start(options));
     let mut display = tokio::select! {
         d = start => d??,
@@ -682,9 +693,6 @@ async fn display(a: Args, duty: Duty) -> anyhow::Result<()> {
     vesper_server::heap::start_trimmer();
     let at = display.serve_on(listener)?;
     duty.ready(Some(at));
-    // For the site's time on what it sends.
-    let node = programs::MachineNode::new(duty.client(Role::Node), "Vesper screens");
-    tokio::spawn(node.keep());
     let mut look = tokio::time::interval(Duration::from_secs(1));
     let hangs = async {
         loop {
@@ -711,6 +719,25 @@ async fn display(a: Args, duty: Duty) -> anyhow::Result<()> {
     }
     tokio::task::spawn_blocking(move || display.stop()).await?;
     Ok(())
+}
+
+/// Tells the site this machine's LAN addresses as they change (another one from the router).
+async fn follow_address(site: Arc<vesper_server::site::Site>) -> ! {
+    /// How often they are looked at; taken once two looks in a row agree.
+    const LOOK: Duration = Duration::from_secs(5);
+    let mut before = Vec::new();
+    loop {
+        tokio::time::sleep(LOOK).await;
+        let site = site.clone();
+        let now = tokio::task::spawn_blocking(move || {
+            let now = vesper_server::machine::lan_ipv4();
+            if now == before {
+                site.lan_hosts_now(now.clone());
+            }
+            now
+        });
+        before = now.await.unwrap_or_default();
+    }
 }
 
 /// The control program (or the whole server, without a `duty`).
@@ -889,6 +916,7 @@ async fn control(a: Args, duty: Option<Duty>) -> anyhow::Result<()> {
     if let Some(n) = &remote {
         n.started();
     }
+    tokio::spawn(follow_address(server.shared.site.clone()));
     match &duty {
         Some(d) => {
             let listener = d.listen()?;

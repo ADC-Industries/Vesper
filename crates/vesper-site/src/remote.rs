@@ -776,7 +776,7 @@ impl Site {
         let mut public_urls = r.start.public_urls.clone();
         public_urls.truncate(room);
         for u in lan_link_urls(
-            &self.cfg.lan_hosts,
+            &lock(&self.lan_hosts),
             self.cfg.link_http.port(),
             self.cfg.link_quic.port(),
         ) {
@@ -1126,7 +1126,7 @@ impl Site {
             }
         };
         let lan = lan_link_urls(
-            &self.cfg.lan_hosts,
+            &lock(&self.lan_hosts),
             self.cfg.link_http.port(),
             self.cfg.link_quic.port(),
         );
@@ -1461,6 +1461,31 @@ impl Site {
         Ok(out)
     }
 
+    /// This server's LAN addresses are `now` (none: not known, nothing changes). Linked machines
+    /// are given them from the next start of the Site Manager on. When none of those given
+    /// before is left (the router gave the machine another address), whoever linked there has
+    /// lost the link anyway: the Site Manager starts again at once, so that nobody is sent to
+    /// the old address any more. An address more (a VPN) interrupts nobody. Blocking.
+    pub fn lan_hosts_now(&self, now: Vec<String>) {
+        {
+            let mut given = lock(&self.lan_hosts);
+            if now.is_empty() || *given == now {
+                return;
+            }
+            let moved = !given.is_empty() && !given.iter().any(|g| now.contains(g));
+            tracing::info!(
+                "this server's network address is now {} (was {})",
+                now.join(", "),
+                given.join(", ")
+            );
+            *given = now;
+            if !moved {
+                return;
+            }
+        }
+        self.restart_link();
+    }
+
     /// After a `PUT` whose answer said `restarting`: the Site Manager starts again with the
     /// link's new start settings (the public addresses, the router to ask; its saved remote
     /// access stays as set). Nothing when the server is closing or its Site Manager no longer
@@ -1470,7 +1495,9 @@ impl Site {
         if self.closing.load(Ordering::SeqCst) || self.handle().is_none() {
             return;
         }
-        tracing::info!("the link's public addresses changed: the site's Site Manager starts again");
+        tracing::info!(
+            "the addresses machines are given changed: the site's Site Manager starts again"
+        );
         // Its link component may fail to come up on a start that succeeds (its port not free
         // yet): tried a few times, then left as the status says (`error`).
         for attempt in 0..4 {

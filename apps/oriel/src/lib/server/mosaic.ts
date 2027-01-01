@@ -34,9 +34,9 @@ export class MosaicClient {
   forgetBox = (machine: string) => this.rest.request<void>("DELETE", `/mosaic/boxes/${enc(machine)}`);
   setFeed = (machine: string, n: number, feed: MosaicFeed) => this.rest.request<MosaicState>("PUT", this.screen(machine, n, "feed"), feed);
   setSettings = (machine: string, n: number, s: MosaicScreenSettings) => this.rest.request<MosaicState>("PUT", this.screen(machine, n, "settings"), s);
-  /** A Vesper Mosaic Display screen's display mode (`null`: the display's preferred one). */
+  /** A Vesper Mosaic screen's display mode (`null`: the display's preferred one). */
   setMode = (machine: string, n: number, mode: DisplayMode | null) => this.rest.request<MosaicState>("PUT", this.screen(machine, n, "mode"), { mode });
-  /** A Vesper Mosaic Display screen's fallback slideshow on or off, and the "offline" mark over
+  /** A Vesper Mosaic screen's fallback slideshow on or off, and the "offline" mark over
    * its stills (`mark` absent: as it was; admins). */
   setSlideshow = (machine: string, n: number, on: boolean, mark?: boolean) =>
     this.rest.request<MosaicState>("PUT", this.screen(machine, n, "slideshow"), mark === undefined ? { on } : { on, mark });
@@ -64,7 +64,7 @@ export class MosaicClient {
   askTv = (machine: string, n: number, body: PostMosaicTv) => this.rest.request<MosaicState>("POST", this.screen(machine, n, "tv"), body);
   setPowerSchedule = (body: PutMosaicPowerSchedule) => this.rest.request<MosaicState>("PUT", "/mosaic/power-schedule", body);
   deleteLogo = () => this.rest.request<void>("DELETE", "/mosaic/logo");
-  /** A Vesper Mosaic Display box's sound cards, fetched from the box now (operators; `409`:
+  /** A Vesper Mosaic box's sound cards, fetched from the box now (operators; `409`:
    * the box can't play sound), for a screen's sound. */
   soundDevices = (machine: string) => this.rest.request<MosaicSoundDevices>("GET", `/mosaic/boxes/${enc(machine)}/sound/devices`);
 

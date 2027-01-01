@@ -543,9 +543,9 @@ fn a_client_cant_change_the_machines_membership() {
 #[test]
 fn the_carrier_goes_to_the_real_backend() {
     let o = Options::new("data")
-        .product("Vesper Mosaic Display")
+        .product("Vesper Mosaic")
         .carrier(Carrier::vesper("vesper-mosaic-display", "0.4.4"));
-    assert_eq!(o.product.as_deref(), Some("Vesper Mosaic Display"));
+    assert_eq!(o.product.as_deref(), Some("Vesper Mosaic"));
     assert_eq!(Idn::from(&o).carrier, o.carrier);
     assert_eq!(Options::new("data").carrier, None);
 }
@@ -725,7 +725,7 @@ fn the_auto_switch_goes_to_the_hosting_config() {
         cfg.release_key,
         Some(Carrier::vesper("vesper", "0.5.1").release_key)
     );
-    let boxed = Options::new("data").product("Vesper Mosaic Display");
+    let boxed = Options::new("data").product("Vesper Mosaic");
     let cfg = Idn::from(&boxed).config(place.clone());
     assert!(cfg.link, "the machine's one link");
     assert_eq!(cfg.local_api, Some(LINK_API));
@@ -997,15 +997,12 @@ fn a_client_holds_the_auto_switch_and_again_after_a_reconnect() {
 #[test]
 fn no_hold_when_hosted_or_the_setting_is_the_nodes() {
     let f = client_of_installed();
-    let n = MachineNode::open_with(&f, Options::new("data").product("Vesper Mosaic Display"));
+    let n = MachineNode::open_with(&f, Options::new("data").product("Vesper Mosaic"));
     assert_eq!(n.mode(), Mode::Client);
     n.stop().unwrap();
     assert_eq!(
         calls(),
-        [
-            "connect installed.sock as Vesper Mosaic Display",
-            "notices 0"
-        ],
+        ["connect installed.sock as Vesper Mosaic", "notices 0"],
         "no hold, nothing to let go"
     );
 

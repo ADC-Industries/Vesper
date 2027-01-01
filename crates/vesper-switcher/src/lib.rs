@@ -48,6 +48,14 @@ use tokio::sync::broadcast;
 use transept::Transept;
 use video::{TranseptSource, VideoHub};
 
+/// Compiles the engine's shaders on `gpu` into the driver's cache on disk (blocking; seconds
+/// and several hundred MB when they aren't there yet), and lets them go. Returns what this GPU
+/// can't run, each with why: the engine does without it. `Err`: the engine doesn't composite on
+/// this GPU at all.
+pub fn prepare_gpu((device, queue): Gpu) -> Result<Vec<String>, String> {
+    idn_switcher::prepare_gpu_on(device, queue).map(|r| r.left_out)
+}
+
 /// What the switcher records and streams: Vesper's screens, and Transept's own.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

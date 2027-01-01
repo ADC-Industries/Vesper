@@ -495,3 +495,60 @@ export function shortWaitText(short: readonly { name: string; needsMs: number }[
   const list = short.map((s) => `${s.name} needs ${s.needsMs} ms`);
   return `Too short, so sound drops out: ${list.join(", ")}.`;
 }
+
+// ---- Engine: where sound was lost ----
+
+/** One place the sound goes through: what was lost there, and how long it takes. */
+export interface SoundPlace {
+  key: string;
+  name: string;
+  /** What was lost, in words; empty: nothing. */
+  lost: string;
+  /** How long it waits or takes, in words; empty: not told. */
+  wait: string;
+}
+
+const msWords = (ms: number): string => (ms < 10 ? `${Math.round(ms * 10) / 10} ms` : ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
+const sentence = (parts: readonly string[]): string => { const s = parts.join(", "); return s && `${s[0]!.toUpperCase()}${s.slice(1)}`; };
+const timesWords = (n: number): string => (n === 1 ? "once" : n === 2 ? "twice" : `${n} times`);
+
+/**
+ * Where sound was lost, from the desk's state: each network source (`lanes`), the sound card the
+ * desk plays to (`latency.card_out`; absent without one) and the in-ears (`iem.late_frames`; only
+ * while a pack listens or some were late). Places that lost something come first, the order kept
+ * otherwise. What the desk doesn't tell is left out.
+ */
+export function soundPlaces(desk: unknown): SoundPlace[] {
+  const d = obj(desk);
+  const rate = num(d.rate, 48000) || 48000;
+  const missing = (o: Obj): string[] => {
+    const n = num(o.missing_samples, 0);
+    return n > 0 ? [`${msWords(Math.max(0.1, (n / rate) * 1000))} of sound missing`] : [];
+  };
+  const places: SoundPlace[] = arr(d.lanes).flatMap((l, i) => {
+    if (!isObj(l)) return [];
+    const name = str(l.tx) || str(l.feed) || str(l.source) || "A source";
+    const dead = num(l.dead_moments, 0);
+    const lost = [...missing(l), ...(dead > 0 ? [`its network stood still ${timesWords(dead)}, for ${msWords(num(l.longest_dead_ms, 0))} at most`] : [])];
+    const wait = typeof l.net_ms === "number" ? `waits ${msWords(l.net_ms)}` : "";
+    return [{ key: `lane ${i} ${name}`, name, lost: sentence(lost), wait }];
+  });
+  const latency = obj(d.latency);
+  if (isObj(latency.card_out)) {
+    const c = latency.card_out;
+    const stalls = num(c.stalls, 0);
+    const faults = num(c.faults, 0);
+    const lost = [
+      ...missing(c),
+      ...(faults > 0 ? [`it ran empty or was opened again ${timesWords(faults)}`] : []),
+      ...(stalls > 0 ? [`it stood still ${timesWords(stalls)}`] : []),
+    ];
+    const wait = typeof latency.to_card_ms === "number" ? `heard after ${msWords(latency.to_card_ms)}` : "";
+    places.push({ key: "card", name: "The desk's sound card", lost: sentence(lost), wait });
+  }
+  const iem = obj(d.iem);
+  const late = num(iem.late_frames, 0);
+  if (late > 0 || (typeof iem.late_frames === "number" && arr(iem.phones).length))
+    places.push({ key: "iem", name: "In-ears", lost: late > 0 ? `The desk sent ${late === 1 ? "one packet" : `${late} packets`} late` : "", wait: "" });
+  return [...places.filter((p) => p.lost), ...places.filter((p) => !p.lost)];
+}

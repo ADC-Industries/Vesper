@@ -1,5 +1,5 @@
 // What is wrong on a machine, in plain words (plain TypeScript, unit tested): its list under
-// Devices ▸ Details (`MachineProblems`), the count on its row and Overview's "Needs attention".
+// a device's panel in Devices (`MachineProblems`), the count on its row and Overview's "Needs attention".
 // A Vesper server says it itself (`MachineFaults`; the devices list has its counts); of any other
 // device the site knows what its IDN Node reported (`SiteDevice.problems`).
 

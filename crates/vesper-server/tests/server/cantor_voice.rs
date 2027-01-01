@@ -1,19 +1,17 @@
-//! Vesper Cantor's musicians' phones (`/api/v1/cantor/voice…`) on a server running its own
-//! site (Site Manager, IDN Voice): the talkback channel made in IDN Voice; a phone added (its
-//! pairing code and QR code), enrolled with the code (a wrong one refused, too many counted),
-//! named; its own allow entry in the talkback channel, flipped by a mute (never removed);
-//! its tokens: one `app:voice` and one desk token `iem:a,b,c` for every mix it may use; an
-//! expiry date that archives (credential refused, entry gone; reactivated with the same
-//! credential, or given a new code that replaces it) or deletes; Remove all; the phones'
-//! channel to the main mix or the stream only with the confirmation; Talk into every in-ear
-//! mix through the desk's own talkback (the mixes untouched) and to a phone that listens to no
-//! mix; who may do what. Synthetic names only.
+//! What the desk gives the site's phones (`/api/v1/cantor/voice…`) on a server running its own
+//! site (Site Manager, IDN Voice): the talkback channel made in IDN Voice; a paired phone's own
+//! allow entry in it, flipped by a mute (never removed), gone when the site archives or removes
+//! the phone; one desk token `iem:a,b,c` in its session for every mix it may use; the phones'
+//! channel to the main mix or the stream only with the confirmation; Talk into every in-ear mix
+//! through the desk's own talkback (the mixes untouched) and to a phone that listens to no mix;
+//! who may do what. Synthetic names only. The phones themselves: `phones.rs`.
 //!
 //! The measurements (`#[ignore]`d, run by hand: `cargo nextest run -p vesper-server --test
 //! server --run-ignored only cantor_voice::measure`): IDN Voice's client library stands in for
 //! a phone and for the desk's listener.
 
 use crate::common::*;
+use crate::phones::{act, paired, session};
 use crate::site::{call, ok, operator_pcs, unlocked};
 use base64::Engine;
 use serde_json::{Value, json};
@@ -22,9 +20,15 @@ use std::time::{Duration, Instant};
 use vesper_server::site::SiteConfig;
 use vesper_server::{RunningServer, ServerConfig, start};
 
-async fn start_voice(tag: &str, trust_localhost: bool) -> (Fixture, RunningServer) {
+pub(crate) async fn start_voice(tag: &str, trust_localhost: bool) -> (Fixture, RunningServer) {
     let fx = fixture(tag);
-    let server = start(ServerConfig {
+    let server = start_voice_in(&fx, trust_localhost).await;
+    (fx, server)
+}
+
+/// The same on a data folder that is there (a restart).
+pub(crate) async fn start_voice_in(fx: &Fixture, trust_localhost: bool) -> RunningServer {
+    start(ServerConfig {
         listen: "127.0.0.1:0".parse().unwrap(),
         trust_localhost,
         mdns: false,
@@ -32,8 +36,7 @@ async fn start_voice(tag: &str, trust_localhost: bool) -> (Fixture, RunningServe
         ..crate::common::config(&fx.dir)
     })
     .await
-    .expect("server starts");
-    (fx, server)
+    .expect("server starts")
 }
 
 /// A request as the trusted local machine (an admin).
@@ -95,27 +98,18 @@ async fn voice_channel(server: &RunningServer, name: &str) -> Value {
     .unwrap()
 }
 
-/// A phone added and enrolled: (its id, its credential).
-pub(crate) async fn paired(addr: SocketAddr, model: &str) -> (String, String) {
-    let p = ok(
-        &local(addr, "POST", "/api/v1/cantor/voice/devices", None).await,
-        200,
-        "add a phone",
-    );
-    let id = p["device"]["id"].as_str().unwrap().to_string();
-    let code = p["code"].as_str().unwrap().to_lowercase();
-    let e = ok(
-        &local(
-            addr,
-            "POST",
-            "/api/v1/cantor/voice/enrol",
-            Some(json!({"code": code, "device": model})),
-        )
-        .await,
-        200,
-        "enrol",
-    );
-    (id, e["credential"].as_str().unwrap().to_string())
+/// Waits until the talkback channel's allow list is `want` (the desk follows the site's phones a
+/// moment after them).
+async fn allow_becomes(server: &RunningServer, want: Value) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let ch = voice_channel(server, "Band talkback").await;
+        if ch["allow"] == want {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{want}: {ch}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 pub(crate) fn device<'a>(v: &'a Value, id: &str) -> Option<&'a Value> {
@@ -153,20 +147,8 @@ pub(crate) fn scope(c: &Value) -> String {
     }
 }
 
-pub(crate) async fn session(addr: SocketAddr, credential: &str) -> Resp {
-    let bearer = format!("Bearer {credential}");
-    http(
-        addr,
-        "POST",
-        "/api/v1/cantor/voice/session",
-        &[("Authorization", &bearer)],
-        None,
-    )
-    .await
-}
-
 #[tokio::test(flavor = "multi_thread")]
-async fn a_phone_pairs_is_named_and_its_mute_flips_its_own_allow_entry() {
+async fn a_phones_mute_flips_its_own_allow_entry_and_its_end_takes_it_away() {
     let (_fx, server) = start_voice("cantor-voice-pair", true).await;
     let addr = server.addr;
     let v = set_up(addr, None).await;
@@ -178,170 +160,46 @@ async fn a_phone_pairs_is_named_and_its_mute_flips_its_own_allow_entry() {
     assert_eq!(ch["access"], "auth", "{ch}");
     assert_eq!(ch["latency"], "low", "{ch}");
 
-    // Added: pending, a code and its QR code.
-    let p = ok(
-        &local(addr, "POST", "/api/v1/cantor/voice/devices", None).await,
-        200,
-        "add a phone",
-    );
-    let id = p["device"]["id"].as_str().unwrap().to_string();
-    assert_eq!(p["device"]["state"], "pending", "{p}");
-    let v = get_json(addr, "/api/v1/cantor/voice").await;
-    assert_eq!(device(&v, &id).unwrap()["state"], "pending", "{v}");
-    let code = p["code"].as_str().unwrap().to_string();
-    assert_eq!(code.len(), 11, "XXXXX-XXXXX: {code}");
-    assert!(p["qrSvg"].as_str().unwrap().starts_with("<svg"), "{p}");
-    let link = p["link"].as_str().unwrap();
-    assert!(
-        link.starts_with("vesper-cantor://pair?server=") && link.ends_with(&code.replace('-', "")),
-        "{link}"
-    );
-
-    // A wrong code: refused; five a minute from one address, then 429.
-    for _ in 0..5 {
-        let r = local(
-            addr,
-            "POST",
-            "/api/v1/cantor/voice/enrol",
-            Some(json!({"code": "ZZZZZ-ZZZZZ"})),
-        )
-        .await;
-        assert_eq!(r.status, 403, "{}", String::from_utf8_lossy(&r.body));
-    }
-    let r = local(
-        addr,
-        "POST",
-        "/api/v1/cantor/voice/enrol",
-        Some(json!({"code": code})),
-    )
-    .await;
-    assert_eq!(
-        r.status,
-        429,
-        "too many: {}",
-        String::from_utf8_lossy(&r.body)
-    );
-    server.shutdown().await.unwrap();
-
-    // Afresh (the count is per server run): the code works once, in any case, without its dash.
-    let (_fx, server) = start_voice("cantor-voice-pair2", true).await;
-    let addr = server.addr;
-    set_up(addr, None).await;
-    let p = ok(
-        &local(addr, "POST", "/api/v1/cantor/voice/devices", None).await,
-        200,
-        "add a phone",
-    );
-    let id = p["device"]["id"].as_str().unwrap().to_string();
-    let code = p["code"].as_str().unwrap().to_lowercase().replace('-', "");
-    let e = ok(
-        &local(
-            addr,
-            "POST",
-            "/api/v1/cantor/voice/enrol",
-            Some(json!({"code": code, "device": "Test phone / Android"})),
-        )
-        .await,
-        200,
-        "enrol",
-    );
-    let credential = e["credential"].as_str().unwrap().to_string();
-    assert!(
-        credential.starts_with(&format!("vcv1.{id}.")),
-        "{credential}"
-    );
-    let again = local(
-        addr,
-        "POST",
-        "/api/v1/cantor/voice/enrol",
-        Some(json!({"code": code})),
-    )
-    .await;
-    assert_eq!(again.status, 403, "a used code");
+    let (id, credential) = paired(addr).await;
+    let user = format!("phone:{id}");
+    // Its session is only answered once its entry is in the channel.
+    let s = ok(&session(addr, &credential).await, 200, "the session");
+    assert_eq!(s["desk"]["channel"], "Band talkback", "{s}");
+    let ch = voice_channel(&server, "Band talkback").await;
+    assert_eq!(ch["allow"], json!([{"user": user, "talk": true}]), "{ch}");
     let v = get_json(addr, "/api/v1/cantor/voice").await;
     let d = device(&v, &id).unwrap();
-    assert_eq!(d["state"], "active", "{v}");
-    assert_eq!(d["user"], format!("phone:{id}"), "{v}");
-    let user = format!("phone:{id}");
-
-    // Its own entry in the talkback channel, talk on.
-    let ch = voice_channel(&server, "Band talkback").await;
-    assert!(
-        ch["allow"]
-            .as_array()
-            .unwrap()
-            .contains(&json!({"user": user, "talk": true})),
-        "{ch}"
-    );
-
-    // Named.
-    let v = ok(
-        &local(
-            addr,
-            "PATCH",
-            &format!("/api/v1/cantor/voice/devices/{id}"),
-            Some(json!({"name": "Drummer"})),
-        )
-        .await,
-        200,
-        "name it",
-    );
-    assert_eq!(device(&v, &id).unwrap()["name"], "Drummer", "{v}");
-    assert_eq!(
-        local(
-            addr,
-            "PATCH",
-            &format!("/api/v1/cantor/voice/devices/{id}"),
-            Some(json!({"name": "  "})),
-        )
-        .await
-        .status,
-        400
-    );
+    assert_eq!((&d["state"], &d["user"]), (&json!("active"), &json!(user)));
 
     // Muted: its entry stays, talk off; unmuted: on again.
-    ok(
-        &local(
-            addr,
-            "PATCH",
-            &format!("/api/v1/cantor/voice/devices/{id}"),
-            Some(json!({"muted": true})),
-        )
-        .await,
-        200,
-        "mute",
-    );
-    let ch = voice_channel(&server, "Band talkback").await;
-    let allow = ch["allow"].as_array().unwrap();
-    assert!(
-        allow.contains(&json!({"user": user, "talk": false})),
-        "{ch}"
-    );
-    assert_eq!(
-        allow.iter().filter(|a| a["user"] == user.as_str()).count(),
-        1,
-        "{ch}"
-    );
-    ok(
-        &local(
-            addr,
-            "PATCH",
-            &format!("/api/v1/cantor/voice/devices/{id}"),
-            Some(json!({"muted": false})),
-        )
-        .await,
-        200,
-        "unmute",
-    );
-    let ch = voice_channel(&server, "Band talkback").await;
-    assert!(
-        ch["allow"]
-            .as_array()
-            .unwrap()
-            .contains(&json!({"user": user, "talk": true})),
-        "{ch}"
-    );
+    let path = format!("/api/v1/cantor/voice/devices/{id}");
+    for muted in [true, false] {
+        let r = local(addr, "PATCH", &path, Some(json!({"muted": muted}))).await;
+        ok(&r, 200, "mute");
+        let ch = voice_channel(&server, "Band talkback").await;
+        assert_eq!(ch["allow"], json!([{"user": user, "talk": !muted}]), "{ch}");
+        let s = ok(&session(addr, &credential).await, 200, "the session");
+        assert_eq!(s["desk"]["muted"], muted, "{s}");
+    }
 
+    // The site's word on the phone is the desk's: its name, archived, back, removed.
+    let named = Some(json!({"name": "Drummer"}));
+    let of = format!("/api/v1/phones/{id}");
+    ok(&local(addr, "PATCH", &of, named).await, 200, "name it");
+    ok(&act(addr, &id, "archive").await, 200, "archive");
+    allow_becomes(&server, json!([])).await;
+    let v = get_json(addr, "/api/v1/cantor/voice").await;
+    let d = device(&v, &id).unwrap();
+    assert_eq!(
+        (&d["state"], &d["name"]),
+        (&json!("archived"), &json!("Drummer"))
+    );
+    ok(&act(addr, &id, "reactivate").await, 200, "reactivate");
+    allow_becomes(&server, json!([{"user": user, "talk": true}])).await;
+    assert_eq!(local(addr, "DELETE", &of, None).await.status, 204);
+    allow_becomes(&server, json!([])).await;
+    let r = local(addr, "PATCH", &path, Some(json!({"muted": true}))).await;
+    assert_eq!(r.status, 404, "the site has no such phone");
     server.shutdown().await.unwrap();
 }
 
@@ -363,11 +221,11 @@ async fn a_phone_gets_one_token_for_every_mix_it_may_use() {
             "a mix",
         );
     }
-    let (id, credential) = paired(addr, "Test phone").await;
+    let (id, credential) = paired(addr).await;
     // No mix allowed yet: no desk token.
     let s = ok(&session(addr, &credential).await, 200, "the session");
-    assert!(s["iemToken"].is_null(), "{s}");
-    assert!(s["mixes"].as_array().unwrap().is_empty(), "{s}");
+    assert!(s["desk"]["iemToken"].is_null(), "{s}");
+    assert!(s["desk"]["mixes"].as_array().unwrap().is_empty(), "{s}");
     // An id a token couldn't name: refused.
     assert_eq!(
         local(
@@ -405,12 +263,12 @@ async fn a_phone_gets_one_token_for_every_mix_it_may_use() {
     );
     let s = ok(&session(addr, &credential).await, 200, "the session");
     assert_eq!(s["user"], format!("phone:{id}"), "{s}");
-    assert_eq!(s["channel"], "Band talkback", "{s}");
+    assert_eq!(s["desk"]["channel"], "Band talkback", "{s}");
     let vc = claims(s["voiceToken"].as_str().unwrap());
     assert_eq!(scope(&vc), "read", "{vc}");
     assert_eq!(vc["aud"]["engine"], "app:voice", "{vc}");
     assert_eq!(vc["sub"], format!("phone:{id}"), "{vc}");
-    let mixes = s["mixes"].as_array().unwrap();
+    let mixes = s["desk"]["mixes"].as_array().unwrap();
     assert_eq!(
         mixes,
         &vec![
@@ -420,226 +278,11 @@ async fn a_phone_gets_one_token_for_every_mix_it_may_use() {
         "{s}"
     );
     // One desk token for both, in the operator's order.
-    let c = claims(s["iemToken"].as_str().unwrap());
+    let c = claims(s["desk"]["iemToken"].as_str().unwrap());
     assert_eq!(scope(&c), "iem:drums,keys", "{c}");
     assert_eq!(c["aud"]["engine"], "desk", "{c}");
     assert_eq!(c["sub"], format!("phone:{id}"), "{c}");
     assert!(s["expiresMs"].as_u64().unwrap() > 0, "{s}");
-    // Not a phone's credential: 401.
-    assert_eq!(session(addr, "vcv1.nope.nope").await.status, 401);
-    assert_eq!(session(addr, &format!("{}x", credential)).await.status, 401);
-    server.shutdown().await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn expiry_archives_or_deletes_and_reactivating_turns_the_same_credential_on() {
-    let (_fx, server) = start_voice("cantor-voice-expiry", true).await;
-    let addr = server.addr;
-    set_up(addr, None).await;
-    let (a, a_cred) = paired(addr, "Phone A").await;
-    let (b, _) = paired(addr, "Phone B").await;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64;
-    ok(
-        &local(
-            addr,
-            "PATCH",
-            &format!("/api/v1/cantor/voice/devices/{a}"),
-            Some(json!({"expiresMs": now + 500, "onExpiry": "archive"})),
-        )
-        .await,
-        200,
-        "A expires: archived",
-    );
-    ok(
-        &local(
-            addr,
-            "PATCH",
-            &format!("/api/v1/cantor/voice/devices/{b}"),
-            Some(json!({"expiresMs": now + 500, "onExpiry": "delete"})),
-        )
-        .await,
-        200,
-        "B expires: deleted",
-    );
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let v = loop {
-        let v = get_json(addr, "/api/v1/cantor/voice").await;
-        if device(&v, &b).is_none() && device(&v, &a).is_some_and(|d| d["state"] == "archived") {
-            break v;
-        }
-        assert!(Instant::now() < deadline, "the expiry: {v}");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    };
-    assert_eq!(v["devices"].as_array().unwrap().len(), 1, "{v}");
-    // Archived: its credential refused, its allow entry gone.
-    assert_eq!(session(addr, &a_cred).await.status, 401);
-    let ch = voice_channel(&server, "Band talkback").await;
-    assert!(
-        !ch["allow"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|x| x["user"] == format!("phone:{a}")),
-        "{ch}"
-    );
-    // Reactivated: active again with the credential it had (no new code), its past expiry
-    // taken off, its allow entry back.
-    let v = ok(
-        &local(
-            addr,
-            "POST",
-            &format!("/api/v1/cantor/voice/devices/{a}/reactivate"),
-            None,
-        )
-        .await,
-        200,
-        "reactivate",
-    );
-    let d = device(&v, &a).unwrap();
-    assert_eq!(d["state"], "active", "{d}");
-    assert!(d.get("expiresMs").is_none(), "{d}");
-    ok(
-        &session(addr, &a_cred).await,
-        200,
-        "the old credential again",
-    );
-    let ch = voice_channel(&server, "Band talkback").await;
-    assert!(
-        ch["allow"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|x| x["user"] == format!("phone:{a}") && x["talk"] == true),
-        "{ch}"
-    );
-    // Active: not reactivated again, no new code until archived.
-    for what in ["reactivate", "code"] {
-        assert_eq!(
-            local(
-                addr,
-                "POST",
-                &format!("/api/v1/cantor/voice/devices/{a}/{what}"),
-                None
-            )
-            .await
-            .status,
-            409,
-            "{what}"
-        );
-    }
-    // Archived, then a new code: pending, the old credential refused for good, the new
-    // enrolment works.
-    ok(
-        &local(
-            addr,
-            "POST",
-            &format!("/api/v1/cantor/voice/devices/{a}/archive"),
-            None,
-        )
-        .await,
-        200,
-        "archive",
-    );
-    let p = ok(
-        &local(
-            addr,
-            "POST",
-            &format!("/api/v1/cantor/voice/devices/{a}/code"),
-            None,
-        )
-        .await,
-        200,
-        "a new code",
-    );
-    assert_eq!(p["device"]["state"], "pending", "{p}");
-    assert_eq!(session(addr, &a_cred).await.status, 401);
-    let e = ok(
-        &local(
-            addr,
-            "POST",
-            "/api/v1/cantor/voice/enrol",
-            Some(json!({"code": p["code"]})),
-        )
-        .await,
-        200,
-        "enrol again",
-    );
-    assert_eq!(e["deviceId"], a.as_str());
-    ok(
-        &session(addr, e["credential"].as_str().unwrap()).await,
-        200,
-        "the new credential",
-    );
-    assert_eq!(session(addr, &a_cred).await.status, 401);
-    // A phone archived before it ever paired: no credential to turn on (409), a new code.
-    let n = ok(
-        &local(addr, "POST", "/api/v1/cantor/voice/devices", None).await,
-        200,
-        "add",
-    )["device"]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    ok(
-        &local(
-            addr,
-            "POST",
-            &format!("/api/v1/cantor/voice/devices/{n}/archive"),
-            None,
-        )
-        .await,
-        200,
-        "archive the unpaired one",
-    );
-    let r = local(
-        addr,
-        "POST",
-        &format!("/api/v1/cantor/voice/devices/{n}/reactivate"),
-        None,
-    )
-    .await;
-    assert_eq!(r.status, 409, "{}", String::from_utf8_lossy(&r.body));
-    assert!(
-        String::from_utf8_lossy(&r.body).contains("never paired"),
-        "{}",
-        String::from_utf8_lossy(&r.body)
-    );
-
-    // Archived by hand, then Remove all: nothing left, entries gone.
-    ok(
-        &local(
-            addr,
-            "POST",
-            &format!("/api/v1/cantor/voice/devices/{a}/archive"),
-            None,
-        )
-        .await,
-        200,
-        "archive",
-    );
-    paired(addr, "Phone C").await;
-    let v = ok(
-        &local(addr, "DELETE", "/api/v1/cantor/voice/devices", None).await,
-        200,
-        "remove all",
-    );
-    assert!(v["devices"].as_array().unwrap().is_empty(), "{v}");
-    let ch = voice_channel(&server, "Band talkback").await;
-    assert!(ch["allow"].as_array().unwrap().is_empty(), "{ch}");
-    assert_eq!(
-        local(
-            addr,
-            "DELETE",
-            &format!("/api/v1/cantor/voice/devices/{a}"),
-            None
-        )
-        .await
-        .status,
-        404
-    );
     server.shutdown().await.unwrap();
 }
 
@@ -925,7 +568,7 @@ async fn talk_reaches_the_in_ears_through_the_desks_talkback_and_leaves_the_mixe
     assert_eq!(mixes(addr).await, before);
 
     // To a phone that listens to no mix: said (409), the in-ears not reached.
-    let (phone, _) = paired(addr, "Phone").await;
+    let (phone, _) = paired(addr).await;
     let r = talk(
         addr,
         json!({"on": true, "in_ears": false, "devices": [phone]}),
@@ -949,7 +592,7 @@ async fn talk_reaches_the_in_ears_through_the_desks_talkback_and_leaves_the_mixe
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn operators_pair_and_mute_admins_set_the_channel_up() {
+async fn operators_mute_and_send_and_admins_set_the_channel_up() {
     let (_fx, server) = start_voice("cantor-voice-roles", false).await;
     let addr = server.addr;
     let r = http(
@@ -962,25 +605,12 @@ async fn operators_pair_and_mute_admins_set_the_channel_up() {
     .await;
     let key = ok(&r, 200, "pair")["token"].as_str().unwrap().to_string();
     let k = Some(key.as_str());
-    // Unpaired: nothing but the phone's own routes.
+    // Unpaired: nothing.
     assert_eq!(
         call(addr, "GET", "/api/v1/cantor/voice", None, None)
             .await
             .status,
         401
-    );
-    assert_eq!(
-        call(
-            addr,
-            "POST",
-            "/api/v1/cantor/voice/enrol",
-            None,
-            Some(json!({"code": "AAAAA-AAAAA"}))
-        )
-        .await
-        .status,
-        403,
-        "the phone's enrolment needs no key"
     );
     ok(
         &call(
@@ -1027,25 +657,18 @@ async fn operators_pair_and_mute_admins_set_the_channel_up() {
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    // The operator pairs, names, mutes, sends and archives.
+    // The operator mutes a phone and sends the phones to an aux.
     let p = ok(
-        &call(addr, "POST", "/api/v1/cantor/voice/devices", k, None).await,
+        &call(addr, "POST", "/api/v1/phones", k, None).await,
         200,
         "an operator adds a phone",
     );
-    let id = p["device"]["id"].as_str().unwrap().to_string();
+    let id = p["phone"]["id"].as_str().unwrap().to_string();
     let path = format!("/api/v1/cantor/voice/devices/{id}");
     ok(
-        &call(
-            addr,
-            "PATCH",
-            &path,
-            k,
-            Some(json!({"name": "Bass", "muted": true})),
-        )
-        .await,
+        &call(addr, "PATCH", &path, k, Some(json!({"muted": true}))).await,
         200,
-        "an operator names and mutes",
+        "an operator mutes",
     );
     ok(
         &call(
@@ -1059,18 +682,13 @@ async fn operators_pair_and_mute_admins_set_the_channel_up() {
         200,
         "an operator sends to an aux",
     );
-    ok(
-        &call(addr, "POST", &format!("{path}/archive"), k, None).await,
-        200,
-        "an operator archives",
-    );
     let v = ok(
         &call(addr, "GET", "/api/v1/cantor/voice", k, None).await,
         200,
         "read",
     );
     assert_eq!(v["latency"], "datagram", "{v}");
-    assert_eq!(device(&v, &id).unwrap()["state"], "archived", "{v}");
+    assert_eq!(device(&v, &id).unwrap()["muted"], true, "{v}");
     server.shutdown().await.unwrap();
 }
 
@@ -1122,7 +740,7 @@ async fn measure_talkback_delay_and_mute() {
     let (_fx, server) = start_voice("cantor-voice-measure", true).await;
     let addr = server.addr;
     set_up(addr, None).await;
-    let (id, credential) = paired(addr, "Measuring phone").await;
+    let (id, credential) = paired(addr).await;
     let (_, api_key) = server.shared.site.voice_admin().expect("Voice's API");
     let mut report = Vec::new();
     for mode in ["standard", "low", "datagram"] {

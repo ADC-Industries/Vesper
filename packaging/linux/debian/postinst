@@ -25,6 +25,12 @@ if [ "$1" = "configure" ] || [ "$1" = "abort-upgrade" ] || [ "$1" = "abort-decon
     fi
     if [ -d /run/systemd/system ]; then
         systemctl --system daemon-reload >/dev/null || true
+        # The new server's shaders, while the old one still runs (at most a minute; without them it
+        # only starts later). An aborted upgrade has none to prepare.
+        if [ "$1" = "configure" ]; then
+            systemctl start vesper-prepare-gpu.service >/dev/null 2>&1 \
+                || systemctl reset-failed vesper-prepare-gpu.service >/dev/null 2>&1 || true
+        fi
         if [ -n "$2" ]; then action=restart; else action=start; fi
         # A display box runs vesper-display.service instead (it conflicts with this one).
         if systemctl --quiet is-enabled vesper-display.service 2>/dev/null; then

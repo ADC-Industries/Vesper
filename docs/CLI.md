@@ -18,7 +18,7 @@ the same machine.
 | Command | What it does |
 |---|---|
 | `vesper-launcher join [CODE]` | Joins this machine to a site, for a headless box or server. `CODE` is the pairing code shown in Vesper Site Manager or by `site create`; without one, an admin approves the machine in Vesper Site Manager ▸ Devices. |
-| `vesper-launcher leave` | Leaves the machine's site: the site's server removes this PC (its keys revoked there), this machine forgets its keys (the Launcher's and the app keys it holds), and what needs a site stops (a display box's Vesper Mosaic Display, set up again once the machine joins a site). Asks first on a terminal. A site's server that can't be reached is said so: the machine leaves all the same, and an admin removes the PC in Vesper Site Manager ▸ Devices. Not in a site: a join waiting for approval is taken back. On the PC whose own Vesper server runs the site it refuses and says why (the site keeps running there and the PC would join it again by itself). |
+| `vesper-launcher leave` | Leaves the machine's site: the site's server removes this PC (its keys revoked there), this machine forgets its keys (the Launcher's and the app keys it holds), and what needs a site stops (a display box's Vesper Mosaic, set up again once the machine joins a site). Asks first on a terminal. A site's server that can't be reached is said so: the machine leaves all the same, and an admin removes the PC in Vesper Site Manager ▸ Devices. Not in a site: a join waiting for approval is taken back. On the PC whose own Vesper server runs the site it refuses and says why (the site keeps running there and the PC would join it again by itself). |
 | `vesper-launcher status` | The site this machine is in (or none, or a join waiting for approval), its role, the Launcher's version, and each product's version and state (running, stopped, installed, not installed, …). On a server also the address of the site's pages for a web browser (`/admin/`), and a note for each app that couldn't be installed yet. |
 | `vesper-launcher site info` | The site this machine is in: its name, the site's server and address (`host:port`), this PC's id and role, which keys it holds (Launcher, Oriel; by key id), when it joined and when the Launcher last reached the server. |
 | `vesper-launcher site create` | On a headless server: names this server's new site, then prints the first PC's pairing code, its role (Admin until the site is set up, then Operator) and how to use it. Run it again to see the current code. |
@@ -60,6 +60,7 @@ normally starts it with the right options.
 | Command | What it does |
 |---|---|
 | `vesper --data <DIR> [options]` | Runs the server. |
+| `vesper prepare-gpu [--software]` | Has the graphics driver compile the server's shaders into its cache, says in one line what came of it, and ends (exit 1 when it couldn't). The installers run it; it counts only for the account that runs it (docs/PACKAGING.md, "The first start"). |
 
 ### Server options
 
@@ -97,7 +98,7 @@ normally starts it with the right options.
 
 ---
 
-## Vesper Mosaic Display: `vesper-mosaic-display`
+## Vesper Mosaic: `vesper-mosaic-display`
 
 A display box: screens driven by the site, no operator UI.
 

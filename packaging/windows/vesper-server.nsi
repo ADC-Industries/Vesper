@@ -206,6 +206,38 @@ Function ConsoleUser
   Exch $1
 FunctionEnd
 
+; An upgrade, the old server still running: the new vesper.exe and its DLLs in a folder of their
+; own (next\), where this PC's graphics driver compiles the new version's shaders for the account
+; the server runs as (vesper-task.ps1 -PrepareGpu). Nothing that goes wrong here matters to the
+; installation: Vesper Transept then only starts a few seconds later, once.
+Function PrepareGpu
+  Push $0
+  Push $1
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\vesper-task.ps1" "${STAGE}\vesper-task.ps1"
+  RMDir /r "$INSTDIR\next"
+  ; (A file that can't be written is skipped, without a question.)
+  SetOverwrite try
+  SetOutPath "$INSTDIR\next"
+  File "${STAGE}\vesper.exe"
+  File "${STAGE}\*.dll"
+  SetOverwrite on
+  SetOutPath "$INSTDIR"
+  nsExec::ExecToStack /TIMEOUT=90000 '"${POWERSHELL}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\vesper-task.ps1" -PrepareGpu -Dir "$INSTDIR\next"'
+  Pop $0
+  Pop $1
+  ${TrimNewLines} $1 $1
+  ${If} $1 == ""
+    StrCpy $1 "GPU: not prepared ($0)"
+  ${EndIf}
+  StrCpy $LogLine $1
+  Call InstallLog
+  RMDir /r "$INSTDIR\next"
+  ClearErrors
+  Pop $1
+  Pop $0
+FunctionEnd
+
 Section "Vesper Server" SecMain
   SectionIn RO
   SetOutPath "$INSTDIR"
@@ -217,6 +249,7 @@ Section "Vesper Server" SecMain
   ${If} ${FileExists} "$INSTDIR\vesper.exe"
     StrCpy $LogLine "upgrading the server in $INSTDIR"
     Call InstallLog
+    Call PrepareGpu
     Call StopRunning
     Call MoveOldProgram
     !insertmacro BackUpItem "vesper.ico"
@@ -343,6 +376,8 @@ Section "Vesper Server" SecMain
   ${EndIf}
   ; The new files are all written: the previous version's aren't needed any more.
   Call DropPrevious
+  ; (Still there when Windows held one of its files a moment too long.)
+  RMDir /r "$INSTDIR\next"
 SectionEnd
 
 Section "Uninstall"
@@ -364,6 +399,7 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\scripture"
   RMDir /r "$INSTDIR\licenses"
   RMDir /r "$INSTDIR\previous"
+  RMDir /r "$INSTDIR\next"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
 

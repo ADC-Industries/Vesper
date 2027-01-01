@@ -5,8 +5,8 @@
 //! it never asks a site it finds on the network). IDN keeps the link up and reconnects by
 //! itself; the site's newest addresses come with every connection.
 //!
-//! One Node per machine: where another Vesper program (a Vesper server, Vesper Mosaic
-//! Display) hosts the machine's Node, the PC's link is that Node's
+//! One Node per machine: where another Vesper program (a Vesper server, Vesper Mosaic)
+//! hosts the machine's Node, the PC's link is that Node's
 //! ([`LinkNode::machine`], through the Node's local API, [`crate::local`]); no second Node
 //! (with its own site clock and listener) is started.
 //!

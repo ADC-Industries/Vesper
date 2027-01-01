@@ -385,7 +385,7 @@ pub fn box_section(f: &BoxFacts) -> DiagSection {
     {
         checks.push(
             DiagCheck::new("box.node", DiagMark::Fail, format!("IDN Node: {w}."))
-                .hint("Restart Vesper Mosaic Display (the Launcher's Restart, or `systemctl restart vesper-mosaic-display`) and look at its log."),
+                .hint("Restart Vesper Mosaic (the Launcher's Restart, or `systemctl restart vesper-mosaic-display`) and look at its log."),
         );
     }
     let now_s = unix_ms(now) as i64 / 1000;
@@ -398,7 +398,7 @@ pub fn box_section(f: &BoxFacts) -> DiagSection {
         (true, None) => DiagCheck::new("box.lan-cert", DiagMark::Warn, "No site LAN certificate yet: the box's HTTPS port shows a self-signed one, which the site's server doesn't talk to.")
             .hint("Wait a minute after joining; if it stays, check the box's clock and that its IDN Node reaches the site's server."),
         (true, Some(until)) if until <= now_s => DiagCheck::new("box.lan-cert", DiagMark::Fail, "The site LAN certificate has run out: the site's server won't talk to the box.")
-            .hint("Check the box's clock (Network (IDN) ▸ Clock below); restart Vesper Mosaic Display so its IDN Node asks for a new one."),
+            .hint("Check the box's clock (Network (IDN) ▸ Clock below); restart Vesper Mosaic so its IDN Node asks for a new one."),
         (true, Some(until)) if until - now_s < CERT_LOW.as_secs() as i64 => DiagCheck::new(
             "box.lan-cert",
             DiagMark::Warn,
@@ -661,9 +661,9 @@ pub fn screen_checks(s: &BoxScreen) -> Vec<DiagCheck> {
             DiagMark::Fail,
             format!("{who}: {}.", s.problem.as_deref().unwrap_or_default()),
         )
-        .hint("Pick another display mode in its panel, or restart Vesper Mosaic Display; its log has the details."),
+        .hint("Pick another display mode in its panel, or restart Vesper Mosaic; its log has the details."),
         MosaicScreenStatus::Error => DiagCheck::new(&id, DiagMark::Fail, format!("{who}: an error, no picture."))
-            .hint("Restart Vesper Mosaic Display; its log has the details."),
+            .hint("Restart Vesper Mosaic; its log has the details."),
         MosaicScreenStatus::Showing if fps < LOW_FPS && stats.is_some() => DiagCheck::new(
             &id,
             DiagMark::Warn,
@@ -699,7 +699,7 @@ pub fn screen_checks(s: &BoxScreen) -> Vec<DiagCheck> {
         }
         MosaicScreenStatus::Idle | MosaicScreenStatus::Offline => {
             DiagCheck::new(&id, DiagMark::Warn, format!("{who}: should show {feed} but doesn't, {mode}."))
-                .hint("Restart Vesper Mosaic Display; its log has the details.")
+                .hint("Restart Vesper Mosaic; its log has the details.")
         }
         MosaicScreenStatus::Unknown => DiagCheck::new(&id, DiagMark::Warn, format!("{who}: unknown state, {mode}.")),
     };

@@ -1,7 +1,7 @@
 // What the Launcher's local API answers (crates/vesper-launcher/src/api.rs), as the window and
 // the tray's flyout read it. Only the fields the screens use.
 
-import type { ChannelGithub, ErrorSite, LauncherLink, LauncherProduct, MachineHealth } from "$protocol";
+import type { CameraPicture, ChannelGithub, ErrorSite, LauncherLink, LauncherProduct, MachineHealth } from "$protocol";
 
 export type JoinState = "notJoined" | "waiting" | "joined";
 
@@ -10,6 +10,8 @@ export interface JoinView {
   state: JoinState;
   server?: string;
   serverName?: string | null;
+  /** Joined: the site's name (the server's while it isn't known). */
+  siteName?: string | null;
   expiresInSeconds?: number;
   checkCode?: string | null;
   problem?: string | null;
@@ -281,4 +283,26 @@ export interface CloudForm {
   user: string;
   password: string;
   path: string;
+}
+
+/** `GET /camera`: Vesper Camera, the webcam that shows one of the site's pictures. */
+export interface CameraView {
+  /** The name video-call programs list it by. */
+  name: string;
+  /** Why this PC can't have one. */
+  unsupported?: string;
+  on: boolean;
+  /** What it shows. */
+  picture: CameraPicture | null;
+  /** What can be chosen: what the site's server sends now. */
+  pictures: CameraPicture[];
+  /** Why there is nothing to choose. */
+  empty?: string;
+  state: "off" | "settingUp" | "starting" | "ready" | "problem";
+  /** Why it doesn't show the picture, and what to do. */
+  problem?: string;
+  /** What the program or the system said, for support. */
+  detail?: string;
+  /** Trying again can help. */
+  retry: boolean;
 }

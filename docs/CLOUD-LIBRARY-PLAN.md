@@ -50,7 +50,7 @@ starts again in the middle knows its own pause and ends it the same way.
 | Original files (PowerPoint) | Asked for, and said to be on its way. |
 | Cantor \| Live's soundcheck | A recording in the cloud is asked for and the soundcheck refused meanwhile; one that plays is held. |
 | Show boxes | They fetch from the library; IDN brings the file back first and the box's cache asks again until it gets it. Shown as on its way. |
-| Mosaic Display | Gets its slideshow files pushed by the server: one not here is skipped until it is. |
+| Mosaic | Gets its slideshow files pushed by the server: one not here is skipped until it is. |
 
 ## The nightly backup
 

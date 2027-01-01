@@ -17,6 +17,12 @@
 # the existing task again (by hand; the installer, when an upgrade fails after -Stop, runs the
 # same two commands inline, since the installed script may predate -Resume). A failed
 # -Install leaves the previous task as it was, enabled.
+# -PrepareGpu has this PC's graphics driver compile the server's shaders (`vesper.exe
+# prepare-gpu` in -Dir), as the account the existing task runs as: the driver keeps them for each
+# account. The installer runs it on an upgrade before -Stop, from the new files in a folder of
+# their own, so the old server runs on meanwhile; a first -Install does the same once the server
+# is started. It takes at most a minute and never fails: without it Vesper Transept only starts
+# a few seconds later, once.
 # -Dir: the install folder (default: this script's folder; the installer runs its own, new
 # script from its temporary folder for -Stop, whatever script an earlier version installed).
 # Called by the installer; can be run by hand from an elevated PowerShell:
@@ -30,6 +36,7 @@ param(
     [switch]$Remove,
     [switch]$Stop,
     [switch]$Resume,
+    [switch]$PrepareGpu,
     [string]$Dir
 )
 $ErrorActionPreference = 'Stop'
@@ -110,6 +117,43 @@ function Resume-Vesper {
     }
 }
 
+# `vesper.exe prepare-gpu` as $principal, in a task of its own that is gone afterwards. Says in
+# one line how it went.
+function Invoke-PrepareGpu($principal) {
+    $once = "$name GPU"
+    $limit = 60
+    try {
+        $exe = Join-Path $dir 'vesper.exe'
+        if ($principal.LogonType -eq 'Interactive') {
+            # No console window in the user's session (as the server's own task, below).
+            $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\conhost.exe') `
+                -Argument "--headless `"$exe`" prepare-gpu" -WorkingDirectory $dir
+        } else {
+            $action = New-ScheduledTaskAction -Execute $exe -Argument 'prepare-gpu' -WorkingDirectory $dir
+        }
+        $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds $limit) `
+            -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        Register-ScheduledTask -TaskName $once -Description 'Vesper: shaders for the next start (removed by itself)' `
+            -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+        $started = Get-Date
+        Start-ScheduledTask -TaskName $once
+        while ($true) {
+            Start-Sleep -Milliseconds 250
+            $secs = [int]((Get-Date) - $started).TotalSeconds
+            # 0x41301: it runs; 0x41303: it hasn't run yet (its user isn't signed in).
+            $result = (Get-ScheduledTaskInfo -TaskName $once).LastTaskResult
+            if ($result -eq 0x41303 -and $secs -ge 10) { return 'GPU: not prepared, the task did not start' }
+            if ($result -ne 0x41301 -and $result -ne 0x41303) { return "GPU: prepared in $secs s (exit $result)" }
+            if ($secs -ge $limit) { return "GPU: not prepared in $limit s" }
+        }
+    } catch {
+        return "GPU: not prepared: $_"
+    } finally {
+        Stop-ScheduledTask -TaskName $once -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $once -Confirm:$false -ErrorAction SilentlyContinue
+    }
+}
+
 # The account's SID, or a clear error when Windows doesn't know the name (a typo in the
 # installer's account box): checked before anything is changed.
 function Assert-Account([string]$user) {
@@ -126,6 +170,12 @@ if ($Stop) {
 }
 
 if ($Resume) { Resume-Vesper; exit 0 }
+
+if ($PrepareGpu) {
+    $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+    if ($task) { Invoke-PrepareGpu $task.Principal }
+    exit 0
+}
 
 if ($Remove) {
     Stop-Vesper
@@ -206,7 +256,9 @@ if ($Install) {
         throw
     }
     Start-ScheduledTask -TaskName $name
+    # (An upgrade did it before the old server was stopped.)
+    if (-not $hadTask) { Invoke-PrepareGpu $principal }
     exit 0
 }
 
-Write-Error 'Use -Install, -Remove, -Stop or -Resume.'
+Write-Error 'Use -Install, -Remove, -Stop, -Resume or -PrepareGpu.'

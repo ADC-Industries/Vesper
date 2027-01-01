@@ -221,6 +221,8 @@ pub struct Launcher {
     pub(crate) restore: Mutex<Option<crate::restore::Chosen>>,
     /// The Google sign-in its `restore` step waits for.
     pub(crate) restore_google: Mutex<crate::restore::Google>,
+    /// Vesper Camera ([`crate::camera`]).
+    pub(crate) camera: crate::camera::Camera,
     /// `settings.json` ([`crate::settings`]).
     pub(crate) settings: Mutex<crate::settings::Settings>,
     /// [`crate::settings::Settings::auto_restart`], as the supervisors read it.
@@ -557,8 +559,10 @@ impl Launcher {
         let auto_restart = Arc::new(std::sync::atomic::AtomicBool::new(settings.auto_restart));
         let site_updates: crate::local::SiteUpdates =
             crate::setup::read(&crate::local::path(&cfg.state_dir))?.unwrap_or_default();
+        let camera = crate::camera::Camera::open(&cfg.state_dir)?;
         let l = Arc::new(Launcher {
             cfg,
+            camera,
             added: Mutex::new(added),
             failed_adds: Mutex::new(Vec::new()),
             later: Mutex::new(Vec::new()),
@@ -778,6 +782,7 @@ impl Launcher {
             Some(s) => JoinState::Joined {
                 server: s.server.clone(),
                 server_name: s.server_name.clone(),
+                site_name: s.shown_name().to_string(),
                 key_id: s.key_id.clone(),
                 joined_at: s.joined_at.clone(),
                 role: s.role,
@@ -1099,11 +1104,7 @@ impl Launcher {
             .server()
             .ok()?;
         (who.site_id.as_deref() == Some(site.site_id.as_str())).then(|| protocol::ErrorSite {
-            site_name: if site.site_name.is_empty() {
-                site.server_name.clone()
-            } else {
-                site.site_name.clone()
-            },
+            site_name: site.shown_name().to_string(),
             server_name: who.name,
         })
     }
@@ -1114,11 +1115,7 @@ impl Launcher {
         let s = lock(&self.site).clone()?;
         let address = crate::roles::url_host_port(&s.server).to_string();
         Some(protocol::LauncherSiteInfo {
-            site_name: if s.site_name.is_empty() {
-                s.server_name.clone()
-            } else {
-                s.site_name
-            },
+            site_name: s.shown_name().to_string(),
             site_id: s.site_id,
             server_name: s.server_name,
             server_id: s.server_id,
@@ -1287,6 +1284,84 @@ impl Launcher {
     pub fn note_site_github(&self, github: Option<protocol::ChannelGithub>) {
         if github.is_some() {
             *lock(&self.site_github) = github;
+        }
+    }
+
+    /// The site's channel over the PC's link (through the apps' proxy), while the link is up:
+    /// its certificates prove that the site's own server answers, wherever it is now.
+    pub(crate) fn channel_over_link(&self) -> Option<crate::channel::Channel> {
+        let token = self.site()?.token;
+        let (url, node) = {
+            let running = lock(&self.link.running);
+            let l = running
+                .as_ref()
+                .filter(|l| !l.pairing_only && !l.node.is_here())?;
+            (l.proxy.url(), l.node.clone())
+        };
+        node.state().connected.then(|| {
+            crate::channel::Channel::new(&crate::config::ChannelConfig {
+                url,
+                token: Some(token),
+                interval_secs: 30,
+            })
+        })
+    }
+
+    /// The site's server, which didn't answer at `old`, said over the link that it is at
+    /// `addresses` now: the first one where it answers is kept as its address (none: this PC is
+    /// on another network; it goes on over the link).
+    pub(crate) fn server_moved(&self, old: &str, addresses: &[String]) {
+        let Some(site) = self
+            .site()
+            .filter(|s| !s.via_link && s.server.trim_end_matches('/') == old.trim_end_matches('/'))
+        else {
+            return;
+        };
+        let found = moved_urls(&site.server, addresses).into_iter().find(|u| {
+            vesper_client::Client::new(u)
+                .with_timeout(Duration::from_secs(3))
+                .server()
+                .is_ok_and(|s| s.id == site.server_id)
+        });
+        let Some(new) = found else { return };
+        let mut kept = lock(&self.site);
+        // (Left or joined again meanwhile: not that server any more.)
+        let Some(s) = kept
+            .as_mut()
+            .filter(|s| s.server == site.server && s.token == site.token)
+        else {
+            return;
+        };
+        let mut next = s.clone();
+        next.server = new;
+        match next.write(&crate::setup::site_path(&self.cfg.state_dir)) {
+            Ok(()) => {
+                tracing::info!(
+                    from = %site.server, to = %next.server,
+                    "the site's server has another network address now"
+                );
+                *s = next;
+            }
+            Err(e) => tracing::warn!("can't keep the server's new address: {e}"),
+        }
+    }
+
+    /// Keeps the site's name as its server said it with a report's answer (a site named or
+    /// renamed after this PC joined), with the site's keys.
+    pub fn note_site_name(&self, server: &str, name: Option<&str>) {
+        let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) else {
+            return;
+        };
+        let mut site = lock(&self.site);
+        let Some(s) = site
+            .as_mut()
+            .filter(|s| s.server.trim_end_matches('/') == server && s.site_name != name)
+        else {
+            return;
+        };
+        s.site_name = name.to_string();
+        if let Err(e) = s.write(&crate::setup::site_path(&self.cfg.state_dir)) {
+            tracing::warn!("can't keep the site's name: {e}");
         }
     }
 
@@ -1830,7 +1905,7 @@ impl Launcher {
                 .await
                 .map_err(|e| e.to_string())??;
                 // A service the machine's roles run, whose package doesn't start it (Vesper
-                // Mosaic Display on a display box): started, so its health check can pass.
+                // Mosaic on a display box): started, so its health check can pass.
                 if self.role_runs(&p.product) {
                     self.start_for_role()
                         .await
@@ -1857,7 +1932,7 @@ impl Launcher {
 
     async fn healthy(&self, p: &ProductConfig, version: &str) -> Result<(), String> {
         let (url, version) = (p.health_url.clone(), version.to_string());
-        // A service the machine's roles have stopped (Vesper Mosaic Display after the display
+        // A service the machine's roles have stopped (Vesper Mosaic after the display
         // role went) stays stopped through an update, so nothing answers its health URL: like
         // a package of programs, healthy once dpkg has the version (R9 A3-3).
         // A Windows program with no service (Oriel): its silent installer's success is the
@@ -2096,7 +2171,7 @@ impl Launcher {
     }
 
     /// The last run's lines of `p`'s Windows installer log (`logs\install.log` in its data
-    /// folder: the server's and Vesper Mosaic Display's installers write it), when it was
+    /// folder: the server's and Vesper Mosaic's installers write it), when it was
     /// written since `since`: for the message of a failed update.
     #[cfg(windows)]
     fn install_log_note(&self, p: &ProductConfig, since: std::time::SystemTime) -> Option<String> {
@@ -3059,6 +3134,23 @@ impl Launcher {
     }
 }
 
+/// The server's URL `old` at each of `addresses` (its port kept), without `old` itself.
+fn moved_urls(old: &str, addresses: &[String]) -> Vec<String> {
+    let Some(host) = vesper_link_client::server_host(old) else {
+        return Vec::new();
+    };
+    let port = old
+        .rsplit_once(&format!("{host}:"))
+        .map(|(_, p)| p.trim_end_matches('/'))
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or(80);
+    addresses
+        .iter()
+        .filter(|a| **a != host && a.parse::<std::net::Ipv4Addr>().is_ok())
+        .map(|a| format!("http://{a}:{port}"))
+        .collect()
+}
+
 pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -3066,6 +3158,25 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moved_server_keeps_its_port_and_only_addresses_count() {
+        let to = |old: &str, a: &[&str]| {
+            moved_urls(old, &a.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            to(
+                "http://192.0.2.10:5555",
+                &["192.0.2.10", "192.0.2.77", "evil.example/x"]
+            ),
+            ["http://192.0.2.77:5555"]
+        );
+        assert_eq!(
+            to("http://main.example", &["192.0.2.77"]),
+            ["http://192.0.2.77:80"]
+        );
+        assert!(to("http://192.0.2.10:5555", &[]).is_empty());
+    }
 
     /// The tray icon is green only while the PC reaches its site.
     #[test]
@@ -3090,7 +3201,7 @@ mod tests {
         assert_eq!(link_light(true, &again), Some("attention"));
     }
 
-    /// The report carries the machine's Vesper Mosaic Display box only while the display box
+    /// The report carries the machine's Vesper Mosaic box only while the display box
     /// role has it: after `mosaicOff` the package stays and the box may still answer (an
     /// admin started it by hand), but the site's server must drop the machine's claim.
     #[test]

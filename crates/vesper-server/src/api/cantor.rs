@@ -17,7 +17,7 @@ use protocol::ServiceId;
 
 /// Where the desk answers.
 #[derive(Clone)]
-enum Desk {
+pub(super) enum Desk {
     Here(Api, Arc<Shared>),
     There(Arc<RemoteDesk>, Arc<Shared>),
 }
@@ -113,20 +113,40 @@ impl Behind for Desk {
     fn needs(&self, a: Asked<'_>) -> Result<Needs, ApiError> {
         access::need(a.method, a.route, a.params, a.query, a.body).map(Needs::from)
     }
+}
 
-    /// (A phone's credential is the desk's to check.)
-    fn checks_key(&self, route: &str) -> bool {
-        route == access::PHONE_SESSION
+impl Desk {
+    pub(super) fn of(app: &AppState) -> Desk {
+        match &*app.shared.cantor {
+            DeskLink::Here(c) => Desk::Here(
+                Api::new(c.clone(), app.shutdown.clone(), app.ws_ping),
+                app.shared.clone(),
+            ),
+            DeskLink::There(d) => Desk::There(d.clone(), app.shared.clone()),
+        }
+    }
+
+    /// A program that is away has no sockets.
+    pub(super) fn is_there(&self) -> bool {
+        match self {
+            Desk::Here(..) => true,
+            Desk::There(d, sh) => d.is_there() && !sh.services.is_off(protocol::ProgramRole::Desk),
+        }
+    }
+
+    /// Passes on `req`, whose path is one of the desk's own (`/desk/…`,
+    /// [`crate::cantor::serve`]): the caller checked who asks.
+    pub(super) async fn own(&self, req: Request) -> Response {
+        match self {
+            Desk::Here(api, _) => {
+                let Ok(r) = crate::cantor::serve::routes(api).oneshot(req).await;
+                r
+            }
+            Desk::There(d, _) => d.client().forward(req).await,
+        }
     }
 }
 
 pub(super) fn routes(app: &AppState) -> Router<AppState> {
-    let desk = match &*app.shared.cantor {
-        DeskLink::Here(c) => Desk::Here(
-            Api::new(c.clone(), app.shutdown.clone(), app.ws_ping),
-            app.shared.clone(),
-        ),
-        DeskLink::There(d) => Desk::There(d.clone(), app.shared.clone()),
-    };
-    passing::routes(access::ROUTES, &desk)
+    passing::routes(access::ROUTES, &Desk::of(app))
 }

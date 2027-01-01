@@ -99,7 +99,7 @@
       <p class="st-note" data-testid="mosaic-elsewhere">The site's display boxes are run by the site's server. Connect Oriel to that server to change what they show.</p>
     {/if}
     {#if ready && !tiles.length}
-      <p class="st-note" data-testid="displays-empty">No display yet. Plug one into this server, or put a display box (a small computer running Vesper Mosaic Display) behind a projector or TV and add it to the site.</p>
+      <p class="st-note" data-testid="displays-empty">No display yet. Plug one into this server, or put a display box (a small computer running Vesper Mosaic) behind a projector or TV and add it to the site.</p>
     {/if}
 
     {#if tiles.length}

@@ -79,6 +79,7 @@ mod offsite;
 pub use offsite::{OffSiteMachine, offsite_may_reach};
 pub mod pairing;
 mod pcs;
+mod phones;
 mod relays;
 pub mod remote;
 pub mod restore;
@@ -177,8 +178,8 @@ pub struct SiteConfig {
     pub link_http: std::net::SocketAddr,
     /// The link's QUIC socket (UDP 29206).
     pub link_quic: std::net::SocketAddr,
-    /// This server's LAN addresses (IPv4), given to linked machines after the public ones
-    /// ([`remote`]): a PC on site links to the server's LAN address. Empty: none given (tests;
+    /// This server's LAN addresses (IPv4) at its start ([`Site::lan_hosts_now`] after that),
+    /// given to linked machines after the public ones ([`remote`]): a PC on site links to the server's LAN address. Empty: none given (tests;
     /// a PC's Launcher still puts the address it paired with first).
     pub lan_hosts: Vec<String>,
 }
@@ -270,6 +271,9 @@ struct Stored {
     /// The site's PCs ([`pcs`]) by id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pcs: BTreeMap<String, pcs::Pc>,
+    /// The site's phones ([`phones`]) by id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    phones: BTreeMap<String, phones::KeptPhone>,
     /// Device fingerprint → when it was last seen connected (Unix seconds).
     #[serde(default)]
     last_seen: BTreeMap<String, u64>,
@@ -338,6 +342,7 @@ impl Default for Stored {
             auto_pause_off: false,
             auto_pause: None,
             pcs: BTreeMap::new(),
+            phones: BTreeMap::new(),
             last_seen: BTreeMap::new(),
             member: None,
             damaged: false,
@@ -689,6 +694,8 @@ pub struct Site {
     /// `<data>/machine/site-member/`: this server's identity as a machine of another site.
     member_dir: PathBuf,
     member: RwLock<Option<Arc<Member>>>,
+    /// This server's LAN addresses ([`SiteConfig::lan_hosts`] at first).
+    lan_hosts: Mutex<Vec<String>>,
     /// Serializes joins and leaves.
     membership_lock: Mutex<()>,
     /// The server is stopping: the tick does nothing more.
@@ -697,6 +704,10 @@ pub struct Site {
     /// or taken, the membership of another site set or dropped), bumped while its lock is
     /// held ([`Site::key_checkers`]).
     checkers: std::sync::atomic::AtomicU64,
+    /// Wrong phone pairing codes of late, by address ([`phones`]).
+    phone_tries: Mutex<phones::Tries>,
+    /// Counts the changes of the site's phones ([`Site::phones_watch`]).
+    phones_changed: tokio::sync::watch::Sender<u64>,
     /// Clients' pairings waiting for approval ([`pairing`]).
     pairings: Mutex<pairing::Pairings>,
     /// At a relay: the pairing code the site gave it ([`pairing::RelayCode`]).
@@ -820,6 +831,7 @@ impl Site {
         let auto_hold = auto_hold::AutoHold::of(stored.auto_pause);
         Ok(Arc::new_cyclic(|me| Site {
             me: me.clone(),
+            lan_hosts: Mutex::new(cfg.lan_hosts.clone()),
             cfg,
             file,
             idn_dir: machine.join("site-manager"),
@@ -866,6 +878,8 @@ impl Site {
             membership_lock: Mutex::new(()),
             closing: AtomicBool::new(false),
             checkers: std::sync::atomic::AtomicU64::new(0),
+            phone_tries: Mutex::default(),
+            phones_changed: tokio::sync::watch::Sender::new(0),
             pairings: Mutex::new(pairing::Pairings::default()),
             relay_code: Mutex::new(pairing::RelayCode::default()),
             relay_fetch: Mutex::new(()),

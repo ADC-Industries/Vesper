@@ -42,7 +42,7 @@ export default async function ({ page, stub, ctl, settle, shot, step, go, reopen
   await step("devices: a display machine's upkeep", async () => {
     await ctl("mosaic", { neverReached: true });
     await reopen("devices");
-    await page.getByTestId("site-device").filter({ hasText: "Lobby Display" }).getByRole("button", { name: "Details" }).click();
+    await page.getByTestId("site-device").filter({ hasText: "Lobby Display" }).getByRole("button", { name: /^(Services|Details)$/ }).click();
     await page.getByRole("button", { name: "Display machine" }).first().click();
     await settle(900);
     await page.getByRole("button", { name: "Display machine" }).first().scrollIntoViewIfNeeded();

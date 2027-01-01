@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-builds Vesper Mosaic Display (the display box program) for Windows
+# Cross-builds Vesper Mosaic (the display box program) for Windows
 # (x86_64-pc-windows-gnu, MinGW-w64) on Linux and packs its installer:
 # packaging/out/vesper-mosaic-display-<version>-setup.exe.
 #

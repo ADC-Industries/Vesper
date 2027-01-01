@@ -27,6 +27,7 @@ import {
   readClock,
   readNetWait,
   shortWaits,
+  soundPlaces,
   shortWaitText,
   recallDefaultsCmd,
   scopeText,
@@ -329,5 +330,35 @@ describe("Engine: the output limiter and the wait for the network", () => {
     expect(shortWaitText(short)).toBe("Too short, so sound drops out: BOOTH (Voice 1) needs 12 ms, Program needs 7 ms.");
     expect(shortWaits({})).toEqual([]);
     expect(shortWaitText([])).toBe("");
+  });
+});
+
+describe("Engine: where sound was lost", () => {
+  it("tells each place's losses, those with some first", () => {
+    const places = soundPlaces({
+      rate: 48000,
+      lanes: [
+        { tx: "STAGE-A (Stage box)", net_ms: 4, missing_samples: 0, dead_moments: 0, longest_dead_ms: 0 },
+        { feed: "Vesper", net_ms: 12.24, missing_samples: 660, dead_moments: 0 },
+        { tx: "BOOTH (Voice 1)", net_ms: 11, missing_samples: 62400, dead_moments: 3, longest_dead_ms: 412.4 },
+        null,
+      ],
+      latency: { total_ms: 6.7, to_card_ms: 14.3, card_out: { delay_ms: 7.6, wanted_ms: 7.5, faults: 1, stalls: 2, missing_samples: 1 } },
+      iem: { phones: [{}], late_frames: 0 },
+    });
+    expect(places.map((p) => [p.name, p.lost, p.wait])).toEqual([
+      ["Vesper", "14 ms of sound missing", "waits 12 ms"],
+      ["BOOTH (Voice 1)", "1.3 s of sound missing, its network stood still 3 times, for 412 ms at most", "waits 11 ms"],
+      ["The desk's sound card", "0.1 ms of sound missing, it ran empty or was opened again once, it stood still twice", "heard after 14 ms"],
+      ["STAGE-A (Stage box)", "", "waits 4 ms"],
+      ["In-ears", "", ""],
+    ]);
+  });
+
+  it("leaves out what the desk doesn't tell", () => {
+    expect(soundPlaces(null)).toEqual([]);
+    expect(soundPlaces({ latency: { card_out: null }, iem: { phones: [], late_frames: 0 } })).toEqual([]);
+    expect(soundPlaces({ iem: { phones: [{}] } })).toEqual([]);
+    expect(soundPlaces({ iem: { late_frames: 1 } })).toEqual([{ key: "iem", name: "In-ears", lost: "The desk sent one packet late", wait: "" }]);
   });
 });

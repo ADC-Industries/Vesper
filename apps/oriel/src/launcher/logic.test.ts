@@ -171,6 +171,8 @@ test("how this PC stands, for the flyout and the window", () => {
   assert.equal(s.alert.title, "Oriel stopped by itself");
   assert.match(s.alert.text, /restarted 3 times/);
   assert.equal(VL.status(overview({ channel: { problem: "connection refused" } })).text, "Can't reach Example Church's server");
+  const gone = "the server can't be reached: http://192.0.2.10:5555: connection timed out";
+  assert.equal(VL.status(overview({ channel: { problem: gone } })).text, "No response from Example Church - Searching");
   assert.equal(VL.status(overview({ setup: { join: { state: "notJoined", problem: "Removed in Vesper Site Manager." } } })).text, "Not in a site");
   const busy = VL.status(overview({ run: { state: "applying", products: [{ name: "Oriel", phase: "downloading", percent: 60 }] } }));
   assert.deepEqual([busy.level, busy.text, busy.pct], ["work", "Downloading Oriel… 60%", 60]);
@@ -271,7 +273,7 @@ test("This PC lists the IDN Node's remembered sites, the active one first", () =
   assert.equal(VL.idnSites(null), null);
   assert.equal(VL.idnSites({ sites: [] }), null);
   const v = VL.idnSites({
-    program: "Vesper Mosaic Display",
+    program: "Vesper Mosaic",
     sites: [
       { name: "Chapel", active: false, found: false, joined: true },
       { name: "Main Campus", active: true, found: true, joined: true },
@@ -372,7 +374,7 @@ test("Site settings: this PC's server or the site's, in Site Manager or the brow
   assert.deepEqual([srv.href, srv.open, srv.where], ["http://127.0.0.1:5555/admin/", "http://127.0.0.1:5555/admin/", "Opens in the browser"]);
   assert.equal(VL.siteSettings(with_([server]), true).open, "/tray/do/open-url?u=" + encodeURIComponent("http://127.0.0.1:5555/admin/"));
   // A display box joined to a site (no Site Manager): the site's server, in the browser.
-  const display = { product: "vesper-mosaic-display", name: "Mosaic Display", state: "running", version: "0.2.0" };
+  const display = { product: "vesper-mosaic-display", name: "Mosaic", state: "running", version: "0.2.0" };
   assert.equal(VL.siteSettings(with_([display])).href, "http://192.0.2.10:5555/admin/");
   // Site Manager listed but not installed (no version): the browser.
   assert.equal(VL.siteSettings(with_([{ ...manager, version: null, state: "stopped" }])).app, false);
@@ -440,6 +442,8 @@ test("the Leaving card: none outside a site, Leave in one, and on the site's own
   const leave = logic.leaveCard({ setup: { join: joined }, siteHere: null });
   assert.equal(leave?.kind, "leave");
   assert.equal(leave?.title, "Leave Example Church");
+  // The site's own name goes before its server's.
+  assert.equal(logic.leaveCard({ setup: { join: { ...joined, siteName: "Example Chapel" } }, siteHere: null })?.title, "Leave Example Chapel");
   const here = logic.leaveCard({ setup: { join: joined }, siteHere: { siteName: "Example Church", serverName: "BOOTH-SERVER" } });
   assert.equal(here?.kind, "here");
   assert.equal(here?.title, "Example Church runs on this PC");

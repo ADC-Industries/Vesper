@@ -20,7 +20,8 @@
 //   channel window's FX tab with a plugin's parameters), Routing (Inputs; Mixes with a mix sent
 //   to an output and one being added; an output showing a metered aux's LUFS), Phones (the
 //   devices, a device being added with its QR code, the main mix asked first, a mix's levels,
-//   an operator's, nothing set up yet), Recordings (Cantor Live: the list with waveforms, the
+//   an operator's, nothing set up yet; a browser for an in-ear mix added with its code, given a
+//   pack, an aux bus unmarked as a pack), Recordings (Cantor Live: the list with waveforms, the
 //   desk recording with the time running, a soundcheck playing with a section looped at 0.75×
 //   and a channel kept live, its banner on the Console, the soundcheck's and "Load the desk"'s
 //   confirmations, a server without the media library; a transcript asked for, being made, on
@@ -232,6 +233,8 @@ await step("config engine: the limiter on, a wait too short", async () => {
   await page.getByTestId("net-wait-ms").press("Enter");
   await page.getByTestId("net-wait-short").getByText("BOOTH (Voice 1) needs 11 ms").waitFor({ timeout: 3000 });
   await page.getByTestId("plugins-load").getByText("Example Comp").waitFor({ timeout: 3000 });
+  await page.getByTestId("sound-lost").getByText("41 ms of sound missing").waitFor({ timeout: 3000 });
+  await page.getByTestId("sound-lost").scrollIntoViewIfNeeded();
   await sleep(300);
 });
 await shot("config-engine-limiter-wait");
@@ -268,15 +271,69 @@ await open({ role: "operator", access: "operatorPcs" }, "#config", 1000);
 await step("config (operator)", () => page.getByTestId("config-readonly").waitFor({ timeout: 3000 }));
 await shot("config-operator");
 
-// Phones: a device added (its QR code and pairing code), the main mix asked first, the Keys
+// Phones: a device added (its name, then its QR code and pairing code), one removed from the site
+// (admins only), the main mix asked first, the Keys
 // mix's levels, an operator (setup read-only), nothing set up yet.
 await open({}, "#phones", 1000);
 await step("phones: add a device", async () => {
   await page.getByTestId("add-device").click();
+  await page.getByTestId("device-name").fill("Backing vocal");
+  await sleep(200);
+});
+await shot("phones-add-name");
+await step("phones: its code", async () => {
+  await page.getByTestId("show-code").click();
   await page.getByTestId("pairing-code").waitFor({ timeout: 3000 });
   await sleep(200);
 });
 await shot("phones-add");
+await open({}, "#phones", 1000);
+await step("phones: add a browser for an in-ear mix", async () => {
+  await page.getByTestId("add-device").click();
+  await page.getByRole("radio", { name: "A browser for an in-ear mix" }).click();
+  await page.getByTestId("device-name").fill("Keys tablet");
+  await sleep(200);
+});
+await shot("phones-add-browser-name");
+await step("phones: the browser's code", async () => {
+  await page.getByTestId("show-code").click();
+  await page.getByTestId("pairing").getByText("/mix/").waitFor({ timeout: 3000 });
+  await sleep(200);
+});
+await shot("phones-add-browser");
+await open({}, "#phones", 1000);
+await step("phones: a browser given a pack", async () => {
+  const row = page.getByTestId("device-Guitar tablet");
+  await row.getByRole("checkbox").nth(1).check();
+  await page.getByTestId("packs-card").getByRole("checkbox").nth(8).click();
+  await row.getByRole("checkbox").nth(2).waitFor({ timeout: 3000 });
+  await page.getByTestId("packs-card").scrollIntoViewIfNeeded();
+  await sleep(200);
+});
+await shot("phones-packs");
+await step("phones: a pack in use unmarked asks first", async () => {
+  await page.getByTestId("packs-card").getByRole("checkbox", { name: "Bass pack" }).click();
+  await page.getByTestId("unmark-warning").getByText("Bass tablet can't set").waitFor({ timeout: 3000 });
+  await sleep(200);
+});
+await shot("phones-unmark-pack");
+await step("phones: unmarked", async () => {
+  await page.getByTestId("unmark-confirm").click();
+  await page.getByTestId("unmark-warning").waitFor({ state: "detached", timeout: 3000 });
+  // (Once the desk has answered.)
+  await page.getByTestId("packs-card").getByRole("checkbox", { name: "Bass pack", checked: false }).waitFor({ timeout: 3000 });
+});
+await open({}, "#phones", 1000);
+await step("phones: remove one from the site", async () => {
+  await page.getByRole("button", { name: "Remove Guest vocal from the site" }).click();
+  await page.getByTestId("remove-confirm").waitFor({ timeout: 3000 });
+  await sleep(200);
+});
+await shot("phones-remove");
+await step("phones: removed", async () => {
+  await page.getByTestId("remove-confirm").click();
+  await page.getByTestId("device-Guest vocal").waitFor({ state: "detached", timeout: 3000 });
+});
 await open({}, "#phones", 1000);
 await step("phones: main mix asks first", async () => {
   await page.getByTestId("talkback-card").getByLabel("Main mix").check();
@@ -291,7 +348,10 @@ await step("phones: the Keys mix", async () => {
 });
 await shot("phones-mix-keys");
 await open({ role: "operator", access: "operatorPcs" }, "#phones", 1000);
-await step("phones (operator)", () => page.getByTestId("page-phones").waitFor({ timeout: 3000 }));
+await step("phones (operator)", async () => {
+  await page.getByTestId("device-Drums").waitFor({ timeout: 3000 });
+  if (await page.getByRole("button", { name: /^Remove / }).count()) throw new Error("an operator is offered to remove a phone");
+});
 await shot("phones-operator");
 {
   const v = newVoice();

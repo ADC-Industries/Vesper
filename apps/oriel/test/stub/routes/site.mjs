@@ -29,10 +29,13 @@
 //   {"remote": "off"|"ddns"|"cgnat"|"tunnel"} remote access as in ../remoteAccess.mjs's presets
 //   {"cloud": "empty"|"missing"|"s3"|"warning"|"refused"|"gone"|"failing"|"late"|"checking"|"goodReport"|"badReport"} cloud backup as in ../cloudBackup.mjs's presets
 //   {"cloudLibrary": "off"|"on"|"problem"|"copiesLeft"|"takeOver"} the media library in the cloud, on the same page
+//   {"phones": "start"|"none"|"deskOff"|{"paired": "Name"}} the site's phones as in ../phones.mjs's presets
 //   {"revoked": "Name"}             a machine of that name was just removed from the site (an event)
 
 import { remotePublic, remoteReset, remoteRoute } from "../remoteAccess.mjs";
 import { countsOf } from "./faults.mjs";
+import { packsControl, packsEnrol } from "../packs.mjs";
+import { phonesPreset, phonesRoute } from "../phones.mjs";
 import { cloudReset, cloudRoute, libraryPreset, libraryRoute, storageRoute } from "../cloudBackup.mjs";
 
 // Times count back from the moment the stub (or a reset) set the site up.
@@ -486,6 +489,7 @@ export default function siteRoutes(ctx) {
           site = initial();
           remoteReset();
           cloudReset();
+          phonesPreset();
           ctx.push({ type: "siteChanged", parts: ["status"] });
         }
         if (b.access) {
@@ -516,6 +520,10 @@ export default function siteRoutes(ctx) {
           ctx.push({ type: "siteChanged", parts: ["cloudBackup", "storage"] });
         }
         if (b.cloudLibrary) libraryPreset(b.cloudLibrary);
+        if (b.phones) {
+          phonesPreset(b.phones);
+          ctx.push({ type: "siteChanged", parts: ["phones"] });
+        }
         if (b.link) {
           linkPreset();
           ctx.push({ type: "siteChanged", parts: ["devices"] });
@@ -525,6 +533,9 @@ export default function siteRoutes(ctx) {
       });
       return true;
     }
+    if (path === "/__stub/packs" && m === "POST") return readBody(req, (b) => (packsControl(b), json(res, 200, { ok: true }))), true;
+    if (path === "/phones/enrol" && m === "POST") return readBody(req, (b) => packsEnrol(res, b, { json, apiError })), true;
+    if (parts[0] === "phones") return phonesRoute(req, res, path, { json, apiError, readBody, push: (e) => ctx.push(e), admin: isAdmin(req) });
     if (parts[0] !== "site" && !(parts[0] === "codex" && (parts[1] === "backups" || parts[1] === "export"))) return false;
 
     // Admin actions (and admin reads) of a window that isn't an admin: 403 (the unlock itself

@@ -195,6 +195,7 @@ Without a valid key, everything except `GET /api/v1/server`, `POST /api/v1/pair`
 | `transeptThumbs` | Transept's scene thumbnails drawn by the engine (`GET /api/v1/transept/scenes/{id}/thumbnail`) and the multiview's layout chosen (`PUT /api/v1/transept/multiview`, [Transept](#transept-multiview-layout)) |
 | `cantor` | Vesper Cantor's mixing desk in this server: its state, commands, plugins and meters socket (`/api/v1/cantor…`, [Cantor](#cantor)) |
 | `transcripts` | Transcripts of recordings, made on this server when a person asks (`/api/v1/transcripts…`, [Transcripts of recordings](#transcripts-of-recordings)) |
+| `phones` | The site's phones, `/api/v1/phones…` ([The site's phones](#site-phones)) |
 | `cantorIdnHeadphones` | The Cantor headphones socket's `format=idn`: the desk's IDN source and the headphone bus's two channels for a PC that receives them as IDN media ([Cantor](#cantor-idn-headphones)) |
 | `ping` | the WebSocket heartbeat (`ping` / `pong` messages) |
 | `screenConfig` | screens and output bindings over REST ([Screen configuration](#screen-configuration)) |
@@ -214,7 +215,7 @@ Without a valid key, everything except `GET /api/v1/server`, `POST /api/v1/pair`
 
 **CORS.** Every `/api/v1` route answers cross-origin requests from any origin and allows the `Authorization` and `Content-Type` headers (the packaged desktop app's pages come from `tauri://localhost`). Preflight `OPTIONS` requests need no token. Exposed to the page: `ETag`, `Content-Range`, `Accept-Ranges`, `Content-Disposition`, `X-Codex-Export-Note` and `X-Codex-Media-Included` (an export's file name and note).
 
-**The control UI.** `vesper --ui-dir <dir>` (default: `apps/oriel/dist` under the working directory, when it exists) serves the built control app at `/`, with unknown non-API paths falling back to `index.html`, so a browser on the LAN can open `http://<server>:5555/`. Vesper Site Manager's browser build is served at `/admin/` (`http://<server>:5555/admin/`) from the UI folder's `admin` folder, or from `apps/site-manager/dist` under the working directory in a development run: the site's administration and the server's maintenance pages, without the show; its pages are in the address's hash (`/admin/#/pcs`). The files need no token; each app pairs itself (a browser on the server machine itself is trusted local: the site's admin without pairing).
+**The control UI.** `vesper --ui-dir <dir>` (default: `apps/oriel/dist` under the working directory, when it exists) serves the built control app at `/`, with unknown non-API paths falling back to `index.html`, so a browser on the LAN can open `http://<server>:5555/`. Vesper Site Manager's browser build is served at `/admin/` (`http://<server>:5555/admin/`) from the UI folder's `admin` folder, or from `apps/site-manager/dist` under the working directory in a development run: the site's administration and the server's maintenance pages, without the show; its pages are in the address's hash (`/admin/#/pcs`). The same build has the musicians' mix page, served at `/mix/` ([In-ear packs](#in-ear-packs)). The files need no token; each app pairs itself (a browser on the server machine itself is trusted local: the site's admin without pairing).
 
 Errors come back as `{"error": {"code": "notFound", "message": "presentation … not found"}}`. Validation errors also name the request field, `{"error": {"code": "badRequest", "message": "…", "field": "transport.sourceName"}}`, and an edit conflict carries the current document: `{"error": {"code": "conflict", …}, "current": {…ScreenEntry…}}` (`current: null` when it was deleted).
 
@@ -234,7 +235,7 @@ Errors come back as `{"error": {"code": "notFound", "message": "presentation …
 | `notImplemented` | 501 | defined in the protocol, not implemented by this server yet |
 | `unavailable` | 503 | renderer gone or server shutting down; the Codex's media library isn't open (an upload's finish); on a show box, a content edit (or a search beyond its collection, or its assignment) while the site's Codex can't be reached; the site's Site Manager is too busy, or can't read one of its files, just now (a sign-in, storage, cloud backup): the message says to try again |
 | `codexElsewhere` | 409 | on a show box: uploads and Codex management belong to the box that holds the site's Codex; the body's `codex` (`CodexBox`) names it |
-| `otherIdnNode` | 409 | Vesper Mosaic Display's loopback `POST join`: the machine's IDN Node runs in another program, so the box's service can't join it (not worth trying again) |
+| `otherIdnNode` | 409 | Vesper Mosaic's loopback `POST join`: the machine's IDN Node runs in another program, so the box's service can't join it (not worth trying again) |
 | `siteRunHere` | 409 | `POST /api/v1/site/leave` on a server that runs its site itself: there is no other server's site to leave. The answer's `site` `{siteName, serverName}` (beside `error`) names the site and this server; to make it part of another server's site, join that one (Vesper Site Manager ▸ Security) once this site's other machines are gone |
 | `internal` | 500 | a bug or an I/O error |
 
@@ -973,7 +974,7 @@ Join modes, roles and event names keep IDN's spelling (`code_or_approval`, `oper
 
 Changes answer `503 unavailable` while this server isn't running the Site Manager (for a server in another site: make them at that site's server). A Site Manager that should run but didn't start (its ports in use at boot: `GET /site` says so in `error`) is tried again every 15 seconds, and when the site settings are saved with `enabled: true`; once it runs, `siteChanged status`. When only its API (admin panel) port is taken, it starts without the API: `running: true`, no `apiPort`, and `apiError` says why (no other port is tried). Discovery and the site's authority run, but what needs the API (pairing a client, API keys, changes run as a site user) answers errors until a start with the API port free (the next server start); Vesper Site Manager shows `apiError` as a warning.
 
-On the WebSocket, `{"type":"siteEvent","event":{…}}` carries a typed `SiteEvent` (`name`, `level`, `text`, `at`, and `fingerprint`, `machine`, `address`, `requestId`, `codeId`, `triesLeft` where they apply). They are the Site Manager's typed events as they happen, with its names (`SiteEventName`): `join_requested`, `join_cancelled` (a request left the list: withdrawn, answered, or approved with the approval not saved), `device_joined`, `device_online`, `device_offline`, `join_denied`, `join_refused`, `join_withdrawn` (a machine approved by code withdrew), `join_failed` (approved, but the site couldn't keep it, `detail.reason`: it isn't in the site and may ask again), `device_revoked`, `join_code_used`, `join_code_wrong` (`triesLeft`), `join_code_burned` (`detail.replaced` when a newer code took its place), `join_code_expired`, the machines' own as their IDN Nodes report them (`already_in_site`, `site_manager_unreachable`, `revoked`, `two_sites`, …) and what needs attention on them; `key_requested` (a client waits for approval: `detail.pairing` its id, `machine` the server it asked at), `key_request_cancelled` (one ended unanswered), `device_left` (a machine left by itself); plus this server's own, for codes issued and taken back through this API (`join_code_issued`, `join_code_cancelled`) and for pairings waiting at this server (`key_requested`, `key_request_cancelled` with `p<n>` ids). Show the `text` of a name you don't know. `{"type":"siteChanged","parts":["joinRequests","devices"]}` says which lists to refetch (`status`, `joinRequests`, `joinCodes`, `devices`, `users`, `membership`, `pairings`, `apiKeys`, `mosaic` (`GET /mosaic`: the display boxes, their screens and the channels), `signage` (`GET /signage`), `remoteAccess` (`GET /site/remote-access`), `cloudBackup` (`GET /site/cloud-backup`), and `session` when an unlock ended by itself or the access level changed: refetch `GET /site/session`).
+On the WebSocket, `{"type":"siteEvent","event":{…}}` carries a typed `SiteEvent` (`name`, `level`, `text`, `at`, and `fingerprint`, `machine`, `address`, `requestId`, `codeId`, `triesLeft` where they apply). They are the Site Manager's typed events as they happen, with its names (`SiteEventName`): `join_requested`, `join_cancelled` (a request left the list: withdrawn, answered, or approved with the approval not saved), `device_joined`, `device_online`, `device_offline`, `join_denied`, `join_refused`, `join_withdrawn` (a machine approved by code withdrew), `join_failed` (approved, but the site couldn't keep it, `detail.reason`: it isn't in the site and may ask again), `device_revoked`, `join_code_used`, `join_code_wrong` (`triesLeft`), `join_code_burned` (`detail.replaced` when a newer code took its place), `join_code_expired`, the machines' own as their IDN Nodes report them (`already_in_site`, `site_manager_unreachable`, `revoked`, `two_sites`, …) and what needs attention on them; `key_requested` (a client waits for approval: `detail.pairing` its id, `machine` the server it asked at), `key_request_cancelled` (one ended unanswered), `device_left` (a machine left by itself); plus this server's own, for codes issued and taken back through this API (`join_code_issued`, `join_code_cancelled`) and for pairings waiting at this server (`key_requested`, `key_request_cancelled` with `p<n>` ids). Show the `text` of a name you don't know. `{"type":"siteChanged","parts":["joinRequests","devices"]}` says which lists to refetch (`status`, `joinRequests`, `joinCodes`, `devices`, `users`, `membership`, `pairings`, `apiKeys`, `phones` (`GET /phones`), `mosaic` (`GET /mosaic`: the display boxes, their screens and the channels), `signage` (`GET /signage`), `remoteAccess` (`GET /site/remote-access`), `cloudBackup` (`GET /site/cloud-backup`), and `session` when an unlock ended by itself or the access level changed: refetch `GET /site/session`).
 
 ### Remote access
 
@@ -1059,6 +1060,81 @@ The places outside the server where files are kept, each set up once under a nam
 | `POST /api/v1/server/cloud-restore` | `CloudRestoreStart {place, from, passphrase, sitePassphrase?}` → `CloudRestore` at once: on a new server, the lost one `from` brought back from its cloud copy (without `sitePassphrase`, the site's own backup is tried with the other passphrases given). Its steps: `backup`, `site`, `library`, then `restart` (restart the server), `media` (it is the lost server; its media comes while it is used) and `done`; `failed` with `problem`: start it again |
 | `GET /api/v1/server/cloud-restore` | `CloudRestore`: how far it is; while the media comes, `itemsHere` of `items` and `bytesOwed`; `problem` meanwhile: what it waits for (tried again by itself) |
 
+<a id="site-phones"></a>
+### The site's phones
+
+People's phones, paired **once, with the site**, for every program that has something for them
+(today the sound desk's in-ear mixes and talkback, [Cantor ▸ Phones](#cantor-phones)). They
+answer whether the desk runs or not. Vesper Site Manager ▸ Devices looks after them; Cantor | Live
+adds one too. No phone app exists yet. A tablet's or phone's **browser** is paired the same way
+(`kind: browser`): it needs no app, plays no sound and sets the mix of a musician's radio pack
+([In-ear packs](#in-ear-packs)).
+
+| Route | |
+|---|---|
+| `GET /api/v1/phones` | `Phone[] {id, name, user, kind: phone\|browser, state: pending\|active\|archived, createdMs, pairedMs?, codeExpiresMs?, expiresMs?, onExpiry: archive\|delete, model?, lastSeenMs?, connected, mixes, packs}`, by name, archived ones too. `connected`: a program has it on now; `mixes`: the in-ear mixes it was given in Cantor \| Live (`PhoneMix[] {mix, name}`), `packs`: the in-ear packs it may set (`PhonePack[] {bus, name}`; both `null`: not known now, the desk isn't running) |
+| `POST /api/v1/phones` | `AddPhone {name?, kind?}` (operators; no `kind`: a phone; no name: "New phone N", "New browser N") → `PhonePairing {phone, code, link, qrSvg, expiresMs}`; `409` with 64 phones |
+| `POST /api/v1/phones/{id}/code` | a new pairing code → `PhonePairing`. Operators for a phone that never paired, else admins: the phone paired before stops at once, and the next one takes its place, name and mixes |
+| `PATCH /api/v1/phones/{id}` | `PatchPhone {name?, expiresMs?, onExpiry?}` (admins; `expiresMs: null`: no date) → `Phone` |
+| `POST /api/v1/phones/{id}/archive`, `…/reactivate` | (admins) off and kept; on again with the credential it had (a passed date is taken off; `409` for one that isn't archived, or has no credential: give it a new code) → `Phone` |
+| `DELETE /api/v1/phones/{id}` | (admins) removed from the site, and so from every program → `204` |
+| `POST /api/v1/phones/enrol` | `PhoneEnrol {code, model?}` (the phone; no key) → `PhoneEnrolled {phoneId, name, kind, credential}`; a wrong, used or expired code `403`, more than 5 wrong a minute from one address `429` |
+| `POST /api/v1/phones/session` | (the phone, `Authorization: Bearer <credential>`) → `PhoneSession {phoneId, name, user, siteCa, siteCaFingerprint, voice, voiceToken, expiresMs, desk}`; an archived, removed or unknown phone `401`, a browser `403` |
+| `GET /api/v1/phones/packs?token=<credential>` | WebSocket: the mix page's ([In-ear packs](#in-ear-packs)) |
+
+- **Pairing:** a code (10 characters, shown `XXXXX-XXXXX`, works once, for 24 hours; shown only in
+  the answer that made it) and a QR code of `vesper-herald://pair?server=HOST:PORT&code=CODE`
+  (`HOST:PORT` as the caller reached the server; for an app on the server machine itself, that
+  machine's address on the network); a browser's is the mix page itself,
+  `http://HOST:PORT/mix/#CODE`. The phone sends the code to `…/enrol` and keeps the
+  credential it gets (`vph1.<id>.<secret>`; the server keeps hashes only). **The credential opens
+  `…/session` and `…/packs` and nothing else.**
+- **The session** is what the phone needs for 12 hours at most (`expiresMs`: ask again before): the
+  site's certificate to pin, where IDN Voice is (`voice`, the Site Manager's `GET /api/v1/voice`
+  answer), a Voice token (`app:voice`, read) and what each program gives it: `desk`
+  (`PhoneDesk`). With the desk off or out of reach the session is as good as ever and says so
+  (`desk {running: false, mixes: []}`): there is no mix now.
+- **Its name in the site** is `phone:<id>`, never a site user: its tokens are issued to that name,
+  and archiving, removing, a new code or a passed date withdraw them at once.
+- **A date** (`expiresMs`) archives or removes the phone when it passes (`onExpiry`), looked at by
+  this server whether anyone watches or not. A lost phone is removed, not archived.
+- Changes are in the site's audit (`phone/add`, `phone/code`, `phone/update`, `phone/archive`,
+  `phone/reactivate`, `phone/remove`, `phone/pair`, `phone/expired`; never a code or credential)
+  and announced with `siteChanged phones`, also when a phone connects or its mixes change. The
+  phones are kept with the site's settings.
+
+<a id="in-ear-packs"></a>
+### In-ear packs
+
+A musician sets the mix of their own in-ear pack from a tablet's or phone's browser: a normal radio
+pack that an aux bus of the desk feeds. The device plays nothing and doesn't talk. The server has
+the page at `/mix/` (part of Vesper Site Manager's build; it needs no key and holds nothing).
+
+- **What it may set** is given in Cantor | Live, by operators: which aux buses are packs (the
+  desk's command `packs {aux: [3, 5]}`, `CantorStatus.packs`; one taken off the list is taken from
+  every device), and which of them a device has (`PATCH /api/v1/cantor/voice/devices/{id}`
+  `packs`; a bus that isn't marked `400`). Several devices may have the same pack, and one
+  device several.
+- **The socket** `GET /api/v1/phones/packs?token=<credential>` takes the device's credential and
+  nothing else. It is closed with `4003` when the credential isn't good (any more: archived,
+  removed, a new code, a passed date; at once), and with `4004` (`PACK_CLOSE_NO_DESK`) while the
+  desk isn't there: ask again. Text messages, JSON:
+  - to the device, `PackSays`: `state` (`PackState {name, running, packs, mix, done}`, first and
+    at every change, the desk's own too), `meters` (`PackMeters {bus, level, channels}`, peaks in
+    dBFS, 10 a second) and `refused {message}` (a change wasn't done; a `state` follows).
+    `mix` is the open pack: `PackMix {bus, name, stereo, level, mute, channels: [{n, name, on,
+    level, pan?}]}`, levels in dB (−144: off), `pan` only where the pack is stereo and the channel
+    isn't a linked pair. The talkback channels aren't listed.
+  - from the device, `PackAsk {bus, seq, level?, mute?, channels: [{n, on?, level?, pan?}]}`:
+    opens pack `bus` and changes what is given. Levels go up to +10 dB. `done` in the next states
+    is the highest `seq` done, so a device can tell its own changes from older news.
+- **Every message is checked** against what the device has at that moment. It becomes the desk's
+  `send` and `bus` commands for that bus alone; the message has no word for anything else, and
+  unknown fields are refused. The desk locked, nothing changes. The bus's limiter and EQ stay as
+  the sound desk set them.
+- **Which channel is the musician's own** is chosen on the device and kept there; the server
+  doesn't know it.
+
 ## Site access and pairing
 
 > Types: `crates/protocol/src/site_access.rs` and the [changed types](#changed-types). This section wins over the older text of [Site](#site) where they differ (access levels, the PIN). Beta: no backwards compatibility; what is marked **Removed** is gone, and every PC paired before pairs again once.
@@ -1072,7 +1148,7 @@ A site keeps **one row per PC** (`SitePc`) with the keys its apps hold, its **ro
 | **Trusted local** | A request from the server machine: loopback, a local `Host`, not a web page from elsewhere (see [Authentication and pairing](#authentication-and-pairing)); off with `--no-trust-localhost` | Everything, always as `admin`. It may always finish the setup, reset the admin password and uninstall the server through its Launcher |
 | **Machine request** | The same request under `--no-trust-localhost` (`MachineRequest`) | Naming a site that was never named (as today), and the admin password reset (`PUT /site/admin-password` without `current`). Nothing else |
 | **App key** (Oriel's, Transept's, Cantor's) | A named site key for `app:vesper`, scope `control`, **bound to a PC row**, one per app (`PcApp`: `oriel`, `transept`, `cantor`), named `<App> – <PC>` | Every route, with the PC's [effective role](#effective-role). At the site's server a key of the site for `app:vesper` that isn't bound to a PC row (a key from before PCs, or one made in IDN's own panel) answers `401`: that client pairs again. The site's other servers don't keep the PCs: there a key acts as `admin` (`open`), `operator` (`operatorPcs`) or a viewer (`users`), and site changes are made at the site's server |
-| **Launcher key** | A PC's machine key, `app:vesper-launcher`, bound to the PC's machine id | Only `GET /updates/packages` and the package files, `PUT /updates/launchers/{its machineId}`, `POST /updates/launchers/{its machineId}/join-code` and `POST /updates/launchers/{its machineId}/app-key/{app}`. It never acts on the site's routes |
+| **Launcher key** | A PC's machine key, `app:vesper-launcher`, bound to the PC's machine id | Only `GET /updates/packages` and the package files, `PUT /updates/launchers/{its machineId}`, `POST /updates/launchers/{its machineId}/join-code`, `GET /updates/launchers/{its machineId}/pictures` and `POST /updates/launchers/{its machineId}/app-key/{app}`. It never acts on the site's routes |
 | **Signed in with the admin password** | A computer that isn't paired, with the token of a [sign-in](#signing-in-with-the-admin-password) (`vlogin1-…`) | Every route, as `admin`, until it locks. It has no PC row (`SiteSession.pc` absent, `unlocked: true`) |
 | **Unpaired** | No valid key | `GET /api/v1/server`, `POST /api/v1/pair`, `GET` and `DELETE /api/v1/pair/{pairingId}`, `POST /api/v1/site/admin-login` and `POST /api/v1/site/admin-login/{loginId}` |
 
@@ -1151,6 +1227,7 @@ The rolling code is readable remotely now. `siteChanged pairingCodes` is sent ea
 | `DELETE /site/pcs/{id}` | → `204`: **Remove** revokes every key of the row (the Launcher's and every app's), ends its sessions, and releases the setup if it held it (its Launcher's queued actions stay listed, but its key no longer fetches them) | `admin` | `404`; `503` when a key couldn't be revoked (the row is gone anyway) |
 | `DELETE /site/pcs/me` | → `204`: the calling PC's own row goes (Oriel that received the PC's key from its Launcher drops the Oriel-only row it paired by itself before) | Oriel key of a row **without** a Launcher key | `409` the row has a Launcher key |
 | `POST /updates/launchers/{machineId}/app-key/{app}` | `{}` → `201 PairedKey`: the PC's key for `app` (`oriel`, `transept`), made or **re-issued** (the one before is revoked; the other apps' keys stay). The PC's role stays | that machine's Launcher key only | `404` another app, `403` any other key, `503` the Site Manager isn't running |
+| `GET /updates/launchers/{machineId}/pictures` | → `CameraPictures {pictures: [{id, name, source}]}`: the pictures this server sends on the network now that the PC can show as a webcam (Vesper Camera, in the Vesper Launcher): each screen's running IDN output that isn't a key or for a group of receivers only, by the screen's name (with the output's where the screen has several), then Transept's program and vertical version. `id` stays the same after a rename; `source` is the IDN source, `HOST (name)` | that machine's Launcher key only | `403` any other key |
 
 - `GET /site/api-keys` still lists every key of the site. `SiteApiKey.pc` names the row a key belongs to. Revoking a PC's key there takes it off its row, and a row left with no key goes.
 - The unused-key sweep (24 hours) is unchanged for keys handed to a client, with one exception: an app key held by a Launcher (`SitePcApp.state: notInstalled`) is never swept while its row's Launcher key lives.
@@ -1631,7 +1708,7 @@ own keys before installing.
 | `GET /api/v1/updates/packages/{id}/file` | the package (`Range`, `Content-Disposition`) |
 | `GET /api/v1/updates/packages/{id}/signature` | its `.minisig` text |
 | `DELETE /api/v1/updates/packages/{id}` | (admins) → `204` |
-| `PUT /api/v1/updates/launchers/{machineId}` | a Launcher's `LauncherReport` `{machineId, machineName, launcherVersion, platform, roles, products: LauncherProduct[], failedInstalls?: FailedInstall[], health: MachineHealth, mosaicDisplay?: {fingerprint?, port, version}}` (`mosaicDisplay`: Vesper Mosaic Display on the machine, as its loopback `GET box` answers, only while the machine's display box role has it: the site's server lists the box and reaches it with it; a report with neither `mosaicDisplay` nor the `display` role drops the machine's claim to a box; `failedInstalls`: "Add app" installs that failed, `{product, name, outcome: UpdateOutcome}`, newest first, one per product until it is added again: the product isn't managed there then, so its own `lastUpdate` can't say it) → `LauncherActions {actions, github?, localControl?}`: what was queued for it, each given out once, `github` `{enabled, lastCheck?, intervalHours}`: this server checking GitHub for the releases it fills the channel with (the Launcher's window says when it last looked), and `localControl`: the site's "Local control of updates" (below; absent: on). Only with **that machine's own Launcher key** (below), from the server machine, or with a key that may administer the site (`403` otherwise: another machine's Launcher key, or any client's key that can't administer); `400` when the body's `machineId` isn't the path's or it lists more than 32 products, `413` over 64 KB, `409` a new machine when 256 are known |
+| `PUT /api/v1/updates/launchers/{machineId}` | a Launcher's `LauncherReport` `{machineId, machineName, launcherVersion, platform, roles, products: LauncherProduct[], failedInstalls?: FailedInstall[], health: MachineHealth, mosaicDisplay?: {fingerprint?, port, version}}` (`mosaicDisplay`: Vesper Mosaic on the machine, as its loopback `GET box` answers, only while the machine's display box role has it: the site's server lists the box and reaches it with it; a report with neither `mosaicDisplay` nor the `display` role drops the machine's claim to a box; `failedInstalls`: "Add app" installs that failed, `{product, name, outcome: UpdateOutcome}`, newest first, one per product until it is added again: the product isn't managed there then, so its own `lastUpdate` can't say it) → `LauncherActions {actions, github?, localControl?, siteName?}`: what was queued for it, each given out once, `github` `{enabled, lastCheck?, intervalHours}`: this server checking GitHub for the releases it fills the channel with (the Launcher's window says when it last looked), and `localControl`: the site's "Local control of updates" (below; absent: on), and `siteName`: the site's name as it is now, which the Launcher shows and keeps (absent: this server runs no site). Only with **that machine's own Launcher key** (below), from the server machine, or with a key that may administer the site (`403` otherwise: another machine's Launcher key, or any client's key that can't administer); `400` when the body's `machineId` isn't the path's or it lists more than 32 products, `413` over 64 KB, `409` a new machine when 256 are known |
 | `GET /api/v1/updates/launchers` | `LauncherEntry[]` `{report, lastSeenSeconds, online (reported within 90 s), pending, updates: AvailableUpdate[]}` (newer versions in the channel for the machine's platform), by machine name |
 | `POST /api/v1/updates/launchers/{machineId}/actions` | a `LauncherAction` (`{"type":"update","product","version"}`, `{"type":"rollback","product"}` or `{"type":"install","product","version"}`, "Add app": a product the machine doesn't have; admins) → `202 LauncherEntry`; `404` unknown machine or product, `409` no such package for its platform, nothing to roll back to, or (install) the machine has it already, can't run it (platform, role: no Vesper server on a display box) or neither the channel nor GitHub has that version. An install only GitHub has is brought into the channel at once (the Launcher fetches it from GitHub itself if it is first) |
 | `GET /api/v1/updates/github` | `GithubReleases {settings: GithubSettings, lastCheck?, lastSuccess?, error?, nextCheck?, added: string[], checking}`: the server's check of Vesper's releases on GitHub (below) |
@@ -1640,7 +1717,7 @@ own keys before installing.
 | `GET /api/v1/updates/settings` | `UpdateSettings {localControl}`: the site's update settings (`<data>/updates/settings.json`; none stored: `localControl` on) |
 | `PUT /api/v1/updates/settings` | `UpdateSettings` (admins; audited as `updates.settings`) → `UpdateSettings`; every Launcher gets it with the answer to its next report |
 | `GET /api/v1/updates/catalogue[?machine=ID]` | `Catalogue {products: CatalogueProduct[]}` `{product, name, stable?, beta?, platforms, sources ("channel", "github")}`: what "Add app" offers; with `machine`, only what that machine can run (its platform and roles) and doesn't have; `404` unknown machine |
-| `POST /api/v1/updates/launchers/{machineId}/join-code` | (that machine's own Launcher key only; body `{}`) → `LauncherJoinCode {code, expiresInSeconds}`: a join code the site's server makes as the site's administrator (in the Site Manager's audit as `Vesper Launcher – <machine name>`), for the machine's IDN Node to join the site (`vesper-mosaic-display join CODE`, the Node embedded in Vesper Mosaic Display) when the Launcher makes it a display box. Single use, 10 minutes; the machine's waiting code from before is taken back. `403` another machine's Launcher key or any other key; `503` the Site Manager isn't running |
+| `POST /api/v1/updates/launchers/{machineId}/join-code` | (that machine's own Launcher key only; body `{}`) → `LauncherJoinCode {code, expiresInSeconds}`: a join code the site's server makes as the site's administrator (in the Site Manager's audit as `Vesper Launcher – <machine name>`), for the machine's IDN Node to join the site (`vesper-mosaic-display join CODE`, the Node embedded in Vesper Mosaic) when the Launcher makes it a display box. Single use, 10 minutes; the machine's waiting code from before is taken back. `403` another machine's Launcher key or any other key; `503` the Site Manager isn't running |
 | `DELETE /api/v1/updates/launchers/{machineId}` | (that machine's own Launcher key only) → `204`: the machine leaves the site (`vesper-launcher leave`): its PC row goes as an admin's Remove in Vesper Site Manager ▸ Devices would take it, every key of the row revoked (the Launcher key itself and the PC's Oriel key), its sessions ended; audited as `pc/leave`. `403` another machine's Launcher key or any other key; `404` the machine has no PC row; `409` this server isn't the site's server (one in another server's site: the message names the machine to leave through) |
 
 A `LauncherProduct` is `{product, name, version?, previous?, state, restarts, lastUpdate?,
@@ -1753,8 +1830,8 @@ setup `role` and `runState` too.
 ## Mosaic
 
 The site's server manages the site's **display boxes** (Vesper Mosaic,
-`docs/MOSAIC-DISPLAY-PLAN.md`; capability `mosaic`): machines of the site running Vesper Mosaic
-Display, found through their machine's Launcher report (`mosaicDisplay`). Vesper sets each
+`docs/MOSAIC-DISPLAY-PLAN.md`; capability `mosaic`): machines of the site running Vesper Mosaic,
+found through their machine's Launcher report (`mosaicDisplay`). Vesper sets each
 screen's feed and settings through the box's API (`protocol::mosaic_box`) with site tokens for
 `app:vesper-mosaic-display` pinned to the box's fingerprint, over the site's link (`vesper.mosaic`, see [Remote access](#remote-access)), and keeps them in
 `<data>/machine/mosaic.json`; each box keeps its own as well (it keeps showing while the site's
@@ -1798,7 +1875,7 @@ A `MosaicBox` is `{machine (fingerprint), name, health (as in Vesper Site Manage
 logoState? (`onBox`/`failed`/`notKept`), addressFrom? (`admin`: set with `PUT …/boxes/{machine}`,
 it overrides the others; `site`: where the box's embedded Node reports, or the Site Manager sees
 it; `join`: where it asked to join from; `launcher`: where its Launcher reported from), reachable,
-problem?, screens: MosaicScreen[], version? (its Vesper Mosaic Display's), launcherMachine? (its
+problem?, screens: MosaicScreen[], version? (its Vesper Mosaic's), launcherMachine? (its
 Launcher's machine ID: the box is kept by it as well, so a re-joined box keeps its screens and
 walls), updateNeeded? ("update this box": what Vesper wants of it that its version can't do, not
 sent), note?}`. A box's `MosaicScreen` also has connected?, modes?, mode? (the one Vesper set,
@@ -2889,17 +2966,10 @@ files back and starts it again.
 | `GET   /api/v1/cantor/meters` | WebSocket (operators; a paired key or `?session=` as the Transept sockets): binary meter frames |
 | `GET   /api/v1/cantor/headphones` | WebSocket (operators, the same sign-in): the desk's headphone bus for the engineer's PC, as Transept's monitor chunks; `?format=idn`: where the bus is as IDN media instead ([below](#cantor-idn-headphones)) |
 | `GET   /api/v1/cantor/talkback` | WebSocket (operators, the same sign-in): the engineer's talkback microphone up from the PC, and talk on/off as text; one PC at a time (`409` while another one is connected or Cantor is off) |
-| `GET   /api/v1/cantor/voice` | `CantorVoice` (as `GET /api/v1/cantor`): the musicians' phones and their talkback channel ([Phones](#cantor-phones)) |
+| `GET   /api/v1/cantor/voice` | `CantorVoice` (as `GET /api/v1/cantor`): the site's phones as the desk has them, and their talkback channel ([Phones](#cantor-phones)) |
 | `PUT   /api/v1/cantor/voice/setup` | `PutCantorVoiceSetup {channel?, latency?, deskChannel?}` (admins) → `CantorVoice` |
 | `PUT   /api/v1/cantor/voice/sends` | `PutCantorVoiceSends {aux, main, stream, confirm?}` (operators) → `CantorVoice`; turning `main` or `stream` on without `confirm` is a `409` |
-| `POST  /api/v1/cantor/voice/devices` | (operators) a new phone → `CantorVoicePairing {device, code, link, qrSvg, expiresMs}` |
-| `DELETE /api/v1/cantor/voice/devices` | (operators) every phone removed → `CantorVoice` |
-| `PATCH /api/v1/cantor/voice/devices/{id}` | `PatchCantorVoiceDevice {name?, muted?, mixes?, expiresMs?, onExpiry?}` (operators) → `CantorVoice` |
-| `DELETE /api/v1/cantor/voice/devices/{id}` | (operators) the phone removed → `CantorVoice` |
-| `POST  /api/v1/cantor/voice/devices/{id}/archive` | (operators) archived → `CantorVoice` |
-| `POST  /api/v1/cantor/voice/devices/{id}/reactivate` | (operators) an archived phone back with a new pairing code → `CantorVoicePairing` |
-| `POST  /api/v1/cantor/voice/enrol` | `CantorVoiceEnrol {code, device?}` (the phone; no key) → `CantorVoiceEnrolled {deviceId, name, credential}`; a wrong or used code `403`, more than 5 wrong a minute from one address `429` |
-| `POST  /api/v1/cantor/voice/session` | (the phone, `Authorization: Bearer <credential>`) → `CantorVoiceSession {deviceId, name, user, voice, channel, voiceToken, muted, mixes: [{mix, name, token}], expiresMs}`; an archived, removed or unknown phone `401` |
+| `PATCH /api/v1/cantor/voice/devices/{id}` | `PatchCantorVoiceDevice {muted?, mixes?, packs?}` (operators; `mixes` for a browser, or a bus in `packs` that isn't marked as one, `400`) → `CantorVoice`; the phones themselves are the site's (`/api/v1/phones…`, [The site's phones](#site-phones)) |
 | `GET   /api/v1/cantor/recordings` | `CantorRecordings {recordings, library, problem?}` (operators): the recording in progress first (`growing`), then the desk's; each `{name, title, place: library\|folder, started?, seconds, bytes?, tracks: [{channel, name}], growing, peaks, libraryId?, transcripts}` (`transcripts`: the languages it, or a track of it, has a [transcript](#transcripts-of-recordings) in); `library`: new recordings go to the Codex's media library (one item of kind `recording`, never in `/codex/library`) |
 | `PATCH /api/v1/cantor/recordings/{name}` | `PatchCantorRecording {title}` (operators, audited `cantor.recording.rename`) → `CantorRecordings` |
 | `DELETE /api/v1/cantor/recordings/{name}` | (operators, audited `cantor.recording.delete`; the app confirms first) → `CantorRecordings` |
@@ -3040,6 +3110,8 @@ keeps one: `"eq": [null, {"gain": 3}]` changes band 2 alone). Channels and buses
   down by `iem_dim_db` (−40 to 0, default −10); the mixes themselves never change. The
   PA dimmed by `dim_db` (−40 to 0) while talking (`room: false` always sets no dim). `wedges {aux: [2, 4]}` (admins): which aux
   buses (1–16) are the stage's wedges, kept in `cantor.json` (`CantorStatus.wedges`).
+  `packs {aux: [3, 5]}` (operators): which aux buses feed [in-ear packs](#in-ear-packs)
+  (`CantorStatus.packs`), kept there too.
   `talkback_channel {n}` (admins): the channel the PC's microphone plays on (0: none); it is
   named "Talkback", takes desk input 62 (`CantorStatus.talkbackInput`), is shown and muted
   (talkback takes it before its mute), and becomes the engine's talkback channel; the channel
@@ -3059,7 +3131,7 @@ keeps one: `"eq": [null, {"gain": 3}]` changes band 2 alone). Channels and buses
   all 1 ms later. Off until an admin turns it on: Vesper sets the engine's `last_stage` by this
   at every start of the desk and whenever the desk has it otherwise, so a new, old, reset or
   restored desk is as set here. Each change of
-  Vesper's own settings (these, `wedges`, the snapshots' fades) moves
+  Vesper's own settings (these, `wedges`, `packs`, the snapshots' fades) moves
   `CantorStatus.configVersion` (not the desk's `version`): a read is newer than another by
   (`version`, `configVersion`).
 - **The wait for the network and what plugins cost** are in the desk's state, as the engine gives
@@ -3132,6 +3204,11 @@ Manager this server hosts) and listen to their in-ear mixes on the desk, through
 **phones' port**. No phone app exists yet; the desk side is complete, and IDN's in-ear receiver
 (`idn_iem::receiver`, which the app will embed; `idn iem listen` on a computer) works against it.
 
+- **The phones are the site's** ([The site's phones](#site-phones)): it pairs, names, archives,
+  dates and removes them. The desk keeps what is its own, per phone id: the mixes it may use and
+  whether its talk is off (`PATCH …/voice/devices/{id} {muted?, mixes?}`, operators). It hears of
+  every change of the phones at once: an archived phone leaves the talkback channel and has its
+  mixes and its mute as before when it comes back; a removed one is forgotten.
 - **The talkback channel** (admins: `PUT …/voice/setup`): one IDN Voice channel (`kind: walkie`,
   `talkback: true`, `access: auth`, its `latency` `standard`, `low` or `datagram`), default
   name "Talkback". Its sound reaches the network as the IDN source `HOST (Voice NAME)`, routed
@@ -3146,29 +3223,25 @@ Manager this server hosts) and listen to their in-ear mixes on the desk, through
   `channels` turning on `main`, `stream`, a group or an FX send (on it or its linked partner),
   `link` that would pair it under another channel's settings, `send` to the stream, and
   `copy_channel`, `channel_reset` or `preset_load` onto it.
-- **Each phone is its own site user**, `phone:<id>`, issued by this server: the channel's
+- **In IDN Voice** a phone is its own name in the site, `phone:<id>`: the channel's
   `allow` list carries `{"user": "phone:<id>", "talk": !muted}` per paired phone. Muting flips
-  `talk` (the entry is never taken out), archiving or removing takes the entry out and
-  withdraws the phone's tokens (IDN Voice ends its session within 5 s). Why not IDN Voice's
+  `talk` (the entry is never taken out); an archived or removed phone's entry goes, and the site
+  withdraws its tokens (IDN Voice ends its session within 5 s). Why not IDN Voice's
   own handsets (and so not their talk switch, reinstating or expiry): IDN's phone side
   (`idn_iem::talkback`, Android's `IdnIemTalkback`) signs in to Voice with an `app:voice` site
   token only, and the desk's `iem:` tokens are site tokens, which IDN never issues under a
   handset's name.
-- **Pairing:** "Add a device" makes a pairing code (10 characters, shown `XXXXX-XXXXX`, works
-  once, for 24 hours) and a QR code of `vesper-cantor://pair?server=HOST:PORT&code=CODE`. The
-  phone sends the code to `…/voice/enrol` and keeps the credential it gets (`vcv1.<id>.<secret>`);
-  with it, `…/voice/session` gives what it needs for 12 hours: where IDN Voice is (`voice`, the
-  Site Manager's `GET /api/v1/voice` answer), a Voice token (`app:voice`, read: talkback needs
-  no more) and **one desk token for every mix it may use** (`iemToken`, scope
-  `iem:<mix>,<mix>,…` in the operator's order, at most 64; null while it may use none; `mixes`
-  lists them `{mix, name}`): the receiver plays the first and switches to another of them
+- **What a phone gets of the desk** is its session's `desk` (`PhoneDesk`): `running`, the
+  talkback `channel`, `muted`, `mixes` (`{mix, name}`) and **one desk token for every mix it may
+  use** (`iemToken`, scope `iem:<mix>,<mix>,…` in the operator's order, at most 64; absent while
+  it may use none): the receiver plays the first and switches to another of them
   without reconnecting (`Receiver::set_mix`), and is refused any other. Taking a mix away
   withdraws the phone's tokens; it asks for a session again. A mix id with a comma or a space
-  can't be allowed (`400`). The session's `desk` (`CantorVoiceDesk {address, port, siteCa,
-  siteCaFingerprint, machine, udpPort, multicast}`, null until the phones' port is up and the desk is a
-  member of the site: ask again) is what the receiver connects with: `desk` = `address`
-  (`HOST:PORT`, the host the phone reached this server by), `iemToken`, and `siteCa` (PEM)
-  pinned (`Trust::Certificate`) with `machine` (the desk's own fingerprint: the receiver's
+  can't be allowed (`400`). `receiver` (`PhoneReceiver {address, port, machine, udpPort,
+  multicast}`, absent until the phones' port is up and the desk is a
+  member of the site: ask again) is what the in-ear receiver connects with: `desk` = `address`
+  (`HOST:PORT`, the host the phone reached this server by), `iemToken`, and the session's `siteCa`
+  (PEM) pinned (`Trust::Certificate`) with `machine` (the desk's own fingerprint: the receiver's
   `machine`, so no other machine of the site can answer in the desk's place). The receiver must
   be IDN's of v0.4.56-Beta91 or later: the desk refuses an older one with a message.
 - **The phones' port** (HTTPS, `CANTOR_PHONE_PORT` 29215, IDN's desk network port; opened once
@@ -3185,14 +3258,6 @@ Manager this server hosts) and listen to their in-ear mixes on the desk, through
   phone's tokens are refused at once (the users' "not before"). The audio itself is the desk's
   in-ear flow: UDP 29224 (unicast) and multicast 29253 (`docs/PACKAGING.md` for firewalls); it
   too takes a phone's token only, from this machine as well.
-- **Archive and expiry:** an archived phone is off and kept in the list: its credential is
-  refused (kept hashed), its tokens withdrawn, its allow entry gone. `…/reactivate` turns the
-  same credential on again (no new enrolment; the phone asks for a session and gets fresh
-  tokens; a passed expiry is taken off; `409` for a phone that never paired). `…/code` gives a
-  pending or archived phone a new pairing code, which replaces its credential (`409` for a
-  paired one: archive it first). A lost phone is removed, not archived. An expiry date per
-  phone archives or deletes it when it passes (`onExpiry`), looked at every second by this
-  server.
 - **Who talks, who listens:** a device's `talking` comes from the desk's
   `input_sources[n].talkers_ids` for the phones' desk input (each talker's lasting id: the
   phone's site name, never its shown name); `listening` from the desk's `iem.mixes[].who` (the

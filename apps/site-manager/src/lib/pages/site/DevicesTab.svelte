@@ -1,13 +1,14 @@
 <script lang="ts">
   // Devices: every computer, server and display box of the site in one list (`machines.ts` puts
   // the site's machines, its paired PCs and the Vesper Launchers together): how it is, its
-  // programs, what it may do (its role) and Update. Under it opens one of two: Services, a Vesper
-  // server's switches (`ServicesPanel`), or Details: what is wrong on it (`MachineProblems`; its
-  // row counts it), its programs one by one (`MachineApps`), its
+  // programs, what it may do (its role) and Update. One button opens the rest under it (Services on
+  // a Vesper server, Details on the others): what is wrong on it (`MachineProblems`; its row counts
+  // it), a server's switches (`ServicesPanel`), its programs one by one (`MachineApps`), its
   // own report with Identify, Restart, Logs and its link (`MachineDevice`), Rename and Remove.
+  // The site's phones are rows of the list too, with a panel of their own (`PhoneDevice`).
   // Above the list: who is waiting to
   // be let in, Add a device (its button opens it), the server with its own services in the site
-  // and the filters (All, Servers, Computers, Screens: `groupFilters`);
+  // and the filters (All, Servers, Computers, Screens, Phones & tablets: `groupFilters`);
   // below, display machines never reached and removed devices, then the update settings.
   import type { PcRole, SiteDevice } from "$protocol";
   import { onDestroy, onMount, tick } from "svelte";
@@ -24,6 +25,8 @@
   import MachineApps from "./MachineApps.svelte";
   import MachineDevice from "./MachineDevice.svelte";
   import MachineProblems from "./MachineProblems.svelte";
+  import PhoneDevice from "./PhoneDevice.svelte";
+  import { PHONE_NAME_MAX, givenChip } from "./phones";
   import ServicesPanel from "./ServicesPanel.svelte";
   import WaitingDevices from "./WaitingDevices.svelte";
   import UpdateSettings from "./UpdateSettings.svelte";
@@ -45,24 +48,24 @@
     if (hasUpdates) updates.open();
     if (site.showServices) {
       site.showServices = false;
-      open = { key: OWN, what: "services" };
+      open = OWN;
       void tick().then(() => document.querySelector('[data-testid="services-panel"]')?.scrollIntoView({ block: "center" }));
     }
     const shown = list.find((m) => m.key === site.showDevice);
     site.showDevice = null;
     if (shown) {
-      open = { key: keyOf(shown), what: "details" };
+      open = keyOf(shown);
       void tick().then(() => document.querySelector('[data-testid="device-details"]')?.scrollIntoView({ block: "center" }));
     }
     // A device can go without the site telling an event.
-    const t = setInterval(() => ((now = Date.now()), void site.loadDevices()), 15_000);
+    const t = setInterval(() => ((now = Date.now()), void site.loadDevices(), void site.loadPhones()), 15_000);
     return () => clearInterval(t);
   });
   onDestroy(() => updates.close());
 
   let you = $derived(site.status?.you);
   let canAdmin = $derived(you?.role === "admin");
-  let list = $derived(machines(site.devices, site.pcs, hasUpdates ? updates.launchers : []));
+  let list = $derived(machines(site.devices, site.pcs, hasUpdates ? updates.launchers : [], site.phones));
   let own = $derived(site.devices.filter((d) => d.health !== "removed" && d.builtIn));
   let removed = $derived(site.devices.filter((d) => d.health === "removed"));
   let unreached = $derived(notReached(displays.state));
@@ -78,11 +81,9 @@
   let filters = $derived(groupFilters(list, ownRow, now));
   let group = $derived(filters.some((f) => f.value === picked) ? picked : "all");
   let rows = $derived(group === "all" ? list : list.filter((m) => machineGroup(m, m === ownRow || isServer(m)) === group));
-  type Panel = "details" | "services";
-  /** What is open, and under which row. */
-  let open = $state<{ key: string; what: Panel } | null>(null);
-  const isOpen = (key: string, what: Panel) => open?.key === key && open.what === what;
-  const toggle = (key: string, what: Panel) => (open = isOpen(key, what) ? null : { key, what });
+  /** The row whose panel is open. */
+  let open = $state<string | null>(null);
+  const toggle = (key: string) => (open = open === key ? null : key);
   let renaming = $state<string | null>(null);
   let draft = $state("");
 
@@ -94,12 +95,21 @@
     if (renaming !== m.key) return;
     const n = draft.trim();
     renaming = null;
-    if (m.pc && n && n !== m.pc.name) void site.putPc(m.pc, { name: n }, `Renaming ${m.pc.name}`);
+    if (!n || n === m.name) return;
+    const { phone, pc } = m;
+    if (phone) void site.act(`Renaming ${phone.name}`, (s) => s.patchPhone(phone.id, { name: n }), site.loadPhones);
+    else if (pc) void site.putPc(pc, { name: n }, `Renaming ${pc.name}`);
   }
   const focus = (node: HTMLInputElement) => queueMicrotask(() => node.select());
   const setRole = (m: Machine, role: PcRole) => m.pc && site.putPc(m.pc, { role }, `Making ${m.name} an ${PC_ROLE_NAME[role]} PC`);
 
   async function remove(m: Machine) {
+    const { phone } = m;
+    if (phone) {
+      const text = "It stops working with every program of the site right away. To use it again, add it as a new device.";
+      if (await site.confirm(`Remove ${phone.name}?`, text, "Remove")) await site.act(`Removing ${phone.name}`, (s) => s.removePhone(phone.id), site.loadPhones);
+      return;
+    }
     const mine = !!m.pc && m.pc.id === you?.pc?.id;
     const text = m.pc ? removePcText(m.pc, mine) : "It stops working with the site right away and will need to join again.";
     if (!(await site.confirm(`Remove ${m.name}?`, text, "Remove"))) return;
@@ -127,6 +137,10 @@
   }
   /** A machine's programs in short: its Launcher's report, else the keys its apps hold. */
   function chips(m: Machine): Chip[] {
+    if (m.phone) {
+      const given = givenChip(m.phone);
+      return given ? [{ text: given, tone: m.phone.state === "active" ? "ok" : "off" }] : [];
+    }
     if (m.launcher)
       return m.launcher.report.products.map((p) => {
         const next = updateFor(m.launcher!, p.product);
@@ -152,6 +166,7 @@
 <WaitingDevices />
 {#if site.problems.devices}<p class="st-problem">Couldn't read the devices: {site.problems.devices}</p>{/if}
 {#if site.problems.pcs}<p class="st-problem">Couldn't read the computers: {site.problems.pcs}</p>{/if}
+{#if site.problems.phones}<p class="st-problem">Couldn't read the phones: {site.problems.phones}</p>{/if}
 {#if updates.problem}<p class="st-problem">Couldn't read the updates: {updates.problem}</p>{/if}
 {#if site.linkNeed && list.some((m) => m.device?.link)}<p class="st-meta need" data-testid="site-link-need">{needText(site.linkNeed)}</p>{/if}
 
@@ -160,8 +175,8 @@
     <span class="st-strong">{here?.[0] ?? "The site's server"}</span>
     {#if here}<span class="st-meta">{here.slice(1).join(" · ")}</span>{/if}
     {#if !ownRow}
-      <div class="st-row"><Button size="sm" onclick={() => toggle(OWN, "services")} aria-expanded={isOpen(OWN, "services")}>Services</Button></div>
-      {#if isOpen(OWN, "services")}
+      <div class="st-row"><Button size="sm" onclick={() => toggle(OWN)} aria-expanded={open === OWN}>Services</Button></div>
+      {#if open === OWN}
         <div class="opened">
           <MachineProblems device={null} fingerprint={ownNode} name={site.serverName ?? "This server"} server />
           <ServicesPanel fingerprint={ownNode} name={site.serverName ?? "this server"} {canAdmin} />
@@ -202,7 +217,7 @@
                 use:focus
                 type="text"
                 class="rename"
-                maxlength={40}
+                maxlength={m.phone ? PHONE_NAME_MAX : 40}
                 aria-label="Device name"
                 bind:value={draft}
                 onkeydown={(e) => {
@@ -243,37 +258,30 @@
             {#if ready.length}
               <Button size="sm" variant="primary" onclick={() => void update(m)} title={ready.map((u) => `${u.name} ${u.version}`).join(", ")}>{ready.length === 1 ? "Update" : `Update ${ready.length} programs`}</Button>
             {/if}
-            {#if server}<Button size="sm" onclick={() => toggle(key, "services")} aria-expanded={isOpen(key, "services")}>Services</Button>{/if}
-            <Button size="sm" onclick={() => toggle(key, "details")} aria-expanded={isOpen(key, "details")}>Details</Button>
+            <Button size="sm" onclick={() => toggle(key)} aria-expanded={open === key}>{server ? "Services" : "Details"}</Button>
           </td>
         </tr>
-        {#if isOpen(key, "services")}
+        {#if open === key}
           {@const fingerprint = m === ownRow ? ownNode : (m.device?.fingerprint ?? null)}
-          <tr>
-            <td colspan="5" class="details">
-              {#if fingerprint || m === ownRow}
-                {#key fingerprint}<ServicesPanel {fingerprint} name={m.name} {canAdmin} />{/key}
-              {:else}
-                <p class="st-note" data-testid="services-not-joined">{m.name} isn't connected to this site yet, so its services can't be shown here. The Vesper Launcher on that computer shows them.</p>
-              {/if}
-            </td>
-          </tr>
-        {/if}
-        {#if isOpen(key, "details")}
           <tr>
             <td colspan="5" class="details" data-testid="device-details">
               {#if m.device || m === ownRow}
-                {@const fingerprint = m === ownRow ? ownNode : (m.device?.fingerprint ?? null)}
                 {#key fingerprint}<MachineProblems device={m.device} {fingerprint} name={m.name} {server} />{/key}
               {/if}
+              {#if server && (fingerprint || m === ownRow)}
+                {#key fingerprint}<ServicesPanel {fingerprint} name={m.name} {canAdmin} />{/key}
+              {:else if server}
+                <p class="st-note" data-testid="services-not-joined">{m.name} isn't connected to this site yet, so its services can't be shown here. The Vesper Launcher on that computer shows them.</p>
+              {/if}
               {#if m.launcher}<MachineApps entry={m.launcher} {canAdmin} />{/if}
+              {#if m.phone}{#key m.phone.id}<PhoneDevice phone={m.phone} {canAdmin} {now} />{/key}{/if}
               {#if m.device}{#key m.device.fingerprint}<MachineDevice device={m.device} {server} />{/key}{/if}
-              <div class="st-row foot">
+              {#if m.pc || (canAdmin && (m.device || m.phone))}<div class="st-row foot">
                 {#if m.pc}<span class="st-meta">Paired {formatWhen(m.pc.pairedAt, now)}{m.pc.via ? ` through ${m.pc.via}` : ""}</span>{/if}
                 <span class="st-grow"></span>
-                {#if canAdmin && m.pc}<Button size="sm" onclick={() => startRename(m)}>Rename</Button>{/if}
-                {#if canAdmin && (m.pc || m.device)}<Button size="sm" onclick={() => void remove(m)}>Remove from site…</Button>{/if}
-              </div>
+                {#if canAdmin && (m.pc || m.phone)}<Button size="sm" onclick={() => startRename(m)}>Rename</Button>{/if}
+                {#if canAdmin && (m.pc || m.device || m.phone)}<Button size="sm" onclick={() => void remove(m)}>Remove from site…</Button>{/if}
+              </div>{/if}
             </td>
           </tr>
         {/if}

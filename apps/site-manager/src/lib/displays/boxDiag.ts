@@ -1,4 +1,4 @@
-// A Vesper Mosaic Display box's diagnostics under Devices
+// A Vesper Mosaic box's diagnostics under Devices
 // (`GET /mosaic/boxes/{machine}/diagnostics`, plan §8): each check's tone, the section's state
 // in words, the wait for IDN's network checks on the box, and errors in plain words.
 import type { DiagMark, DiagReport, DiagSection, IdnDoctorReport } from "$protocol";
@@ -33,7 +33,7 @@ export function boxDiagError(e: unknown): string {
   const status = (e as { status?: number } | null)?.status;
   if (status === 403) return "Only operators and admins can see a display machine's diagnostics.";
   if (status === 404) return "This server can't fetch a display machine's diagnostics (update it), or the machine isn't in the site now.";
-  if (status === 409) return "Only a machine with Vesper Mosaic Display reports its diagnostics.";
+  if (status === 409) return "Only a machine with Vesper Mosaic reports its diagnostics.";
   const msg = e instanceof Error ? e.message : String(e);
   return status === 503 ? `The machine didn't answer: ${msg}` : msg;
 }

@@ -1,7 +1,7 @@
-# Vesper Mosaic Display on Windows: the owner's test
+# Vesper Mosaic on Windows: the owner's test
 
 Lane D11 (`docs/MOSAIC-DISPLAY-PLAN.md` §2, §10, owner decisions 4 and 6) made Vesper Mosaic
-Display run on Windows: its installer, its logon task, its screens as borderless windows, the
+run on Windows: its installer, its logon task, its screens as borderless windows, the
 Launcher's display box role on Windows. It is cross-built and its installer compiles, but no one
 has run it on Windows yet. Plan about 45 minutes. Note what fails, with the box's log
 (`%ProgramData%\Vesper Mosaic Display\logs\vesper-mosaic-display.log`) and the Launcher's
@@ -44,7 +44,7 @@ has run it on Windows yet. Plan about 45 minutes. Note what fails, with the box'
   account only (the site membership, the loopback join's secret, `screens.json`).
 - **FFmpeg.** Only the LGPL DLLs the program decodes with (avcodec and the ones it needs), next
   to `vesper-mosaic-display.exe`; licences in `licenses\`.
-- **Start menu** ▸ "Vesper Mosaic Display": "diagnostics" (the box's diagnostics on its loopback
+- **Start menu** ▸ "Vesper Mosaic": "diagnostics" (the box's diagnostics on its loopback
   API, in the browser) and "log" (the log folder).
 
 ## What you need
@@ -84,9 +84,9 @@ has run it on Windows yet. Plan about 45 minutes. Note what fails, with the box'
 
 1. Restart Windows. **Look for:** Windows signs in to `display` by itself; within a few seconds
    every monitor goes black full screen, no console window, no taskbar button, no pointer.
-2. The log shows the box starting: "Vesper Mosaic Display …", "displays: window", the GPU
+2. The log shows the box starting: "Vesper Mosaic …", "displays: window", the GPU
    adapter, "screen saver off while the box runs", the loopback and HTTPS ports, no errors.
-   Start menu ▸ Vesper Mosaic Display ▸ diagnostics opens the box's report in the browser
+   Start menu ▸ Vesper Mosaic ▸ diagnostics opens the box's report in the browser
    (open it from the administrator account, or from `display` with a keyboard).
 3. Oriel ▸ Screens ▸ Displays: add the box to the site (or part 3 does it), give a screen a feed.
    **Look for:** the source full screen; Fit / Fill / Stretch, rotation and overscan as on
@@ -120,7 +120,7 @@ has run it on Windows yet. Plan about 45 minutes. Note what fails, with the box'
    join the site in its wizard. Upload the box's installer and its `.minisig` to Vesper Site Manager ▸
    Updates (or let the server bring the release from GitHub).
 2. Choose the role "Display box". **Look for:** the role's text and its note ask for the
-   automatic sign-in; the steps: stop the Vesper server, install Vesper Mosaic Display, start
+   automatic sign-in; the steps: stop the Vesper server, install Vesper Mosaic, start
    it "(at the display account's automatic sign-in)", join the site. All done within about two
    minutes, the box in Oriel's Screens ▸ Displays with the Launcher's machine ID
    (`%ProgramData%\Vesper Mosaic Display\launcher\launcher-machine-id` holds it).

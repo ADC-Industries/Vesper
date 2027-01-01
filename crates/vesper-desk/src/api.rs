@@ -23,14 +23,10 @@
 //! | `PATCH /cantor/recordings/{name}/markers/{id}` | `CantorMarkerChange` (operators): renamed, recoloured, moved → `CantorRecordings`; `DELETE` deletes it; `404` no such marker |
 //! | `GET   /cantor/surfaces` | `CantorSurfaces` (admins): the control surfaces (Mackie Control over MIDI, OSC over UDP) as set and running, who is on the OSC port (`osc.clients`, `osc.refused`), and this machine's MIDI ports |
 //! | `PUT   /cantor/surfaces` | `PutCantorSurfaces {rev?, mackie?, osc?}` (admins, audited): kept and applied to the running desk → `CantorSurfaces`; `400` a setting it can't take; `409` `rev` given and the setting changed since that read |
-//! | `GET   /cantor/voice` | `CantorVoice`: the musicians' phones, the talkback channel, its desk channel and sends ([`crate::voice`]) |
+//! | `GET   /cantor/voice` | `CantorVoice`: the site's phones as the desk has them, the talkback channel, its desk channel and sends ([`crate::voice`]) |
 //! | `PUT   /cantor/voice/setup` | `PutCantorVoiceSetup` (admins): the talkback channel made or changed in IDN Voice (name, latency mode), its desk channel → `CantorVoice` |
 //! | `PUT   /cantor/voice/sends` | `PutCantorVoiceSends` (operators): the phones' channel to aux buses, main, stream (`409` main or stream without `confirm`) → `CantorVoice` |
-//! | `POST  /cantor/voice/devices` | (operators) a new phone and its pairing code → `CantorVoicePairing`; `DELETE` removes every phone → `CantorVoice` |
-//! | `PATCH /cantor/voice/devices/{id}` | `PatchCantorVoiceDevice` (operators): name, mute, mixes, expiry → `CantorVoice`; `DELETE` removes it |
-//! | `POST  /cantor/voice/devices/{id}/archive` | (operators) deactivated (its credential refused, tokens withdrawn), kept → `CantorVoice`; `…/reactivate` the same credential on again → `CantorVoice` (`409` never paired); `…/code` a new pairing code for a pending or archived phone → `CantorVoicePairing` |
-//! | `POST  /cantor/voice/enrol` | `CantorVoiceEnrol` (the phone, no key): → `CantorVoiceEnrolled`; `403` a wrong or expired code, `429` too many |
-//! | `POST  /cantor/voice/session` | (the phone, `Authorization: Bearer <credential>`) → `CantorVoiceSession`: its tokens (one `iem:a,b,c` desk token for every mix it may use), and where its in-ear receiver reaches the desk (`desk`: the phones' port, the site CA to pin); `401` not a paired phone |
+//! | `PATCH /cantor/voice/devices/{id}` | `PatchCantorVoiceDevice` (operators): what a phone of the site is given: its mixes, its talk off or on → `CantorVoice`; `404` the site has no such phone |
 //! | `GET   /cantor/talkback` | WebSocket (operators, the same sign-in; `409` while another PC talks or Cantor is off): the PC sends the talkback microphone as binary chunks of the same shape (1 or 2 channels at 48 kHz), fed on the talkback input, and talk on/off as text (the `talk` command's body, each answered with a `CantorTalkReply`); the socket gone, talk is off |
 
 use crate::access;
@@ -39,7 +35,6 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, RawQuery, State};
-use axum::http::{HeaderMap, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post, put};
@@ -109,22 +104,7 @@ impl Api {
             .route("/cantor/voice", get(voice_state))
             .route("/cantor/voice/setup", put(voice_setup))
             .route("/cantor/voice/sends", put(voice_sends))
-            .route(
-                "/cantor/voice/devices",
-                post(voice_add).delete(voice_remove_all),
-            )
-            .route(
-                "/cantor/voice/devices/{id}",
-                patch(voice_patch).delete(voice_remove),
-            )
-            .route("/cantor/voice/devices/{id}/archive", post(voice_archive))
-            .route(
-                "/cantor/voice/devices/{id}/reactivate",
-                post(voice_reactivate),
-            )
-            .route("/cantor/voice/devices/{id}/code", post(voice_new_code))
-            .route("/cantor/voice/enrol", post(voice_enrol))
-            .route("/cantor/voice/session", post(voice_session))
+            .route("/cantor/voice/devices/{id}", patch(voice_patch))
             .layer(middleware::from_fn(named_only))
             .with_state(self.clone())
     }
@@ -507,7 +487,7 @@ async fn talk_message(cantor: &Arc<Cantor>, talker: &Arc<Talker>, text: &str) ->
     }
 }
 
-// ---- the musicians' phones ([`crate::voice`]) -----------------------------------------------
+// ---- the site's phones on the desk ([`crate::voice`]) -----------------------------------------------
 
 async fn voice_state(State(api): State<Api>) -> ApiResult<protocol::CantorVoice> {
     api.run(|c| Ok(c.voice_state())).await
@@ -532,10 +512,6 @@ async fn voice_sends(State(api): State<Api>, body: Bytes) -> ApiResult<protocol:
     api.run(move |c| c.voice_sends(&b)).await
 }
 
-async fn voice_add(State(api): State<Api>, who: Caller) -> ApiResult<protocol::CantorVoicePairing> {
-    api.run(move |c| c.voice_add(&who.server)).await
-}
-
 async fn voice_patch(
     State(api): State<Api>,
     Path(id): Path<String>,
@@ -543,67 +519,6 @@ async fn voice_patch(
 ) -> ApiResult<protocol::CantorVoice> {
     let b: protocol::PatchCantorVoiceDevice = parse_body(&body)?;
     api.run(move |c| c.voice_patch(&id, &b)).await
-}
-
-async fn voice_remove(
-    State(api): State<Api>,
-    Path(id): Path<String>,
-) -> ApiResult<protocol::CantorVoice> {
-    api.run(move |c| c.voice_remove(&id)).await
-}
-
-async fn voice_remove_all(State(api): State<Api>) -> ApiResult<protocol::CantorVoice> {
-    api.run(|c| c.voice_remove_all()).await
-}
-
-async fn voice_archive(
-    State(api): State<Api>,
-    Path(id): Path<String>,
-) -> ApiResult<protocol::CantorVoice> {
-    api.run(move |c| c.voice_archive(&id)).await
-}
-
-async fn voice_reactivate(
-    State(api): State<Api>,
-    Path(id): Path<String>,
-) -> ApiResult<protocol::CantorVoice> {
-    api.run(move |c| c.voice_reactivate(&id)).await
-}
-
-async fn voice_new_code(
-    State(api): State<Api>,
-    who: Caller,
-    Path(id): Path<String>,
-) -> ApiResult<protocol::CantorVoicePairing> {
-    api.run(move |c| c.voice_new_code(&id, &who.server)).await
-}
-
-/// The phone's enrolment: no key (the pairing code is the proof); wrong codes counted per
-/// address.
-async fn voice_enrol(
-    State(api): State<Api>,
-    who: Caller,
-    body: Bytes,
-) -> ApiResult<protocol::CantorVoiceEnrolled> {
-    let b: protocol::CantorVoiceEnrol = parse_body(&body)?;
-    api.run(move |c| c.voice_enrol(who.address, &b)).await
-}
-
-/// The phone's tokens, for its credential (`Authorization: Bearer vcv1.…`).
-async fn voice_session(
-    State(api): State<Api>,
-    who: Caller,
-    headers: HeaderMap,
-) -> ApiResult<protocol::CantorVoiceSession> {
-    let credential = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string();
-    api.run(move |c| c.voice_session(&credential, &who.server))
-        .await
 }
 
 #[cfg(test)]

@@ -1,27 +1,29 @@
-//! The musicians' phones (`/api/v1/cantor/voice…`, protocol `cantor_voice`): talkback from
-//! the phones through IDN Voice into one desk channel, the operator's Talk into a phone's in-ear
-//! mix, and which in-ear mixes each phone may use. There is no phone app yet: IDN's own test
-//! tools (idn-voice-client, `idn iem listen`) stand in for one.
+//! What the desk gives the site's phones (`/api/v1/cantor/voice…`, protocol `cantor_voice`):
+//! talkback from the phones through IDN Voice into one desk channel, the operator's Talk into a
+//! phone's in-ear mix, which in-ear mixes each phone may use, and which in-ear packs a phone's
+//! or tablet's browser may set ([`crate::packs`]). There is no phone app yet:
+//! IDN's own test tools (idn-voice-client, `idn iem listen`) stand in for one.
 //!
+//! - **The phones are the site's** (protocol `phones`, `vesper-site`): it pairs them, names
+//!   them, archives and removes them, whether the desk runs or not. The desk hears of them
+//!   ([`Host::phones`](crate::Host::phones)) and follows each change at once
+//!   ([`Cantor::voice_follow`]): a phone gone from the site is forgotten here, one archived or
+//!   removed leaves the talkback channel. What the desk keeps is its own: per phone id the
+//!   mixes it may use and whether its talk is off ([`Given`]).
 //! - **One site name per phone.** A phone is never an IDN Voice handset: IDN's phone side
 //!   (`idn_iem::talkback`, the Android library's `IdnIemTalkback`) signs in to Voice with a
 //!   site token for `app:voice` only, and the desk's `iem:` tokens are site tokens too, which
-//!   IDN never issues under a handset's name (`handset:` is refused as a token's user). So
-//!   Vesper pairs the phone itself: its own pairing code and QR code ([`Cantor::voice_add`]),
-//!   the phone's own name `phone:<id>` ([`Device::user`]), an `app:voice` token and ONE desk
-//!   token `iem:<mix>,<mix>,…` for every mix it may use, issued for that name
-//!   ([`Cantor::voice_session`], through the Site Manager's host handle), and the talkback
-//!   channel's allow list holding one entry per paired phone, `{"user": "phone:<id>", "talk":
-//!   !muted}` ([`Cantor::voice_sync`]): a mute flips `talk`, never removes the entry (that would
-//!   take the phone out of the channel). Voice's handset talk switch (`talk_off`), reinstating
-//!   and expiry are a handset's, so they don't reach these phones: the allow entry is Voice's
-//!   own switch for a site name, and the archive and expiry below are Vesper's.
-//! - **Archived** is off: the phone's credential is refused (its hash kept), its tokens are
-//!   withdrawn (`Handle::withdraw_tokens`: Voice ends its session within 5 s, the desk drops its
-//!   in-ear stream) and its allow entry goes. Reactivating turns the same credential on again
-//!   (as IDN reinstates a handset; the phone asks for a session and gets fresh tokens); a new
-//!   pairing code ([`Cantor::voice_new_code`]) replaces the credential. An expiry date archives
-//!   or deletes it, as its `on_expiry` says (looked at every second by [`start`]'s thread).
+//!   IDN never issues under a handset's name (`handset:` is refused as a token's user). So a
+//!   phone has its own name, `phone:<id>`; the site issues it the `app:voice` token, the desk
+//!   adds ONE desk token `iem:<mix>,<mix>,…` for every mix it may use
+//!   ([`Cantor::voice_phone`]), and the talkback channel's allow list holds one entry per paired
+//!   phone, `{"user": "phone:<id>", "talk": !muted}` ([`Cantor::voice_sync`]): a mute flips
+//!   `talk`, never removes the entry (that would take the phone out of the channel). Voice's
+//!   handset talk switch (`talk_off`), reinstating and expiry are a handset's, so they don't
+//!   reach these phones: the allow entry is Voice's own switch for a site name.
+//! - **An archived or removed phone** has no tokens any more (the site withdraws them: Voice
+//!   ends its session within 5 s, the desk drops its in-ear stream), and its allow entry goes
+//!   with the site's word. One brought back has its mixes and its mute as before.
 //! - **The talkback channel** is made in IDN Voice by an admin (`PUT /cantor/voice/setup`:
 //!   name, latency mode), through Voice's administrators' API on this server's link port with
 //!   the link's API key ([`Host::voice_admin`](crate::Host::voice_admin)); a full-duplex walkie channel,
@@ -41,36 +43,25 @@
 //!   ([`Cantor::voice_guard`]). The channel itself is set as kept ([`phones_patch`]: main and
 //!   stream as confirmed, else off; groups and FX sends off; recall-safe) when an admin chooses
 //!   it, at each desk start and after a snapshot recall or a starter ([`Cantor::voice_protect`]).
-//! - **The allow list** is pushed to IDN Voice again by [`start`]'s tick when a push failed
-//!   (every [`RESYNC_EVERY`]; the state's `problem` says so meanwhile).
+//! - **The allow list** is pushed to IDN Voice whenever it isn't as last pushed, once at each
+//!   start of this program, and again after a push that failed ([`RESYNC_EVERY`]; the state's
+//!   `problem` says so meanwhile).
 //! - **The in-ear mixes** are served to the phones' receivers on the phones' port
-//!   ([`super::iem_port`]); the session tells the phone where it is and which site CA to pin
-//!   ([`CantorVoiceDesk`]).
+//!   ([`super::iem_port`]); the phone's session tells it where that is ([`PhoneReceiver`]).
 
-use super::{Cantor, Desk, PhoneSite, VoiceAdmin};
+use super::{Cantor, Desk, SitePhone, VoiceAdmin};
 use crate::lock;
 use protocol::{
-    ApiError, CANTOR_AUX_BUSES, CANTOR_CHANNELS, CANTOR_VOICE_CODE_ALPHABET, CANTOR_VOICE_CODE_LEN,
-    CANTOR_VOICE_CODE_SECONDS, CANTOR_VOICE_DEFAULT_CHANNEL, CANTOR_VOICE_DESK_CHANNEL_NAME,
-    CANTOR_VOICE_ENROL_PER_MINUTE, CANTOR_VOICE_MAX_DEVICES, CANTOR_VOICE_MAX_NAME, CantorVoice,
-    CantorVoiceDesk, CantorVoiceDevice, CantorVoiceDeviceState, CantorVoiceEnrol,
-    CantorVoiceEnrolled, CantorVoiceExpiry, CantorVoiceLatency, CantorVoiceMix, CantorVoicePairing,
-    CantorVoiceSends, CantorVoiceSession, ErrorCode, PatchCantorVoiceDevice, PutCantorVoiceSends,
-    PutCantorVoiceSetup,
+    ApiError, CANTOR_AUX_BUSES, CANTOR_CHANNELS, CANTOR_VOICE_DEFAULT_CHANNEL,
+    CANTOR_VOICE_DESK_CHANNEL_NAME, CantorVoice, CantorVoiceDevice, CantorVoiceLatency,
+    CantorVoiceSends, ErrorCode, PatchCantorVoiceDevice, PhoneDesk, PhoneKind, PhoneMix, PhonePack,
+    PhoneReceiver, PhoneState, PutCantorVoiceSends, PutCantorVoiceSetup, phone_user,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::net::IpAddr;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-/// A phone's credential starts with this.
-pub const CREDENTIAL_PREFIX: &str = "vcv1.";
-
-/// A phone's site name: `phone:<id>`.
-pub const USER_PREFIX: &str = "phone:";
 
 /// How long the phone's tokens live (IDN's most: 12 hours).
 const TOKEN_LIFE: Duration = Duration::from_secs(12 * 3600);
@@ -78,8 +69,11 @@ const TOKEN_LIFE: Duration = Duration::from_secs(12 * 3600);
 /// How long a call to IDN Voice's API may take.
 const VOICE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How often the expiry dates are looked at.
+/// How often a push that failed, or something missed, is looked for.
 const TICK: Duration = Duration::from_secs(1);
+
+/// How long a phone paired just now may take to be heard of here.
+const HEARS: Duration = Duration::from_secs(2);
 
 /// How often a failed push of the allow list to IDN Voice is tried again.
 pub const RESYNC_EVERY: Duration = Duration::from_secs(5);
@@ -109,8 +103,24 @@ pub struct VoiceDoc {
     /// The desk channel goes to the stream, likewise.
     #[serde(default)]
     pub to_stream: bool,
+    /// What the site's phones were given, by id (none: a phone given nothing).
     #[serde(default)]
-    pub devices: Vec<Device>,
+    pub phones: BTreeMap<String, Given>,
+}
+
+/// What the desk gives one phone.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Given {
+    /// Its talk to the desk is off.
+    #[serde(default)]
+    pub muted: bool,
+    /// The in-ear mixes (ids) it may use, in the operator's order.
+    #[serde(default)]
+    pub mixes: Vec<String>,
+    /// The in-ear packs (aux buses, from 1, marked as such) it may set ([`crate::packs`]).
+    #[serde(default)]
+    pub packs: Vec<u16>,
 }
 
 impl VoiceDoc {
@@ -121,70 +131,43 @@ impl VoiceDoc {
             .unwrap_or_else(|| CANTOR_VOICE_DEFAULT_CHANNEL.to_string())
     }
 
-    /// The channel's allow list: one entry per paired phone, talk off while muted.
-    pub fn allow(&self) -> Vec<Value> {
-        self.devices
+    /// What phone `id` was given.
+    pub fn given(&self, id: &str) -> Given {
+        self.phones.get(id).cloned().unwrap_or_default()
+    }
+
+    /// The channel's allow list: one entry per paired phone of `phones`, talk off while muted.
+    /// (A browser doesn't talk: it isn't in the channel.)
+    pub fn allow(&self, phones: &[SitePhone]) -> Vec<Value> {
+        phones
             .iter()
-            .filter(|d| d.state == CantorVoiceDeviceState::Active)
-            .map(|d| json!({"user": d.user(), "talk": !d.muted}))
+            .filter(|p| p.state == PhoneState::Active && p.kind == PhoneKind::Phone)
+            .map(|p| json!({"user": phone_user(&p.id), "talk": !self.given(&p.id).muted}))
             .collect()
     }
 }
 
-/// One phone as kept.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// A phone as [`Cantor::voice_phones`] tells the server of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Device {
+pub struct PhoneOnDesk {
     pub id: String,
-    pub name: String,
-    pub state: CantorVoiceDeviceState,
-    pub created_ms: u64,
+    /// The mixes it may use.
+    pub mixes: Vec<PhoneMix>,
+    /// The in-ear packs it may set.
     #[serde(default)]
-    pub paired_ms: Option<u64>,
-    /// The pending code's SHA-256 (hex, of the code without its dash, in capitals).
-    #[serde(default)]
-    pub code_hash: Option<String>,
-    #[serde(default)]
-    pub code_expires_ms: Option<u64>,
-    /// The credential's secret's SHA-256 (hex).
-    #[serde(default)]
-    pub secret_hash: Option<String>,
-    /// What the phone said it is at enrolment.
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub expires_ms: Option<u64>,
-    #[serde(default)]
-    pub on_expiry: CantorVoiceExpiry,
-    #[serde(default)]
-    pub muted: bool,
-    #[serde(default)]
-    pub mixes: Vec<String>,
+    pub packs: Vec<PhonePack>,
+    /// It listens to one now, talks, or has the mix page open.
+    pub connected: bool,
 }
 
-impl Device {
-    /// Its own site name.
-    pub fn user(&self) -> String {
-        format!("{USER_PREFIX}{}", self.id)
-    }
-
-    fn view(&self, listening: Option<String>, talking: bool) -> CantorVoiceDevice {
-        CantorVoiceDevice {
-            id: self.id.clone(),
-            name: self.name.clone(),
-            user: self.user(),
-            state: self.state,
-            created_ms: self.created_ms,
-            paired_ms: self.paired_ms,
-            code_expires_ms: self.code_expires_ms.filter(|_| self.code_hash.is_some()),
-            expires_ms: self.expires_ms,
-            on_expiry: self.on_expiry,
-            muted: self.muted,
-            mixes: self.mixes.clone(),
-            listening,
-            talking,
-        }
-    }
+/// The allow list at IDN Voice.
+#[derive(Default)]
+pub struct Pushed {
+    /// As last pushed (`None`: not yet by this program).
+    allow: Option<Vec<Value>>,
+    /// When a push last failed, until one goes through.
+    failed: Option<Instant>,
 }
 
 /// Which in-ear mixes Talk reaches, as last asked (the `talk` command is partial).
@@ -194,103 +177,6 @@ pub struct TalkTo {
     pub in_ears: bool,
     /// The mixes these phones (ids) play.
     pub devices: Vec<String>,
-}
-
-/// Wrong pairing codes per address in the current minute.
-#[derive(Default)]
-pub struct Tries {
-    by_addr: HashMap<IpAddr, (Instant, u32)>,
-}
-
-impl Tries {
-    /// Whether `addr` may try now (fewer than [`CANTOR_VOICE_ENROL_PER_MINUTE`] wrong ones in
-    /// its minute).
-    fn allowed(&mut self, addr: IpAddr) -> bool {
-        let now = Instant::now();
-        self.by_addr
-            .retain(|_, (t, _)| now.duration_since(*t) < Duration::from_secs(60));
-        self.by_addr
-            .get(&addr)
-            .is_none_or(|(_, n)| *n < CANTOR_VOICE_ENROL_PER_MINUTE)
-    }
-
-    fn wrong(&mut self, addr: IpAddr) {
-        let e = self.by_addr.entry(addr).or_insert((Instant::now(), 0));
-        e.1 += 1;
-    }
-}
-
-pub(super) fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
-}
-
-fn random_bytes() -> [u8; 32] {
-    let mut out = [0u8; 32];
-    out[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-    out[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-    out
-}
-
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-fn sha_hex(s: &str) -> String {
-    hex(&Sha256::digest(s.as_bytes()))
-}
-
-/// A new device id: 10 lower-case letters and digits.
-fn new_id() -> String {
-    let b = random_bytes();
-    b.iter()
-        .take(10)
-        .map(|x| {
-            let a = b"abcdefghijkmnpqrstuvwxyz23456789";
-            a[usize::from(*x) % a.len()] as char
-        })
-        .collect()
-}
-
-/// A new pairing code ([`CANTOR_VOICE_CODE_LEN`] characters of the alphabet, unbiased: it has
-/// 32 of them).
-pub fn new_code() -> String {
-    let a = CANTOR_VOICE_CODE_ALPHABET.as_bytes();
-    random_bytes()
-        .iter()
-        .take(CANTOR_VOICE_CODE_LEN)
-        .map(|x| a[usize::from(*x) % a.len()] as char)
-        .collect()
-}
-
-/// A code as typed, made comparable: capitals, no dashes or spaces.
-pub fn normal_code(code: &str) -> String {
-    code.chars()
-        .filter(|c| !matches!(c, '-' | ' '))
-        .map(|c| c.to_ascii_uppercase())
-        .collect()
-}
-
-/// A code shown to people: `XXXXX-XXXXX`.
-pub fn shown_code(code: &str) -> String {
-    let (a, b) = code.split_at(code.len() / 2);
-    format!("{a}-{b}")
-}
-
-pub use vesper_core::qr::qr_svg;
-
-/// A phone's name, checked and trimmed.
-fn checked_name(name: &str) -> Result<String, ApiError> {
-    let n = name.trim();
-    let len = n.chars().count();
-    if len == 0 || len > CANTOR_VOICE_MAX_NAME || n.chars().any(char::is_control) {
-        return Err(ApiError::invalid(
-            "name",
-            format!("a phone's name is 1 to {CANTOR_VOICE_MAX_NAME} characters"),
-        ));
-    }
-    Ok(n.to_string())
 }
 
 /// The talkback channel's name in IDN Voice, checked.
@@ -627,7 +513,7 @@ impl Cantor {
             Some("IDN Voice runs with this server's Site Manager: it isn't running here (this server is a machine of another server's site, or the site isn't running)".to_string())
         } else if !doc.set_up {
             Some("An admin sets the talkback channel up first.".to_string())
-        } else if lock(&self.voice_resync).is_some() {
+        } else if lock(&self.voice_pushed).failed.is_some() {
             Some("The paired phones couldn't be sent to IDN Voice: Vesper tries again every few seconds.".to_string())
         } else if doc.desk_channel.is_none() {
             Some(format!(
@@ -650,50 +536,124 @@ impl Cantor {
                 (Some(n), Some(s)) => sends_of(s, usize::from(n)),
                 _ => CantorVoiceSends::default(),
             },
-            devices: doc
-                .devices
-                .iter()
-                .map(|d| {
-                    let user = d.user();
-                    d.view(listening(&who, &user), talking.contains(&user))
+            devices: (self.host().phones().unwrap_or_default().into_iter())
+                .map(|p| {
+                    let user = phone_user(&p.id);
+                    let Given {
+                        muted,
+                        mixes,
+                        packs,
+                    } = doc.given(&p.id);
+                    CantorVoiceDevice {
+                        listening: listening(&who, &user),
+                        talking: talking.contains(&user),
+                        mixing: self.has_mix_page(&p.id),
+                        id: p.id,
+                        name: p.name,
+                        user,
+                        kind: p.kind,
+                        state: p.state,
+                        muted,
+                        mixes,
+                        packs,
+                    }
                 })
                 .collect(),
         }
     }
 
-    /// Pushes the paired phones' allow list to the talkback channel (while it is set up). A
-    /// failed push is tried again by [`start`]'s tick ([`Cantor::voice_retry`]).
+    /// The site's phones; `Err` while this program hasn't heard of them.
+    fn site_phones(&self) -> Result<Vec<SitePhone>, ApiError> {
+        self.host().phones().ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::Unavailable,
+                "the site's phones aren't known yet: try again in a moment",
+            )
+        })
+    }
+
+    /// Pushes the paired phones' allow list to the talkback channel, while it is set up and
+    /// the list isn't as last pushed. A failed push is tried again by [`Cantor::voice_follow`].
     pub fn voice_sync(&self) -> Result<(), ApiError> {
         let _turn = lock(&self.voice_sync);
         let doc = self.voice_doc();
+        if !doc.set_up {
+            return Ok(());
+        }
         // Voice takes a channel whole (an update with its `id` needs every field): the
         // channel is sent again as set up, with the allow list now.
-        let r = if doc.set_up {
-            VoiceApi::of(self.host().voice_admin())
-                .and_then(|api| api.put_talkback(&doc.channel(), None, doc.latency, &doc.allow()))
-        } else {
-            Ok(())
-        };
-        *lock(&self.voice_resync) = r.as_ref().err().map(|_| Instant::now());
-        r
+        let r = self.site_phones().and_then(|phones| {
+            let allow = doc.allow(&phones);
+            if lock(&self.voice_pushed).allow.as_ref() != Some(&allow) {
+                VoiceApi::of(self.host().voice_admin())?.put_talkback(
+                    &doc.channel(),
+                    None,
+                    doc.latency,
+                    &allow,
+                )?;
+            }
+            Ok(allow)
+        });
+        let mut pushed = lock(&self.voice_pushed);
+        match r {
+            Ok(allow) => {
+                *pushed = Pushed {
+                    allow: Some(allow),
+                    failed: None,
+                };
+                Ok(())
+            }
+            Err(e) => {
+                pushed.failed = Some(Instant::now());
+                Err(e)
+            }
+        }
     }
 
-    /// Pushes the allow list again when a push failed at least [`RESYNC_EVERY`] ago (the tick).
-    pub fn voice_retry(&self) {
-        let due = lock(&self.voice_resync).is_some_and(|t| t.elapsed() >= RESYNC_EVERY);
-        if !due {
+    /// Follows the site's phones (at once when they change, and each [`TICK`]): what was given
+    /// to one gone from the site is forgotten, the talkback channel gets the allow list if it
+    /// has another, and the apps hear of a change.
+    pub fn voice_follow(&self) {
+        // (Not heard of: nothing is known to be gone.)
+        let Some(phones) = self.host().phones() else {
             return;
-        }
-        match self.voice_sync() {
-            Ok(()) => {
-                tracing::info!("Cantor: the talkback channel's allow list was pushed again");
-                self.publish();
-            }
-            Err(e) => tracing::debug!(
-                "Cantor: the talkback channel's allow list still isn't updated: {}",
+        };
+        let forgot = self.update_doc(|d| {
+            let before = d.voice.phones.len();
+            d.voice
+                .phones
+                .retain(|id, _| phones.iter().any(|p| p.id == *id));
+            d.voice.phones.len() != before
+        });
+        if let Err(e) = forgot {
+            tracing::warn!(
+                "Cantor: a removed phone's mixes weren't forgotten: {}",
                 e.message
-            ),
+            );
         }
+        let news = lock(&self.voice_known).replace(phones.clone()) != Some(phones);
+        if news {
+            // (The apps read the phones again with the settings.)
+            lock(&self.inner).config += 1;
+        }
+        let failed = lock(&self.voice_pushed).failed;
+        if failed.is_none_or(|t| t.elapsed() >= RESYNC_EVERY) {
+            match self.voice_sync() {
+                Ok(()) if failed.is_some() => {
+                    tracing::info!("Cantor: the talkback channel's allow list was pushed again");
+                }
+                Ok(()) => {}
+                Err(e) if failed.is_none() => tracing::warn!(
+                    "Cantor: the talkback channel's allow list wasn't updated (tried again shortly): {}",
+                    e.message
+                ),
+                Err(e) => tracing::debug!(
+                    "Cantor: the talkback channel's allow list still isn't updated: {}",
+                    e.message
+                ),
+            }
+        }
+        self.publish();
     }
 
     /// Sets the phones' desk channel as Vesper keeps it ([`phones_patch`]; nothing without
@@ -727,8 +687,12 @@ impl Cantor {
             let old = doc.channel();
             let name = new_name.clone().unwrap_or_else(|| old.clone());
             let latency = b.latency.unwrap_or(doc.latency);
-            api.put_talkback(&name, Some(&old), latency, &doc.allow())?;
-            *lock(&self.voice_resync) = None;
+            let allow = doc.allow(&self.site_phones()?);
+            api.put_talkback(&name, Some(&old), latency, &allow)?;
+            *lock(&self.voice_pushed) = Pushed {
+                allow: Some(allow),
+                failed: None,
+            };
             self.update_doc(|d| {
                 d.voice.channel = Some(name.clone());
                 d.voice.latency = latency;
@@ -762,218 +726,119 @@ impl Cantor {
         Ok(self.voice_state())
     }
 
-    /// `POST /cantor/voice/devices` (operators): a new phone, pending, with its pairing code
-    /// (`server`: the address the operator reached this server by, for the QR code).
-    pub fn voice_add(&self, server: &str) -> Result<CantorVoicePairing, ApiError> {
-        let id = new_id();
-        let now = now_ms();
-        let mut made = None;
-        self.update_doc(|d| {
-            if d.voice.devices.len() >= CANTOR_VOICE_MAX_DEVICES {
-                return false;
-            }
-            let n = d.voice.devices.len() + 1;
-            d.voice.devices.push(Device {
-                id: id.clone(),
-                name: format!("New phone {n}"),
-                state: CantorVoiceDeviceState::Pending,
-                created_ms: now,
-                ..Device::default()
-            });
-            made = Some(());
-            true
-        })?;
-        if made.is_none() {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                format!(
-                    "this server pairs at most {CANTOR_VOICE_MAX_DEVICES} phones (archived ones counted): remove one first"
-                ),
-            ));
-        }
-        self.voice_code(&id, server)
-    }
-
-    /// A new pairing code for phone `id`, pending until it is used (its credential, if any,
-    /// ended).
-    fn voice_code(&self, id: &str, server: &str) -> Result<CantorVoicePairing, ApiError> {
-        let code = new_code();
-        let expires = now_ms() + CANTOR_VOICE_CODE_SECONDS * 1000;
-        let hash = sha_hex(&code);
-        let mut found = None;
-        self.update_doc(|d| {
-            let Some(dev) = d.voice.devices.iter_mut().find(|x| x.id == id) else {
-                return false;
-            };
-            dev.state = CantorVoiceDeviceState::Pending;
-            dev.code_hash = Some(hash.clone());
-            dev.code_expires_ms = Some(expires);
-            dev.secret_hash = None;
-            dev.paired_ms = None;
-            found = Some(dev.clone());
-            true
-        })?;
-        let dev = found.ok_or_else(|| no_device(id))?;
-        let link = format!("vesper-cantor://pair?server={server}&code={code}");
-        self.publish();
-        Ok(CantorVoicePairing {
-            device: dev.view(None, false),
-            code: shown_code(&code),
-            qr_svg: qr_svg(&link),
-            link,
-            expires_ms: expires,
+    /// The name of each in-ear mix of the desk, by id (none while it doesn't run).
+    fn mix_names(&self) -> BTreeMap<String, String> {
+        let desk = lock(&self.inner).desk.clone();
+        desk.map(|d| {
+            let s = d.console.settings();
+            (s.iem_mixes.iter())
+                .map(|m| (m.id.clone(), m.name.clone()))
+                .collect()
         })
+        .unwrap_or_default()
     }
 
-    /// `POST /cantor/voice/enrol` (the phone, no key): the code checked (a wrong one counted
-    /// against `addr`), the phone paired: its credential, once.
-    pub fn voice_enrol(
-        &self,
-        addr: IpAddr,
-        b: &CantorVoiceEnrol,
-    ) -> Result<CantorVoiceEnrolled, ApiError> {
-        if !lock(&self.voice_tries).allowed(addr) {
-            return Err(ApiError::new(
-                ErrorCode::RateLimited,
-                "too many wrong codes: wait a minute",
-            ));
-        }
-        let code = normal_code(&b.code);
-        let hash = sha_hex(&code);
-        let now = now_ms();
-        let secret = hex(&random_bytes());
-        let secret_hash = sha_hex(&secret);
-        let model = b.device.as_deref().map(|m| {
-            m.chars()
-                .filter(|c| !c.is_control())
-                .take(128)
-                .collect::<String>()
-        });
-        let mut paired = None;
-        self.update_doc(|d| {
-            let Some(dev) = d.voice.devices.iter_mut().find(|x| {
-                x.state == CantorVoiceDeviceState::Pending
-                    && x.code_hash.as_deref() == Some(hash.as_str())
-                    && x.code_expires_ms.is_some_and(|e| e > now)
-            }) else {
-                return false;
-            };
-            dev.state = CantorVoiceDeviceState::Active;
-            dev.code_hash = None;
-            dev.code_expires_ms = None;
-            dev.secret_hash = Some(secret_hash.clone());
-            dev.paired_ms = Some(now);
-            dev.model = model.clone();
-            paired = Some(dev.clone());
-            true
-        })?;
-        let Some(dev) = paired else {
-            lock(&self.voice_tries).wrong(addr);
-            return Err(ApiError::new(
-                ErrorCode::Forbidden,
-                "wrong or expired pairing code",
-            ));
+    /// Waits until this program heard that phone `id` is paired ([`HEARS`] at most). Blocking.
+    pub(super) fn hears_of(&self, id: &str) {
+        let since = Instant::now();
+        let heard = || {
+            (self.host().phones().unwrap_or_default().iter())
+                .any(|p| p.id == id && p.state == PhoneState::Active)
         };
-        if let Err(e) = self.voice_sync() {
-            tracing::warn!(device = %dev.id, "Cantor: the talkback channel's allow list wasn't updated (tried again shortly): {}", e.message);
+        while !heard() && since.elapsed() < HEARS {
+            std::thread::sleep(Duration::from_millis(20));
         }
-        self.publish();
-        Ok(CantorVoiceEnrolled {
-            credential: format!("{CREDENTIAL_PREFIX}{}.{secret}", dev.id),
-            device_id: dev.id,
-            name: dev.name,
-        })
     }
 
-    /// The paired phone a credential is (`401` otherwise).
-    fn voice_device_of(&self, credential: &str) -> Result<Device, ApiError> {
-        let bad = || ApiError::new(ErrorCode::Unauthorized, "not a paired phone's credential");
-        let rest = credential.strip_prefix(CREDENTIAL_PREFIX).ok_or_else(bad)?;
-        let (id, secret) = rest.split_once('.').ok_or_else(bad)?;
-        let hash = sha_hex(secret);
-        let doc = self.voice_doc();
-        doc.devices
-            .into_iter()
-            .find(|d| {
-                d.id == id
-                    && d.state == CantorVoiceDeviceState::Active
-                    && d.secret_hash.as_deref() == Some(hash.as_str())
-            })
-            .ok_or_else(bad)
-    }
+    /// What the desk gives phone `id` now, for its session: the talkback channel, the mixes it
+    /// may use with one token for them all, and where its in-ear receiver reaches the desk
+    /// (`host`: the address the phone reached this server by). Nothing while the desk doesn't
+    /// run. The site vouches for the phone. Blocking.
+    pub fn voice_phone(&self, id: &str, host: &str) -> Result<PhoneDesk, ApiError> {
+        if !self.running() {
+            return Ok(PhoneDesk::default());
+        }
+        // One paired just now: in the talkback channel before it hears where that is.
+        self.hears_of(id);
+        self.voice_follow();
 
-    /// `POST /cantor/voice/session` (the phone, its credential): its tokens for now, and where
-    /// its in-ear receiver reaches the desk (`host`: the address the phone reached this server
-    /// by).
-    pub fn voice_session(
-        &self,
-        credential: &str,
-        host: &str,
-    ) -> Result<CantorVoiceSession, ApiError> {
-        let dev = self.voice_device_of(credential)?;
         let doc = self.voice_doc();
-        let site = self.host().phone_site().ok_or_else(|| {
-            ApiError::new(
-                ErrorCode::Unavailable,
-                "this server's Site Manager isn't running",
-            )
-        })?;
-        let user = dev.user();
-        let token = |engine: &str, scope: &str| -> Result<(String, u64), ApiError> {
-            let t = self.host().issue_token(&user, engine, scope, TOKEN_LIFE)?;
-            Ok((t.token, t.expires_ms))
-        };
-        let (voice_token, exp) = token("app:voice", "read")?;
-        let names: BTreeMap<String, String> = lock(&self.inner)
-            .desk
-            .as_ref()
-            .map(|d| {
-                d.console
-                    .settings()
-                    .iem_mixes
-                    .iter()
-                    .map(|m| (m.id.clone(), m.name.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mixes: Vec<CantorVoiceMix> = dev
-            .mixes
-            .iter()
-            .map(|m| CantorVoiceMix {
-                mix: m.clone(),
-                name: names.get(m).cloned().unwrap_or_else(|| m.clone()),
+        let given = doc.given(id);
+        let names = self.mix_names();
+        let mixes: Vec<PhoneMix> = (given.mixes.iter())
+            .filter_map(|m| {
+                let name = names.get(m)?.clone();
+                Some(PhoneMix {
+                    mix: m.clone(),
+                    name,
+                })
             })
             .collect();
-        let mut expires = exp;
         // One token for every mix it may use (`iem:a,b,c`): the receiver switches between them
         // without reconnecting, and is refused any other.
-        let iem_token = if dev.mixes.is_empty() {
+        let token = if mixes.is_empty() {
             None
         } else {
-            let (t, e) = token("desk", &iem_scope(&dev.mixes))?;
-            expires = expires.min(e);
-            Some(t)
+            let scope = iem_scope(&mixes);
+            Some(
+                self.host()
+                    .issue_token(&phone_user(id), "desk", &scope, TOKEN_LIFE)?,
+            )
         };
-        Ok(CantorVoiceSession {
-            device_id: dev.id.clone(),
-            name: dev.name.clone(),
-            user,
-            channel: doc.channel(),
-            voice_token,
-            muted: dev.muted,
+        Ok(PhoneDesk {
+            running: true,
+            channel: doc.set_up.then(|| doc.channel()),
+            muted: given.muted,
             mixes,
-            iem_token,
-            expires_ms: expires,
-            desk: self.phone_desk(&site, host),
-            voice: site.voice,
+            iem_expires_ms: token.as_ref().map(|t| t.expires_ms),
+            iem_token: token.map(|t| t.token),
+            receiver: self.phone_receiver(host),
         })
+    }
+
+    /// The phones the desk gives a mix or hears now, for the site's list (`None`: the desk
+    /// doesn't run).
+    pub fn voice_phones(&self) -> Option<Vec<PhoneOnDesk>> {
+        let desk = lock(&self.inner).desk.clone()?;
+        let phones = self.host().phones().unwrap_or_default();
+        if !phones.iter().any(|p| p.state == PhoneState::Active) {
+            return Some(Vec::new());
+        }
+        let doc = self.voice_doc();
+        let state = desk.console.state();
+        let settings = desk.console.settings();
+        let input = (doc.desk_channel).and_then(|n| channel_input(&settings, usize::from(n)));
+        drop(desk);
+        let talking = input.map(|i| talker_ids(&state, i)).unwrap_or_default();
+        let who = mixes_who(&state);
+        let names = self.mix_names();
+        let on = |p: &SitePhone| {
+            let user = phone_user(&p.id);
+            let mixes: Vec<PhoneMix> = (doc.given(&p.id).mixes.into_iter())
+                .filter_map(|mix| {
+                    let name = names.get(&mix)?.clone();
+                    Some(PhoneMix { mix, name })
+                })
+                .collect();
+            let packs = self.packs_of(&settings, &p.id);
+            let connected = listening(&who, &user).is_some()
+                || talking.contains(&user)
+                || self.has_mix_page(&p.id);
+            (connected || !mixes.is_empty() || !packs.is_empty()).then(|| PhoneOnDesk {
+                id: p.id.clone(),
+                mixes,
+                packs,
+                connected,
+            })
+        };
+        Some(phones.iter().filter_map(on).collect())
     }
 
     /// Where a phone's in-ear receiver reaches the desk: `None` while the phones' port isn't
     /// up, the desk doesn't run, or the desk has no site membership to check tokens with or
     /// the membership holds no site certificate for the HTTPS ports yet (until then the port
     /// shows its self-signed one, which a receiver pinning the site CA refuses).
-    fn phone_desk(&self, site: &PhoneSite, host: &str) -> Option<CantorVoiceDesk> {
+    fn phone_receiver(&self, host: &str) -> Option<PhoneReceiver> {
         let port = self.phones_port()?;
         let member = self.membership()?;
         member.lan_cert()?;
@@ -990,38 +855,53 @@ impl Cantor {
             (Some(g), Some(p)) if !g.is_empty() => Some(format!("{g}:{p}")),
             _ => None,
         };
-        Some(CantorVoiceDesk {
+        Some(PhoneReceiver {
             address: format!("{}:{port}", bare_host(host)),
             port,
-            site_ca: site.ca_pem.clone(),
-            site_ca_fingerprint: site.ca_fingerprint.clone(),
             machine: member.fingerprint(),
             udp_port,
             multicast,
         })
     }
 
-    /// `PATCH /cantor/voice/devices/{id}` (operators).
+    /// `PATCH /cantor/voice/devices/{id}` (operators): what phone `id` of the site is given.
     pub fn voice_patch(
         &self,
         id: &str,
         p: &PatchCantorVoiceDevice,
     ) -> Result<CantorVoice, ApiError> {
-        let name = p.name.as_deref().map(checked_name).transpose()?;
+        let phones = self.site_phones()?;
+        let phone = phones.iter().find(|x| x.id == id).ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::NotFound,
+                format!("the site has no phone \"{id}\""),
+            )
+        })?;
+        if phone.kind == PhoneKind::Browser && p.mixes.as_ref().is_some_and(|m| !m.is_empty()) {
+            return Err(ApiError::invalid(
+                "mixes",
+                format!(
+                    "{} is a browser: it plays no sound (it sets in-ear packs)",
+                    phone.name
+                ),
+            ));
+        }
+        let packs = match &p.packs {
+            Some(list) => {
+                let marked = lock(&self.inner).doc.packs.clone();
+                if let Some(b) = list.iter().find(|b| !marked.contains(b)) {
+                    return Err(ApiError::invalid(
+                        "packs",
+                        format!("aux {b} isn't marked as an in-ear pack"),
+                    ));
+                }
+                Some(marked.into_iter().filter(|b| list.contains(b)).collect())
+            }
+            None => None,
+        };
         let mixes = match &p.mixes {
             Some(list) => {
-                let known: BTreeSet<String> = lock(&self.inner)
-                    .desk
-                    .as_ref()
-                    .map(|d| {
-                        d.console
-                            .settings()
-                            .iem_mixes
-                            .iter()
-                            .map(|m| m.id.clone())
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let known = self.mix_names();
                 let mut out: Vec<String> = Vec::new();
                 for m in list {
                     // A token names its mixes `iem:a,b,c`: an id that would break the list.
@@ -1031,7 +911,7 @@ impl Cantor {
                             format!("\"{m}\" can't be named in a phone's token"),
                         ));
                     }
-                    if !known.contains(m) {
+                    if !known.contains_key(m) {
                         return Err(ApiError::invalid(
                             "mixes",
                             format!("the desk has no in-ear mix \"{m}\""),
@@ -1051,204 +931,37 @@ impl Cantor {
             }
             None => None,
         };
-        let mut found = false;
-        let mut was_muted = None;
-        let mut had_mixes = None;
+        let before = self.voice_doc().given(id);
         self.update_doc(|d| {
-            let Some(dev) = d.voice.devices.iter_mut().find(|x| x.id == id) else {
-                return false;
-            };
-            found = true;
-            let before = dev.clone();
-            if let Some(n) = &name {
-                dev.name = n.clone();
-            }
+            let mut given = d.voice.given(id);
             if let Some(m) = p.muted {
-                was_muted = Some(dev.muted);
-                dev.muted = m;
+                given.muted = m;
             }
             if let Some(m) = &mixes {
-                had_mixes = Some(dev.mixes.clone());
-                dev.mixes = m.clone();
+                given.mixes = m.clone();
             }
-            if let Some(e) = p.expires_ms {
-                dev.expires_ms = e;
+            if let Some(b) = &packs {
+                given.packs = Vec::clone(b);
             }
-            if let Some(o) = p.on_expiry {
-                dev.on_expiry = o;
-            }
-            *dev != before
+            let kept = if given == Given::default() {
+                d.voice.phones.remove(id)
+            } else {
+                d.voice.phones.insert(id.to_string(), given.clone())
+            };
+            kept.unwrap_or_default() != given
         })?;
-        if !found {
-            return Err(no_device(id));
-        }
         // Mixes it may no longer use: its tokens end (it asks for the others again).
-        if let (Some(before), Some(now)) = (&had_mixes, &mixes)
-            && before.iter().any(|m| !now.contains(m))
+        if let Some(now) = &mixes
+            && before.mixes.iter().any(|m| !now.contains(m))
+            && let Err(e) = self.host().withdraw_tokens(&phone_user(id))
         {
-            self.voice_withdraw(&format!("{USER_PREFIX}{id}"));
+            tracing::warn!(phone = %id, "Cantor: a phone's tokens weren't withdrawn: {e}");
         }
-        if was_muted.is_some_and(|w| Some(w) != p.muted) {
+        if p.muted.is_some_and(|m| m != before.muted) {
             self.voice_sync()?;
         }
         self.publish();
         Ok(self.voice_state())
-    }
-
-    /// Revokes phone `id`'s tokens (its sessions in Voice and on the desk end).
-    fn voice_withdraw(&self, user: &str) {
-        if let Err(e) = self.host().withdraw_tokens(user) {
-            tracing::warn!(user, "Cantor: a phone's tokens weren't withdrawn: {e}");
-        }
-    }
-
-    /// `POST /cantor/voice/devices/{id}/archive` (operators): deactivated and kept.
-    pub fn voice_archive(&self, id: &str) -> Result<CantorVoice, ApiError> {
-        self.voice_end(&[id.to_string()], false)?;
-        Ok(self.voice_state())
-    }
-
-    /// `DELETE /cantor/voice/devices/{id}` (operators).
-    pub fn voice_remove(&self, id: &str) -> Result<CantorVoice, ApiError> {
-        self.voice_end(&[id.to_string()], true)?;
-        Ok(self.voice_state())
-    }
-
-    /// `DELETE /cantor/voice/devices` (operators): every phone removed, archived ones too.
-    pub fn voice_remove_all(&self) -> Result<CantorVoice, ApiError> {
-        let ids: Vec<String> = self
-            .voice_doc()
-            .devices
-            .iter()
-            .map(|d| d.id.clone())
-            .collect();
-        self.voice_end(&ids, true)?;
-        Ok(self.voice_state())
-    }
-
-    /// Archives (`delete` false) or deletes phones `ids`: their credentials are refused (an
-    /// archived one's hash kept, for reactivating), their tokens withdrawn and their allow
-    /// entries gone.
-    fn voice_end(&self, ids: &[String], delete: bool) -> Result<(), ApiError> {
-        let mut ended: Vec<String> = Vec::new();
-        self.update_doc(|d| {
-            let before = d.voice.devices.clone();
-            for dev in &mut d.voice.devices {
-                if ids.contains(&dev.id) {
-                    ended.push(dev.user());
-                    dev.state = CantorVoiceDeviceState::Archived;
-                    dev.code_hash = None;
-                    dev.code_expires_ms = None;
-                }
-            }
-            if delete {
-                d.voice.devices.retain(|x| !ids.contains(&x.id));
-            }
-            d.voice.devices != before
-        })?;
-        if ended.is_empty() && ids.len() == 1 {
-            return Err(no_device(&ids[0]));
-        }
-        let r = self.voice_sync();
-        for u in &ended {
-            self.voice_withdraw(u);
-        }
-        self.publish();
-        r
-    }
-
-    /// `POST /cantor/voice/devices/{id}/reactivate` (operators): an archived phone that had
-    /// paired is active again with the credential it had (no new enrolment; it asks for a
-    /// session and gets fresh tokens). A passed expiry is taken off (it would archive it again
-    /// at once). `409` for a phone active now or one that never paired (give it a new code).
-    pub fn voice_reactivate(&self, id: &str) -> Result<CantorVoice, ApiError> {
-        let now = now_ms();
-        let mut outcome = Err(no_device(id));
-        self.update_doc(|d| {
-            let Some(dev) = d.voice.devices.iter_mut().find(|x| x.id == id) else {
-                return false;
-            };
-            if dev.state != CantorVoiceDeviceState::Archived {
-                outcome = Err(ApiError::new(
-                    ErrorCode::Conflict,
-                    format!("{} isn't archived", dev.name),
-                ));
-                return false;
-            }
-            if dev.secret_hash.is_none() {
-                outcome = Err(ApiError::new(
-                    ErrorCode::Conflict,
-                    format!("{} never paired: give it a new pairing code", dev.name),
-                ));
-                return false;
-            }
-            dev.state = CantorVoiceDeviceState::Active;
-            if dev.expires_ms.is_some_and(|e| e <= now) {
-                dev.expires_ms = None;
-            }
-            outcome = Ok(());
-            true
-        })?;
-        outcome?;
-        if let Err(e) = self.voice_sync() {
-            tracing::warn!(device = %id, "Cantor: the talkback channel's allow list wasn't updated (tried again shortly): {}", e.message);
-        }
-        self.publish();
-        Ok(self.voice_state())
-    }
-
-    /// `POST /cantor/voice/devices/{id}/code` (operators): a new pairing code for a pending or
-    /// archived phone; its credential, if any, ends (enrolling gives a new one). A passed
-    /// expiry is taken off. `409` for a paired phone (archive it first).
-    pub fn voice_new_code(&self, id: &str, server: &str) -> Result<CantorVoicePairing, ApiError> {
-        let doc = self.voice_doc();
-        let dev = doc
-            .devices
-            .iter()
-            .find(|d| d.id == id)
-            .ok_or_else(|| no_device(id))?;
-        if dev.state == CantorVoiceDeviceState::Active {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                format!("{} is paired: archive it first", dev.name),
-            ));
-        }
-        if dev.expires_ms.is_some_and(|e| e <= now_ms()) {
-            self.update_doc(|d| {
-                if let Some(x) = d.voice.devices.iter_mut().find(|x| x.id == id) {
-                    x.expires_ms = None;
-                }
-                true
-            })?;
-        }
-        self.voice_code(id, server)
-    }
-
-    /// Archives or deletes the phones whose expiry passed (the tick).
-    pub fn voice_expire(&self) {
-        let now = now_ms();
-        let doc = self.voice_doc();
-        let (mut archive, mut delete) = (Vec::new(), Vec::new());
-        for d in &doc.devices {
-            if d.expires_ms.is_some_and(|e| e <= now) {
-                match d.on_expiry {
-                    CantorVoiceExpiry::Delete => delete.push(d.id.clone()),
-                    CantorVoiceExpiry::Archive if d.state != CantorVoiceDeviceState::Archived => {
-                        archive.push(d.id.clone())
-                    }
-                    CantorVoiceExpiry::Archive => {}
-                }
-            }
-        }
-        for (ids, del) in [(archive, false), (delete, true)] {
-            if ids.is_empty() {
-                continue;
-            }
-            tracing::info!(phones = ?ids, deleted = del, "Cantor: phones past their expiry");
-            if let Err(e) = self.voice_end(&ids, del) {
-                tracing::warn!("Cantor: expired phones: {}", e.message);
-            }
-        }
     }
 
     /// `PUT /cantor/voice/sends` (operators): the phones' channel to the aux buses, the main
@@ -1337,6 +1050,7 @@ impl Cantor {
         t: &super::commands::Talk,
         patch: &mut Value,
     ) -> Vec<String> {
+        let phones = self.host().phones().unwrap_or_default();
         let mut to = lock(&self.talk_to);
         if let Some(i) = t.in_ears {
             to.in_ears = i;
@@ -1348,16 +1062,15 @@ impl Cantor {
             return Vec::new();
         }
         let who = mixes_who(&desk.console.state());
-        let doc = self.voice_doc();
         let mut mixes: BTreeSet<String> = BTreeSet::new();
         let mut silent: Vec<String> = Vec::new();
         for id in &to.devices {
-            match doc.devices.iter().find(|d| &d.id == id) {
-                Some(dev) => match listening(&who, &dev.user()) {
+            match phones.iter().find(|p| &p.id == id) {
+                Some(p) => match listening(&who, &phone_user(id)) {
                     Some(m) => {
                         mixes.insert(m);
                     }
-                    None => silent.push(dev.name.clone()),
+                    None => silent.push(p.name.clone()),
                 },
                 None => silent.push(id.clone()),
             }
@@ -1393,31 +1106,29 @@ pub fn bare_host(host: &str) -> &str {
 }
 
 /// The desk token's scope for `mixes` (at least one): `iem:a,b,c`.
-fn iem_scope(mixes: &[String]) -> String {
-    format!("iem:{}", mixes.join(","))
+fn iem_scope(mixes: &[PhoneMix]) -> String {
+    let ids: Vec<&str> = mixes.iter().map(|m| m.mix.as_str()).collect();
+    format!("iem:{}", ids.join(","))
 }
 
-fn no_device(id: &str) -> ApiError {
-    ApiError::new(ErrorCode::NotFound, format!("no phone \"{id}\""))
-}
-
-/// Looks at the phones' expiry dates every [`TICK`] while the server runs, and pushes the allow
-/// list to IDN Voice again after a failed push ([`Cantor::voice_retry`]).
-pub fn start(cantor: &Arc<Cantor>, mut stop: tokio::sync::watch::Receiver<bool>) {
+/// Follows the site's phones while the server runs ([`Cantor::voice_follow`]): at once when
+/// `news` says they changed, and every [`TICK`].
+pub fn start(
+    cantor: &Arc<Cantor>,
+    mut news: tokio::sync::watch::Receiver<u64>,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) {
     let weak = Arc::downgrade(cantor);
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(TICK);
         loop {
             tokio::select! {
                 _ = tick.tick() => {}
+                Ok(()) = news.changed() => {}
                 _ = stop.wait_for(|s| *s) => return,
             }
             let Some(c) = weak.upgrade() else { return };
-            let _ = tokio::task::spawn_blocking(move || {
-                c.voice_expire();
-                c.voice_retry();
-            })
-            .await;
+            let _ = tokio::task::spawn_blocking(move || c.voice_follow()).await;
         }
     });
 }
@@ -1427,45 +1138,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn codes_are_made_compared_and_shown_alike() {
-        let c = new_code();
-        assert_eq!(c.len(), CANTOR_VOICE_CODE_LEN);
-        assert!(
-            c.chars().all(|x| CANTOR_VOICE_CODE_ALPHABET.contains(x)),
-            "{c}"
-        );
-        let shown = shown_code(&c);
-        assert_eq!(shown.len(), CANTOR_VOICE_CODE_LEN + 1);
-        assert_eq!(normal_code(&shown.to_lowercase()), c);
-        assert_eq!(normal_code("k7mpq 2xhwd"), "K7MPQ2XHWD");
-        assert_ne!(new_code(), new_code());
-        let svg = qr_svg("vesper-cantor://pair?server=192.0.2.10:48080&code=ABCDE23456");
-        assert!(
-            svg.starts_with("<svg") && svg.contains("<path d=\"M"),
-            "{svg}"
-        );
-    }
-
-    #[test]
     fn the_allow_list_has_one_entry_per_paired_phone_its_talk_off_while_muted() {
-        let dev = |id: &str, state, muted| Device {
+        let phone = |id: &str, state| SitePhone {
             id: id.into(),
             name: id.into(),
+            kind: PhoneKind::Phone,
             state,
-            muted,
-            ..Device::default()
+        };
+        let phones = [
+            phone("aaa", PhoneState::Active),
+            phone("bbb", PhoneState::Active),
+            phone("ccc", PhoneState::Pending),
+            phone("ddd", PhoneState::Archived),
+        ];
+        let muted = Given {
+            muted: true,
+            ..Given::default()
         };
         let doc = VoiceDoc {
-            devices: vec![
-                dev("aaa", CantorVoiceDeviceState::Active, false),
-                dev("bbb", CantorVoiceDeviceState::Active, true),
-                dev("ccc", CantorVoiceDeviceState::Pending, false),
-                dev("ddd", CantorVoiceDeviceState::Archived, false),
-            ],
+            phones: [("bbb".to_string(), muted.clone()), ("ddd".into(), muted)].into(),
             ..VoiceDoc::default()
         };
         assert_eq!(
-            doc.allow(),
+            doc.allow(&phones),
             vec![
                 json!({"user": "phone:aaa", "talk": true}),
                 json!({"user": "phone:bbb", "talk": false})
@@ -1494,16 +1189,18 @@ mod tests {
         let who = mixes_who(&st);
         assert_eq!(listening(&who, "phone:aaa").as_deref(), Some("drums"));
         assert_eq!(listening(&who, "phone:bbb"), None);
-        assert!(checked_name("  ").is_err());
-        assert_eq!(checked_name(" Drums ").unwrap(), "Drums");
         assert!(checked_channel("Talk (band)").is_err());
     }
 
     #[test]
     fn one_token_names_every_mix_a_phone_may_use() {
-        assert_eq!(iem_scope(&["drums".into()]), "iem:drums");
+        let mix = |id: &str| PhoneMix {
+            mix: id.into(),
+            name: id.to_uppercase(),
+        };
+        assert_eq!(iem_scope(&[mix("drums")]), "iem:drums");
         assert_eq!(
-            iem_scope(&["drums".into(), "keys".into(), "lead-vocal".into()]),
+            iem_scope(&[mix("drums"), mix("keys"), mix("lead-vocal")]),
             "iem:drums,keys,lead-vocal"
         );
     }
@@ -1635,18 +1332,5 @@ mod tests {
             None
         );
         assert!(talkback_reach("channel", &json!({"n": 5, "main": true}), &alone, None).is_some());
-    }
-
-    #[test]
-    fn wrong_codes_are_counted_per_address() {
-        let mut t = Tries::default();
-        let a: IpAddr = "192.0.2.7".parse().unwrap();
-        let b: IpAddr = "192.0.2.8".parse().unwrap();
-        for _ in 0..CANTOR_VOICE_ENROL_PER_MINUTE {
-            assert!(t.allowed(a));
-            t.wrong(a);
-        }
-        assert!(!t.allowed(a));
-        assert!(t.allowed(b));
     }
 }

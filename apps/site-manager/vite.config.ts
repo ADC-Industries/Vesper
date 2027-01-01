@@ -35,6 +35,8 @@ export default defineConfig({
     outDir: "dist",
     target: "es2022",
     chunkSizeWarningLimit: 800,
+    // The app, and the musicians' mix page the server serves at /mix/ (src/mix).
+    rollupOptions: { input: { main: "index.html", mix: "mix.html" } },
   },
   test: {
     // The app's own tests (the shared packages' run with Oriel's and in the packages).

@@ -1,6 +1,6 @@
 // Screens ▸ Displays: display power (lane D10, docs/MOSAIC-DISPLAY-PLAN.md §9): the pure logic,
 // unit tested. A screen's power in words, a weekly schedule in words and as rows to edit (days,
-// a time, on or off), and the boxes a schedule can be set for (Vesper Mosaic Display boxes).
+// a time, on or off), and the boxes a schedule can be set for (Vesper Mosaic boxes).
 
 import type { MosaicBox, MosaicPower, MosaicPowerEvent, MosaicPowerNext, MosaicScreenPower, MosaicState, MosaicTv, MosaicTvAsk, MosaicTvPower, PostMosaicTv, SiteRole } from "$protocol";
 import type { Status } from "@vesper/ui";

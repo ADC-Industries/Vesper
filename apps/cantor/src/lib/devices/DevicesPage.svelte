@@ -1,7 +1,11 @@
 <script lang="ts">
-  // Phones: the musicians' phones (talkback over IDN Voice, their in-ear mixes). Operators pair,
-  // name, mute, talk, tick the mixes a phone may use and change any mix's levels; admins also
-  // set the talkback channel up (its name, latency mode, desk channel). The page reads
+  // Phones: the musicians' phones (talkback over IDN Voice, their in-ear mixes). The phones are
+  // the site's (paired once, for every program; Vesper Site Manager ▸ Devices names, archives
+  // and dates them): here operators add one, mute, talk, tick the mixes a phone may use and
+  // change any mix's levels; admins also remove one from the site and set the talkback channel
+  // up (its name, latency mode, desk channel). A tablet's browser is a device too: it plays no
+  // sound and sets the in-ear packs it is given, aux buses marked here ("In-ear packs"; the page
+  // it opens is Site Manager's build, `src/mix`). The page reads
   // `/cantor/voice` again on the desk's events while it is open: the desk's state read again
   // (`cantorChanged` with a new desk version: who talks, who listens to which mix) and Vesper's
   // own settings changed (its `configVersion`: phones paired, named, muted), at most every
@@ -14,48 +18,36 @@
   import Plus from "lucide-svelte/icons/plus";
   import Mic from "lucide-svelte/icons/mic";
   import MicOff from "lucide-svelte/icons/mic-off";
-  import Archive from "lucide-svelte/icons/archive";
   import Trash from "lucide-svelte/icons/trash-2";
   import RotateCcw from "lucide-svelte/icons/rotate-ccw";
   import Headphones from "lucide-svelte/icons/headphones";
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
-  import type { CantorVoice, CantorVoiceDevice, CantorVoiceLatency, CantorVoicePairing, CantorVoiceSends, PatchCantorVoiceDevice } from "$protocol";
+  import type { CantorVoice, CantorVoiceDevice, CantorVoiceLatency, CantorVoiceSends, PatchCantorVoiceDevice, PhoneKind, PhonePairing } from "$protocol";
   import Button from "@vesper/ui/Button.svelte";
   import Dialog from "@vesper/ui/Dialog.svelte";
   import Segmented from "@vesper/ui/Segmented.svelte";
   import { session } from "../session.svelte";
   import { toasts } from "../toasts.svelte";
-  import {
-    addVoiceDevice,
-    archiveVoiceDevice,
-    patchVoiceDevice,
-    putVoiceSends,
-    putVoiceSetup,
-    reactivateVoiceDevice,
-    newVoiceCode,
-    readVoice,
-    removeAllVoiceDevices,
-    removeVoiceDevice,
-  } from "../cantorApi";
+  import { SiteClient } from "@vesper/client/site";
+  import { patchVoiceDevice, putVoiceSends, putVoiceSetup, readVoice } from "../cantorApi";
   import { auxNames } from "../config/config";
   import { pcAudioPort } from "../console/pcAudioPort.svelte";
   import {
     LATENCIES,
     coalesce,
-    dateValue,
     dbText,
     deviceLists,
-    comeBack,
     deviceStatus,
-    expiryOf,
     iemMixes,
     listeningName,
     mixChannelCmd,
+    packChoices,
     sendsNeedConfirm,
     sendsWarning,
     talkMicChannel,
     toggleAux,
     toggleMix,
+    unmarkWarning,
   } from "./devices";
 
   const RELOAD_MS = 250;
@@ -70,6 +62,7 @@
   let mic = $derived(talkMicChannel(desk));
   let mixes = $derived(iemMixes(desk, mic ? [mic] : []));
   let aux = $derived(auxNames(desk));
+  let packs = $derived(packChoices(session.cantor?.packs ?? [], aux));
   let deskChannels = $derived(
     (() => {
       const s = (desk as { settings?: { channels?: { name?: string }[] } } | null)?.settings?.channels ?? [];
@@ -121,54 +114,42 @@
     }
   }
 
-  // ---- Pairing ----
-  let pairing = $state.raw<CantorVoicePairing | null>(null);
+  // ---- Pairing (with the site) ----
+  let naming = $state<string | null>(null);
+  let kind = $state<PhoneKind>("phone");
+  const KINDS: { value: PhoneKind; label: string }[] = [
+    { value: "phone", label: "A phone" },
+    { value: "browser", label: "A browser for an in-ear mix" },
+  ];
+  let pairing = $state.raw<PhonePairing | null>(null);
   async function addDevice() {
-    const p = await act("The device wasn't added", (c) => addVoiceDevice(c));
+    const name = naming ?? "";
+    const p = await act("The device wasn't added", (c) => new SiteClient(c.rest).addPhone(name, kind));
     if (p) {
+      naming = null;
       pairing = p;
       void load();
     }
   }
   async function newCode(d: CantorVoiceDevice) {
-    const p = await act(`${d.name} got no new code`, (c) => newVoiceCode(c, d.id));
+    const p = await act(`${d.name} got no new code`, (c) => new SiteClient(c.rest).newPhoneCode(d.id));
     if (p) {
       pairing = p;
       void load();
     }
   }
-  let pairingDevice = $derived(pairing ? voice?.devices.find((d) => d.id === pairing!.device.id) : undefined);
-  let pairingName = $state("");
-  $effect(() => {
-    if (pairing) pairingName = pairing.device.name;
-  });
-  function closePairing() {
-    const p = pairing;
-    pairing = null;
-    if (p && pairingName.trim() && pairingName.trim() !== p.device.name) void patch(p.device, { name: pairingName.trim() }, "The name didn't change");
-  }
-
+  let pairingDevice = $derived(pairing ? voice?.devices.find((d) => d.id === pairing!.phone.id) : undefined);
   // ---- A device ----
   function patch(d: CantorVoiceDevice, body: PatchCantorVoiceDevice, what: string) {
     return act(what, (c) => patchVoiceDevice(c, d.id, body));
   }
-  let names = $state<Record<string, string>>({});
-  function rename(d: CantorVoiceDevice) {
-    const to = (names[d.id] ?? d.name).trim();
-    if (!to || to === d.name) {
-      names[d.id] = d.name;
-      return;
-    }
-    void patch(d, { name: to }, "The name didn't change");
-  }
-  function setExpiry(d: CantorVoiceDevice, value: string) {
-    const ms = expiryOf(value);
-    if (ms === undefined) return toasts.push("warning", "That isn't a date");
-    if (ms !== null && ms < Date.now()) return toasts.push("warning", "Pick a date from today on");
-    void patch(d, { expiresMs: ms }, "The date didn't change");
-  }
   let removing = $state<CantorVoiceDevice | null>(null);
-  let removingAll = $state(false);
+  /** Removed from the site: gone for every program. */
+  async function remove(d: CantorVoiceDevice) {
+    removing = null;
+    await act(`${d.name} wasn't removed`, (c) => new SiteClient(c.rest).removePhone(d.id));
+    void load();
+  }
 
   // ---- Talk (this PC's talkback microphone, held) ----
   const talk = pcAudioPort.talk;
@@ -229,6 +210,20 @@
     void act("The talkback channel wasn't set up", (c) => putVoiceSetup(c, body));
   }
 
+  // ---- In-ear packs ----
+  let unmarking = $state.raw<{ aux: number[]; name: string; warning: string } | null>(null);
+  function markPack(n: number, on: boolean) {
+    const next = toggleAux(session.cantor?.packs ?? [], n, on);
+    const name = aux[n - 1] ?? `Aux ${n}`;
+    const warning = on ? null : unmarkWarning(voice, n, name);
+    if (warning) unmarking = { aux: next, name, warning };
+    else setPacks(next);
+  }
+  function setPacks(aux: number[]) {
+    unmarking = null;
+    void session.command([{ cmd: "packs", body: { aux } }]).catch((e) => toasts.error("The in-ear packs didn't change", e));
+  }
+
   // ---- In-ear mixes ----
   let mixId = $state<string>("");
   let mix = $derived(mixes.find((m) => m.id === mixId) ?? mixes[0]);
@@ -260,7 +255,7 @@
       >
         <Mic size={14} aria-hidden="true" /> Talk to all
       </div>
-      <Button variant="primary" icon={Plus} disabled={busy || !voice?.setUp} onclick={() => void addDevice()} data-testid="add-device">Add a device</Button>
+      <Button variant="primary" icon={Plus} disabled={busy || !voice?.available} onclick={() => ((naming = ""), (kind = "phone"))} data-testid="add-device">Add a device</Button>
     </div>
     {#if loadError}
       <p class="error" role="alert">{loadError}</p>
@@ -278,7 +273,7 @@
     <div class="card" data-testid="device-list">
       <h3>Devices</h3>
       {#if !lists.live.length}
-        <p class="meta">No phones yet. Add a device, then scan its QR code with the phone (or type the code).</p>
+        <p class="meta">No devices yet. Add a device, then scan its QR code with it (or type the code).</p>
       {:else}
         <table class="devices">
           <thead>
@@ -288,58 +283,73 @@
               <th>Talk</th>
               <th>Mute</th>
               <th>Listens to</th>
-              <th>Mixes it may use</th>
-              <th>Until</th>
+              <th>Mixes it may use or set</th>
               <th></th>
             </tr>
           </thead>
           <tbody>
             {#each lists.live as d (d.id)}
+              {@const browser = d.kind === "browser"}
               <tr class:talking={d.talking && !d.muted} data-testid={`device-${d.name}`}>
-                <td class="light"><span class="dot" class:lit={d.talking && !d.muted} title={d.talking ? "Talking" : "Not talking"}></span></td>
+                <td class="light">{#if !browser}<span class="dot" class:lit={d.talking && !d.muted} title={d.talking ? "Talking" : "Not talking"}></span>{/if}</td>
                 <td>
-                  <input
-                    class="name"
-                    aria-label={`${d.name}'s name`}
-                    maxlength="64"
-                    value={names[d.id] ?? d.name}
-                    oninput={(e) => (names[d.id] = (e.currentTarget as HTMLInputElement).value)}
-                    onchange={() => rename(d)}
-                  />
+                  <div class="name">{d.name}</div>
                   <div class="meta">{deviceStatus(d)}</div>
                 </td>
+                {#if browser}
+                  <td colspan="3" class="meta">A browser: no sound, no talkback</td>
+                {:else}
+                  <td>
+                    <div
+                      class="hold"
+                      role="button"
+                      tabindex="0"
+                      aria-pressed={held === d.id}
+                      aria-disabled={d.state !== "active"}
+                      class:on={held === d.id}
+                      title={`Hold to talk into the in-ear mix ${d.name} listens to`}
+                      onpointerdown={(e) => d.state === "active" && hold(e, d.id, [d.id])}
+                      onpointerup={letGo}
+                      onpointercancel={letGo}
+                      onkeydown={(e) => d.state === "active" && holdKey(e, d.id, [d.id])}
+                      onkeyup={(e) => holdKey(e, d.id, [d.id])}
+                    >
+                      <Mic size={13} aria-hidden="true" /> Talk
+                    </div>
+                  </td>
+                  <td>
+                    <Button
+                      size="sm"
+                      variant={d.muted ? "danger" : "secondary"}
+                      pressed={d.muted}
+                      icon={d.muted ? MicOff : Mic}
+                      disabled={busy || d.state !== "active"}
+                      title={d.muted ? `${d.name} can't talk: unmute` : `Mute ${d.name}'s talkback`}
+                      onclick={() => void patch(d, { muted: !d.muted }, "The mute didn't change")}>{d.muted ? "Muted" : "Mute"}</Button
+                    >
+                  </td>
+                  <td>{listeningName(d, mixes) || "—"}</td>
+                {/if}
                 <td>
-                  <div
-                    class="hold"
-                    role="button"
-                    tabindex="0"
-                    aria-pressed={held === d.id}
-                    aria-disabled={d.state !== "active"}
-                    class:on={held === d.id}
-                    title={`Hold to talk into the in-ear mix ${d.name} listens to`}
-                    onpointerdown={(e) => d.state === "active" && hold(e, d.id, [d.id])}
-                    onpointerup={letGo}
-                    onpointercancel={letGo}
-                    onkeydown={(e) => d.state === "active" && holdKey(e, d.id, [d.id])}
-                    onkeyup={(e) => holdKey(e, d.id, [d.id])}
-                  >
-                    <Mic size={13} aria-hidden="true" /> Talk
-                  </div>
-                </td>
-                <td>
-                  <Button
-                    size="sm"
-                    variant={d.muted ? "danger" : "secondary"}
-                    pressed={d.muted}
-                    icon={d.muted ? MicOff : Mic}
-                    disabled={busy || d.state !== "active"}
-                    title={d.muted ? `${d.name} can't talk: unmute` : `Mute ${d.name}'s talkback`}
-                    onclick={() => void patch(d, { muted: !d.muted }, "The mute didn't change")}>{d.muted ? "Muted" : "Mute"}</Button
-                  >
-                </td>
-                <td>{listeningName(d, mixes) || "—"}</td>
-                <td>
-                  {#if !mixes.length}
+                  {#if browser}
+                    {#if !packs.length}
+                      <span class="meta">Mark an aux bus as an in-ear pack first (below)</span>
+                    {:else}
+                      <div class="ticks">
+                        {#each packs as p (p.bus)}
+                          <label class="tick">
+                            <input
+                              type="checkbox"
+                              checked={d.packs.includes(p.bus)}
+                              disabled={busy}
+                              onchange={(e) => void patch(d, { packs: toggleAux(d.packs, p.bus, (e.currentTarget as HTMLInputElement).checked) }, "Its in-ear packs didn't change")}
+                            />
+                            {p.name}
+                          </label>
+                        {/each}
+                      </div>
+                    {/if}
+                  {:else if !mixes.length}
                     <span class="meta">No in-ear mixes on the desk</span>
                   {:else}
                     <div class="ticks">
@@ -357,34 +367,13 @@
                     </div>
                   {/if}
                 </td>
-                <td class="until">
-                  <input type="date" aria-label={`${d.name} stops on`} value={dateValue(d.expiresMs)} onchange={(e) => setExpiry(d, (e.currentTarget as HTMLInputElement).value)} />
-                  {#if d.expiresMs}
-                    <label class="tick small">
-                      <input
-                        type="checkbox"
-                        checked={d.onExpiry === "delete"}
-                        onchange={(e) => void patch(d, { onExpiry: (e.currentTarget as HTMLInputElement).checked ? "delete" : "archive" }, "The choice didn't change")}
-                      />
-                      Delete then (else archive)
-                    </label>
-                  {/if}
-                </td>
                 <td class="acts">
                   {#if d.state === "pending"}
-                    <Button size="sm" icon={RotateCcw} disabled={busy} title="A new pairing code for this phone" onclick={() => void newCode(d)}>New code</Button>
+                    <Button size="sm" icon={RotateCcw} disabled={busy} title={`A new pairing code for ${d.name}`} onclick={() => void newCode(d)}>New code</Button>
                   {/if}
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    icon={Archive}
-                    iconOnly
-                    aria-label={`Archive ${d.name}`}
-                    title={`Archive ${d.name} (off, kept below)`}
-                    disabled={busy}
-                    onclick={() => void act(`${d.name} wasn't archived`, (c) => archiveVoiceDevice(c, d.id))}
-                  />
-                  <Button size="sm" variant="ghost" icon={Trash} iconOnly aria-label={`Remove ${d.name}`} title={`Remove ${d.name}`} disabled={busy} onclick={() => (removing = d)} />
+                  {#if admin}
+                    <Button size="sm" variant="ghost" icon={Trash} iconOnly aria-label={`Remove ${d.name} from the site`} title={`Remove ${d.name} from the site`} disabled={busy} onclick={() => (removing = d)} />
+                  {/if}
                 </td>
               </tr>
             {/each}
@@ -392,26 +381,10 @@
         </table>
       {/if}
       {#if lists.archived.length}
-        <h3>Archived</h3>
-        <p class="meta">An archived phone is off. Bringing it back turns its sign-in on again: the phone needs no new code. A lost phone: remove it.</p>
-        <ul class="list">
-          {#each lists.archived as d (d.id)}
-            <li data-testid={`archived-${d.name}`}>
-              <span class="grow">{d.name}</span>
-              {#if comeBack(d) === "reactivate"}
-                <Button size="sm" icon={RotateCcw} disabled={busy} title={`${d.name} on again, signed in as before`} onclick={() => void act(`${d.name} wasn't brought back`, (c) => reactivateVoiceDevice(c, d.id))}>Bring back</Button>
-              {:else}
-                <Button size="sm" icon={RotateCcw} disabled={busy} title="It never paired: a new pairing code" onclick={() => void newCode(d)}>New code</Button>
-              {/if}
-              <Button size="sm" variant="ghost" icon={Trash} iconOnly aria-label={`Remove ${d.name}`} title={`Remove ${d.name}`} disabled={busy} onclick={() => (removing = d)} />
-            </li>
-          {/each}
-        </ul>
+        <p class="meta" data-testid="archived">Archived (off): {lists.archived.join(", ")}.</p>
       {/if}
       {#if voice?.devices.length}
-        <div class="foot">
-          <Button size="sm" variant="ghost" icon={Trash} disabled={busy} onclick={() => (removingAll = true)} data-testid="remove-all">Remove all</Button>
-        </div>
+        <p class="meta">Names, expiry dates and archived devices: Vesper Site Manager ▸ Devices.</p>
       {/if}
     </div>
 
@@ -479,6 +452,30 @@
         </div>
       </div>
 
+      <div class="card" data-testid="packs-card">
+        <h3>In-ear packs</h3>
+        <p class="meta">Aux buses that feed a musician's in-ear pack. A browser that is given one sets its levels, and nothing else on the desk.</p>
+        <div class="ticks">
+          {#each aux as name, i (i)}
+            <label class="tick">
+              <!-- (Asked first when somebody has it: the tick stays until then.) -->
+              <input
+                type="checkbox"
+                checked={packs.some((p) => p.bus === i + 1)}
+                disabled={busy}
+                onchange={(e) => {
+                  const box = e.currentTarget as HTMLInputElement;
+                  const on = box.checked;
+                  box.checked = !on;
+                  markPack(i + 1, on);
+                }}
+              />
+              {name}
+            </label>
+          {/each}
+        </div>
+      </div>
+
       <div class="card" data-testid="mixes-card">
         <h3>In-ear mixes</h3>
         {#if !mixes.length}
@@ -520,24 +517,52 @@
   </div>
 </div>
 
+{#if naming !== null}
+  <Dialog title="Add a device" onclose={() => (naming = null)} width={420}>
+    <form
+      id="name-phone"
+      class="pair"
+      onsubmit={(e) => {
+        e.preventDefault();
+        void addDevice();
+      }}
+    >
+      <Segmented label="What is it?" size="sm" options={KINDS} value={kind} onchange={(v: PhoneKind) => (kind = v)} />
+      <label class="nm">
+        <span>Name</span>
+        <!-- svelte-ignore a11y_autofocus -->
+        <input type="text" maxlength="64" placeholder={kind === "browser" ? "Whose tablet is it?" : "Whose phone is it?"} bind:value={naming} autofocus data-testid="device-name" />
+      </label>
+      {#if kind === "browser"}
+        <p class="meta">A tablet or phone where a musician sets the mix of their own in-ear pack. No app needed; it plays no sound itself.</p>
+      {/if}
+      <p class="meta">It joins the whole site, not only this desk.</p>
+    </form>
+    {#snippet footer()}
+      <Button onclick={() => (naming = null)}>Cancel</Button>
+      <Button variant="primary" type="submit" form="name-phone" disabled={busy} data-testid="show-code">Show its code</Button>
+    {/snippet}
+  </Dialog>
+{/if}
+
 {#if pairing}
-  <Dialog title={pairing.device.state === "pending" && pairingDevice?.state === "active" ? "Paired" : "Add a device"} onclose={closePairing} width={460}>
+  <Dialog title={pairing.phone.name} onclose={() => (pairing = null)} width={460}>
     <div class="pair" data-testid="pairing">
       {#if pairingDevice?.state === "active"}
-        <p>The phone is paired. Give it a name the band knows it by.</p>
+        <p>{pairing.phone.kind === "browser" ? "The browser is paired. Tick the in-ear packs it may set in the list." : "The phone is paired. Tick the mixes it may use in the list."}</p>
       {:else}
-        <p>On the musician's phone, scan this code in the Vesper app, or type the pairing code.</p>
+        {#if pairing.phone.kind === "browser"}
+          <p>Scan this code with the tablet's camera, or open <strong class="at">{pairing.link.split("#")[0]}</strong> in its browser and type the code.</p>
+        {:else}
+          <p>On the musician's phone, scan this code in the Vesper app, or type the pairing code.</p>
+        {/if}
         <div class="qr" aria-label="Pairing QR code">{@html pairing.qrSvg}</div>
         <p class="code" data-testid="pairing-code">{pairing.code}</p>
         <p class="meta">The code works once, until {new Date(pairing.expiresMs).toLocaleString()}.</p>
       {/if}
-      <label class="nm">
-        <span>Name</span>
-        <input type="text" maxlength="64" bind:value={pairingName} />
-      </label>
     </div>
     {#snippet footer()}
-      <Button variant="primary" onclick={closePairing}>Done</Button>
+      <Button variant="primary" onclick={() => (pairing = null)}>Done</Button>
     {/snippet}
   </Dialog>
 {/if}
@@ -552,35 +577,24 @@
   </Dialog>
 {/if}
 
-{#if removing}
-  <Dialog title={`Remove ${removing.name}?`} onclose={() => (removing = null)} width={420}>
-    <p>The phone stops talking and hearing at once and leaves the list. To use it again, add it as a new device.</p>
+{#if unmarking}
+  {@const u = unmarking}
+  <Dialog title={`Unmark ${u.name} as an in-ear pack?`} onclose={() => (unmarking = null)} width={420}>
+    <p data-testid="unmark-warning">{u.warning}</p>
     {#snippet footer()}
-      <Button onclick={() => (removing = null)}>Cancel</Button>
-      <Button
-        variant="danger"
-        onclick={() => {
-          const d = removing!;
-          removing = null;
-          void act(`${d.name} wasn't removed`, (c) => removeVoiceDevice(c, d.id));
-        }}>Remove</Button
-      >
+      <Button onclick={() => (unmarking = null)}>Cancel</Button>
+      <Button variant="danger" onclick={() => setPacks(u.aux)} data-testid="unmark-confirm">Unmark it</Button>
     {/snippet}
   </Dialog>
 {/if}
 
-{#if removingAll}
-  <Dialog title="Remove all phones?" onclose={() => (removingAll = false)} width={420}>
-    <p>Every phone, the archived ones too, stops at once and leaves the list.</p>
+{#if removing}
+  {@const d = removing}
+  <Dialog title={`Remove ${d.name} from the site?`} onclose={() => (removing = null)} width={420}>
+    <p>It stops at once and is gone from every program of the site, not only from this desk. To use it again, add it as a new device.</p>
     {#snippet footer()}
-      <Button onclick={() => (removingAll = false)}>Cancel</Button>
-      <Button
-        variant="danger"
-        onclick={() => {
-          removingAll = false;
-          void act("The phones weren't removed", (c) => removeAllVoiceDevices(c));
-        }}>Remove all</Button
-      >
+      <Button onclick={() => (removing = null)}>Cancel</Button>
+      <Button variant="danger" onclick={() => void remove(d)} data-testid="remove-confirm">Remove</Button>
     {/snippet}
   </Dialog>
 {/if}
@@ -705,8 +719,8 @@
     overflow: hidden;
     clip: rect(0 0 0 0);
   }
-  input.name {
-    width: 150px;
+  .name {
+    font-weight: 600;
   }
   .ticks {
     display: flex;
@@ -720,19 +734,8 @@
     font-size: 12.5px;
     white-space: nowrap;
   }
-  .tick.small {
-    font-size: 11.5px;
-    color: var(--text-meta);
-    margin-top: 2px;
-  }
   .tick.warn {
     color: var(--warn-text, var(--text));
-  }
-  .until {
-    white-space: nowrap;
-  }
-  .until input[type="date"] {
-    width: 140px;
   }
   .acts {
     white-space: nowrap;
@@ -765,27 +768,6 @@
     background: var(--live);
     border-color: var(--live);
     color: #fff;
-  }
-  .list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-  .list li {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 8px;
-    border-radius: var(--r);
-    background: var(--surface-raised);
-  }
-  .foot {
-    display: flex;
-    justify-content: flex-end;
-    margin-top: 10px;
   }
   .row {
     display: flex;
@@ -830,6 +812,9 @@
     flex-direction: column;
     gap: 10px;
     align-items: stretch;
+  }
+  .at {
+    user-select: all;
   }
   .qr {
     align-self: center;

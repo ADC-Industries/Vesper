@@ -9,7 +9,8 @@
 //! | `PUT  /updates/launchers/{machineId}` | a Launcher's `LauncherReport` (its machine's Launcher key, the server machine, or an admin's key: see [`report`]) → `LauncherActions` queued for it, with `github`: this server checking GitHub (on, last check, hours between checks) |
 //! | `GET  /updates/launchers` | `LauncherEntry[]`: every Launcher's last report, online, pending actions, newer versions in the channel |
 //! | `POST /updates/launchers/{machineId}/actions` | a `LauncherAction` (admins) → `202 LauncherEntry` |
-//! | `POST /updates/launchers/{machineId}/join-code` | (that machine's Launcher key only) → `LauncherJoinCode`: a join code for its display box (Vesper Mosaic Display's embedded IDN Node, or an earlier release's IDN Node) ([`join_code`]) |
+//! | `POST /updates/launchers/{machineId}/join-code` | (that machine's Launcher key only) → `LauncherJoinCode`: a join code for its display box (Vesper Mosaic's embedded IDN Node, or an earlier release's IDN Node) ([`join_code`]) |
+//! | `GET  /updates/launchers/{machineId}/pictures` | (that machine's Launcher key only) → `CameraPictures`: the pictures this server sends on the network now, for the machine's Vesper Camera ([`pictures`]) |
 //! | `DELETE /updates/launchers/{machineId}` | (that machine's Launcher key only) → `204`: the machine leaves the site, its PC row removed with every key ([`leave`]) |
 //! | `POST /updates/launchers/{machineId}/app-key/{app}` | (that machine's Launcher key only) → `201 PairedKey`: the PC's key for `app` (`oriel`, `site-manager`, `transept`, `cantor`; another is `404`), made or re-issued (the one before revoked) ([`app_key`]) |
 //! | `GET  /updates/github` | `GithubReleases`: checking Vesper's releases on GitHub (settings, last check, errors, what it brought in) |
@@ -20,7 +21,7 @@
 //! | `GET  /updates/catalogue?machine=ID` | `Catalogue`: the products to add ("Add app"), from GitHub and the channel; with `machine`, only what that machine can run and doesn't have |
 //!
 //! A machine's **Launcher key** ([`crate::site::launchers`]) is taken by the package list and
-//! downloads and by its own machine's report, and by no other route ([`launcher_route`]).
+//! downloads and by its own machine's report and requests, and by no other route ([`launcher_route`]).
 
 use super::*;
 use crate::codex::api::{admin, audit};
@@ -36,7 +37,7 @@ const MAX_PACKAGE: u64 = 4 << 30;
 const MAX_REPORT: usize = 64 * 1024;
 
 /// The routes a Launcher key reaches (`/api/v1/…`): the package list and downloads, and a
-/// Launcher's report (each route checks the key's machine).
+/// Launcher's report and requests (each route checks the key's machine).
 pub(super) fn launcher_route(method: &Method, path: &str) -> bool {
     let Some(rest) = path.strip_prefix("/api/v1/updates/") else {
         return false;
@@ -47,6 +48,7 @@ pub(super) fn launcher_route(method: &Method, path: &str) -> bool {
         (&Method::GET, ["packages", _, "file" | "signature"]) => true,
         (&Method::PUT | &Method::DELETE, ["launchers", m]) => !m.is_empty(),
         (&Method::POST, ["launchers", m, "join-code"]) => !m.is_empty(),
+        (&Method::GET, ["launchers", m, "pictures"]) => !m.is_empty(),
         (&Method::POST, ["launchers", m, "app-key", a]) => !m.is_empty() && !a.is_empty(),
         _ => false,
     }
@@ -70,6 +72,7 @@ pub(super) fn routes() -> Router<AppState> {
         )
         .route("/updates/launchers/{machine}/actions", post(queue))
         .route("/updates/launchers/{machine}/join-code", post(join_code))
+        .route("/updates/launchers/{machine}/pictures", get(pictures))
         .route("/updates/launchers/{machine}/app-key/{app}", post(app_key))
         .route("/updates/github", get(github).put(set_github))
         .route("/updates/github/check", post(check_github))
@@ -433,6 +436,8 @@ async fn report(
         }),
         // The site's "Local control of updates", for the Launcher's window and its local API.
         local_control: Some(app.shared.updates.settings().local_control),
+        site_name: app.shared.site.advertised_name(),
+        server_addresses: crate::machine::lan_ipv4(),
     })
 }
 
@@ -519,6 +524,111 @@ async fn app_key(
     .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
     .map_err(Error)?;
     Ok((StatusCode::CREATED, axum::Json(key)).into_response())
+}
+
+/// `GET /updates/launchers/{machineId}/pictures` (that machine's Launcher key only): the
+/// pictures this server sends on the network now, for the machine's Vesper Camera.
+async fn pictures(
+    State(app): State<AppState>,
+    launcher: LauncherCaller,
+    Path(machine): Path<String>,
+) -> ApiResult<protocol::CameraPictures> {
+    let Some(axum::Extension(k)) = launcher else {
+        return Err(err(
+            ErrorCode::Forbidden,
+            "only a machine's own Vesper Launcher asks for its camera's pictures",
+        ));
+    };
+    if k.machine_id != machine {
+        return Err(err(
+            ErrorCode::Forbidden,
+            "this Launcher key belongs to another machine",
+        ));
+    }
+    let snap = app.show.snapshot();
+    let sh = app.shared.clone();
+    let list = tokio::task::spawn_blocking(move || {
+        let d = sh.data();
+        let t = sh.switcher.transept_status();
+        camera_pictures(&d.outputs, &d.screens, &snap.state.screens, &t, &|name| {
+            output::idn::full_name(name).ok()
+        })
+    })
+    .await
+    .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
+    ok(protocol::CameraPictures { pictures: list })
+}
+
+/// The pictures sent on the network for everyone: the screens' IDN outputs that run (not the
+/// key half of a Fill/Key pair, nor one for a group of receivers only), then Transept's program
+/// and vertical version. `full` is a source's full name.
+fn camera_pictures(
+    bindings: &[model::OutputBinding],
+    screens: &[model::Screen],
+    running: &[protocol::ScreenState],
+    transept: &protocol::TranseptStatus,
+    full: &dyn Fn(&str) -> Option<String>,
+) -> Vec<protocol::CameraPicture> {
+    let sends = |b: &model::OutputBinding| {
+        let runs = (running.iter().flat_map(|s| &s.outputs))
+            .any(|o| o.binding == Some(b.id) && o.status == protocol::OutputStatus::Ok);
+        let model::OutputTransport::Idn {
+            source_name,
+            groups,
+        } = &b.transport
+        else {
+            return None;
+        };
+        let public = groups.is_empty() || groups.iter().any(|g| g.eq_ignore_ascii_case("public"));
+        (b.enabled && runs && public && b.target != model::OutputTarget::Key)
+            .then(|| full(source_name))
+            .flatten()
+    };
+    let sent: Vec<_> = bindings
+        .iter()
+        .filter_map(|b| Some((b, sends(b)?)))
+        .collect();
+    let mut list: Vec<_> = sent
+        .iter()
+        .map(|(b, source)| {
+            let screen = screens.iter().find(|s| s.id == b.screen);
+            let screen = screen.map_or("", |s| s.name.trim());
+            let alone = sent.iter().filter(|(o, _)| o.screen == b.screen).count() == 1;
+            let own = b.name.trim();
+            let name = match (screen, own) {
+                ("", "") => source.clone(),
+                ("", own) => own.to_owned(),
+                (screen, own) if alone || own.is_empty() || own == screen => screen.to_owned(),
+                (screen, own) => format!("{screen}: {own}"),
+            };
+            protocol::CameraPicture {
+                id: b.id.0.to_string(),
+                name,
+                source: source.clone(),
+            }
+        })
+        .collect();
+    let mixes = [
+        (transept.program_published)
+            .then_some(transept.program_name.as_deref())
+            .flatten()
+            .map(|n| ("transept", "Transept", n)),
+        (transept.running && transept.vertical.running).then_some((
+            "transeptVertical",
+            "Transept, vertical",
+            crate::switcher::transept::VERTICAL_NAME,
+        )),
+    ];
+    for (id, name, source) in mixes.into_iter().flatten() {
+        if let Some(source) = full(source) {
+            list.push(protocol::CameraPicture {
+                id: id.into(),
+                name: name.into(),
+                source,
+            });
+        }
+    }
+    list
 }
 
 /// `DELETE /updates/launchers/{machineId}` (that machine's Launcher key only): the machine
@@ -683,4 +793,89 @@ fn install_source(
     }
     let coming = app.shared.releases.want(product, &platform);
     Ok((version.to_string(), coming))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen(name: &str) -> model::Screen {
+        serde_json::from_value(json!({"id": model::ScreenId::new(), "name": name})).unwrap()
+    }
+
+    fn output(s: &model::Screen, name: &str, transport: serde_json::Value) -> model::OutputBinding {
+        serde_json::from_value(json!({
+            "id": model::OutputId::new(), "screen": s.id, "name": name, "transport": transport,
+        }))
+        .unwrap()
+    }
+
+    fn running(b: &model::OutputBinding, status: &str) -> protocol::ScreenState {
+        serde_json::from_value(json!({
+            "id": b.screen, "name": "", "role": "audience", "enabled": true,
+            "width": 1920, "height": 1080, "frameRate": {"num": 30, "den": 1},
+            "measuredFps": 30.0, "lastRenderMs": null, "testPattern": null,
+            "outputs": [{
+                "name": "", "kind": "idn", "origin": "binding", "binding": b.id,
+                "width": 1920, "height": 1080, "frameRate": {"num": 30, "den": 1},
+                "delayFrames": 0, "status": status, "detail": null, "framesSent": 1,
+                "framesDropped": 0, "errors": 0, "embedAudio": false, "audioDb": 0.0,
+                "audioMuted": false,
+            }],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_cameras_pictures_are_what_is_sent_by_the_names_people_know() {
+        let idn = |name: &str| json!({"type": "idn", "sourceName": name});
+        let (main, stage) = (screen("Main screen"), screen("Stage"));
+        let mut outputs = vec![
+            output(&main, "Program", idn("Main")),
+            output(&stage, "Left", idn("Stage L")),
+            output(&stage, "Right", idn("Stage R")),
+            // Not for a camera: not sent now, for some receivers only, not over IDN, a key.
+            output(&main, "Broken", idn("Broken")),
+            output(
+                &main,
+                "Lobby only",
+                json!({"type": "idn", "sourceName": "Lobby", "groups": ["lobby"]}),
+            ),
+            output(&main, "TV", json!({"type": "omt", "name": "TV"})),
+            output(&main, "Key", idn("Key")),
+        ];
+        outputs[6].target = model::OutputTarget::Key;
+        let states: Vec<_> = outputs
+            .iter()
+            .map(|b| running(b, if b.name == "Broken" { "error" } else { "ok" }))
+            .collect();
+        let full = |n: &str| Some(format!("BOX ({n})"));
+        let screens = [main, stage];
+        let mut transept = protocol::TranseptStatus::default();
+        let list = camera_pictures(&outputs, &screens, &states, &transept, &full);
+        let seen: Vec<_> = list
+            .iter()
+            .map(|p| (p.name.as_str(), p.source.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("Main screen", "BOX (Main)"),
+                ("Stage: Left", "BOX (Stage L)"),
+                ("Stage: Right", "BOX (Stage R)"),
+            ]
+        );
+        assert_eq!(list[0].id, outputs[0].id.0.to_string());
+
+        // Transept's program once it is announced.
+        transept.program_name = Some("Transept".into());
+        assert!(camera_pictures(&[], &[], &[], &transept, &full).is_empty());
+        (transept.running, transept.program_published) = (true, true);
+        let list = camera_pictures(&[], &[], &[], &transept, &full);
+        assert_eq!(list.len(), 1);
+        assert_eq!(
+            (&*list[0].id, &*list[0].source),
+            ("transept", "BOX (Transept)")
+        );
+    }
 }

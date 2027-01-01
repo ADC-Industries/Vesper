@@ -1,7 +1,7 @@
 # Vesper Mosaic: displays and channels (plan)
 
 > **Superseded in part (owner, 2026-11-28):** display boxes will run Vesper's own **Vesper
-> Mosaic Display** instead of the IDN Node and IDN's display service; IDN Node display boxes are
+> Mosaic** instead of the IDN Node and IDN's display service; IDN Node display boxes are
 > migrated by the Launcher, which also removes the Node package. **No IDN Node anywhere in
 > Vesper** (later the same day): the site's server stops using its Node too, so channels on IDN
 > routers become Vesper's own mapping and the logo goes through the box's API. The plan is

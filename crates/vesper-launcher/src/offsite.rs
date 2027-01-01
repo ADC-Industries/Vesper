@@ -37,7 +37,7 @@
 //!    asks or waits to be paired, the Launcher takes up the Node again from its state.
 //!
 //! Only on a PC whose Launcher hosts its own Node: where a Vesper server or Vesper Mosaic
-//! Display hosts the machine's Node (in its own site), the join is refused, plainly.
+//! hosts the machine's Node (in its own site), the join is refused, plainly.
 //!
 //! [`PcLink::pairing_only`]: crate::link::PcLink::pairing_only
 

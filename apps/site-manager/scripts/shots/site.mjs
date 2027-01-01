@@ -20,7 +20,7 @@ export default async function ({ page, go, reopen, ctl, settle, shot, step }) {
     const panel = page.getByTestId("device-details");
     /** Opens a device's details (the others close). */
     const details = async (name) => {
-      const b = row(name).getByRole("button", { name: "Details" });
+      const b = row(name).getByRole("button", { name: /^(Services|Details)$/ });
       if ((await b.getAttribute("aria-expanded")) !== "true") await b.click();
       await panel.waitFor({ timeout: 5000 });
     };
@@ -59,7 +59,7 @@ export default async function ({ page, go, reopen, ctl, settle, shot, step }) {
     });
     await step("site devices: a Vesper box: its relay, its programs", async () => {
       await details("Chapel Box");
-      if (await panel.getByTestId("machine-device").getByRole("button", { name: "Restart" }).count()) throw new Error("a Vesper server's Details offer Restart (its services have it)");
+      if (await panel.getByTestId("machine-device").getByRole("button", { name: "Restart" }).count()) throw new Error("a Vesper server's own report offers Restart (its services have it)");
       await panel.scrollIntoViewIfNeeded();
       await settle(300);
       await shot("site-devices-vesper-box");

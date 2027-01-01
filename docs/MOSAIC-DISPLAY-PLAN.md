@@ -1,7 +1,7 @@
-# Vesper Mosaic Display: Vesper's own display box software (plan)
+# Vesper Mosaic: Vesper's own display box software (plan)
 
 **Owner's decision (2026-11-28):** Mosaic display boxes run Vesper's own program, **Vesper
-Mosaic Display**, instead of the IDN Node with IDN's display service (`idn-display --service`).
+Mosaic**, instead of the IDN Node with IDN's display service (`idn-display --service`).
 This reverses the 2026-11-25 "option A" (`docs/MOSAIC-PLAN.md`, `docs/PRODUCTS.md` "Vesper
 Mosaic"). "Mosaic" stays the name of the displays and signage system in Oriel. Vesper keeps
 using IDN's protocol **libraries** (receiving sources, discovery, site trust, frame sync), not
@@ -12,7 +12,7 @@ Mosaic once migrated (the Launcher moves them, [below](#7-launcher-the-display-b
 no separate IDN Node installer or package on any machine (the `vesper-idn-node` package and its
 `idn-node-v…` releases go). Instead the Node's core runs **inside** Vesper's own programs through
 IDN's supported hosting API (`idn_node::host`, since IDN v0.3.8-Beta25; v0.4.40-Beta75 now): the Vesper server and
-Vesper Mosaic Display each host the machine's Node. That keeps what the Node gives (PTP site
+Vesper Mosaic each host the machine's Node. That keeps what the Node gives (PTP site
 time, routers, shared-memory transfer between programs on one machine, one machine identity)
 without a second install ([§6a](#6a-vesper-and-the-embedded-idn-node)).
 
@@ -36,7 +36,7 @@ the display service switch).
 | Management | The box's embedded Node is its site membership; it serves a small HTTPS API with its site LAN certificate; the site's server polls it with tokens of audience `app:vesper-mosaic-display` |
 | Channels | IDN routers in the site server's embedded Node (the Node's `routers` setting), so any receiver compatible with NDI® can follow a channel by name |
 | The Node | Embedded through `idn_node::host` in the server and the box; one Node per machine (if an installed Node runs, connect to it as a client); `vesper-idn-node`, its releases and the Launcher's Node installing are removed |
-| Launcher | The display box role installs Vesper Mosaic Display; existing IDN Node boxes are migrated (Node package removed) when an admin says so |
+| Launcher | The display box role installs Vesper Mosaic; existing IDN Node boxes are migrated (Node package removed) when an admin says so |
 | Diagnostics | IDN's doctor library (`idn_doctor`) plus Vesper's own checks |
 | ARM | x86-64 first; aarch64 later (also skipped by the IDN library for now), shipped only once it holds 1080p60 |
 
@@ -51,7 +51,7 @@ the display service switch).
 | Packaging | One package | One more `.deb` and Windows installer (the Launcher's machinery already handles products) |
 
 **Recommended: a separate crate and binary**, `crates/vesper-mosaic-display` (package and binary
-`vesper-mosaic-display`, product name "Vesper Mosaic Display"). A display box is the machine
+`vesper-mosaic-display`, product name "Vesper Mosaic"). A display box is the machine
 we most want small, boring and rarely restarted, and the Launcher plan already keeps its own
 binary for the same reason. It reuses, rather than copies:
 
@@ -189,7 +189,7 @@ named after its connector). Then tick HDMI-CEC for that screen in Oriel. Some TV
 switched on in their own menu (Anynet+, Bravia Sync, SimpLink, …).
 
 **Owner test procedure (needs real hardware; not run in CI).**
-1. A Linux box running Vesper Mosaic Display under KMS, a monitor on HDMI-A-1: Vesper Site Manager ▸
+1. A Linux box running Vesper Mosaic under KMS, a monitor on HDMI-A-1: Vesper Site Manager ▸
    Displays ▸ its screen ▸ **Screen off**. The monitor goes to standby (its power light) within a
    second; the screen's power says Standby. **Screen on**: the picture is back within a couple of
    seconds, at its mode. Restart the box's service while off: within 5 s of it starting the
@@ -234,7 +234,7 @@ switched on in their own menu (Anynet+, Bravia Sync, SimpLink, …).
 
 ## 4. Features kept from today's Mosaic
 
-| Feature | How Vesper Mosaic Display does it | Reused |
+| Feature | How Vesper Mosaic does it | Reused |
 |---|---|---|
 | Single display | One screen, one feed full screen | `render`, `idn_live`, `displays::Kms` |
 | Wall, one box | Each screen a tile (`MosaicTile`: rows, cols, row, col, bezel and screen mm) cropped from one received picture; on one card the tiles flip together | `FlipPair` (Fill/Key), tile maths from `outputs.rs` |
@@ -285,6 +285,11 @@ before the words; about 3 % of the short side high), turned with the screen and 
 overscan. An admin switches it off per screen next to the Slideshow switch (on by default); the
 site's server sends the switch with the set (`noMark`), and the box keeps it with the set. A box
 without fonts draws the pill and dot without the words.
+
+**The site doesn't answer.** After 10 s without its site (over the link and on the network) the
+same pill says "No response from <site> - Searching" on every screen that shows no live picture,
+whatever its fallback (over the slideshow's stills only where the mark is on; on a wall, in the
+corner of the whole picture), until the site answers.
 
 ## 6. Management protocol
 
@@ -464,11 +469,11 @@ automatic rollback on a failed health check.
 ## 6a. Vesper and the embedded IDN Node
 
 No machine installs the IDN Node as a separate program. The Vesper server and Vesper Mosaic
-Display host it in their own process through IDN's supported API (`idn_node::host`, IDN
+host it in their own process through IDN's supported API (`idn_node::host`, IDN
 v0.3.8-Beta25, v0.4.40-Beta75 now; IDN's guide "Embedding the Node in a product"), each as the Node's
 carrier (since 0.4: `Config::product` the release product `vesper` or `vesper-mosaic-display`,
 `product_version`, `release_key` the automation key), so the Site Manager shows the Node as
-carried by Vesper or Vesper Mosaic Display. A release it offers is refused
+carried by Vesper or Vesper Mosaic. A release it offers is refused
 (`vesper_idn_host::refuse_host_release`): Vesper's own updater installs updates.
 
 **How a program hosts it.**
@@ -496,7 +501,7 @@ carried by Vesper or Vesper Mosaic Display. A release it offers is refused
 | `mosaic/mod.rs` `sync_routers`, `wanted_routers`, `routers_list`, `same_routers` | Channels as routers on the installed Node | **Same purpose**: channels stay IDN routers, now in the server's own embedded Node (the Node's `routers` setting; `api::RouterSet` where our process needs it). `idn router --from-node` and the `routers` service are gone from IDN; nothing of ours may use them |
 | `mosaic/node.rs` `send_media`, `transfer`; the logo rounds (`logo-a`/`logo-b`, `logo-<hash>`, the 15 s settle) | The logo via `media_send` to the display service | Done (N1): `PUT /api/v1/media/{name}` on the box ([§6](#6-management-protocol)), since both ends are ours; `logoState` (`onBox`, `failed`, `notKept`) is what the box's `GET media` says |
 | `mosaic/node.rs` `apply`, `vesper-site/src/devices.rs` (`SiteCommand::Apply`, `node_addresses`, `node_report`) | Switching a box's display service, its address, its `<apps>` | Done (N1): the box's own API and its `site_address()`; the display-service switch (`PUT /mosaic/boxes/{machine}/service`, `MosaicServiceMode`, `serviceModeReported`) is gone. `apply` and `node_report` stay for the routers on the server's own Node, `node_addresses` as one of the addresses a box is tried at |
-| `mosaic/client.rs` (`BoxApi`'s display-service `Client`), `MosaicBoxKind`, a box an admin added by hand, the Vesper-and-display-service conflict | Two box kinds | Done (N1): one kind, Vesper Mosaic Display, found through its Launcher's report |
+| `mosaic/client.rs` (`BoxApi`'s display-service `Client`), `MosaicBoxKind`, a box an admin added by hand, the Vesper-and-display-service conflict | Two box kinds | Done (N1): one kind, Vesper Mosaic, found through its Launcher's report |
 | `vesper-launcher/src/idn_node.rs`, `config.rs` (`idn_dir`, `idn_node_unit`), `roles.rs` (`nodeInstall`, `nodeJoin`, `displayOn`, `displayOff`, `nodeUninstall`), `github.rs` (the `vesper-idn-node` template) | Installing and driving a separate Node | Removed (N2 in 0.2.0, the rest in N1); the Windows installer's uninstaller still removes an `idn-node\` folder an earlier version left |
 | `vesper-releases/src/github.rs` (tag line `idn-node`, product `vesper-idn-node`), the server's release checker, Oriel's `updates.ts` label | The Node's release line | Removed; old `vesper-idn-node` packages in a site's channel are listed as retired and pruned |
 | Packaging: `packaging/idn-node/build.sh`, `debian/vesper-idn-node.*`, `launcher.d/vesper-idn-node.json`, `packaging/windows/vesper-launcher.nsi`, `build-launcher.sh`, `launcher-task.ps1`, `smoke-test.sh`, `scripts/release.sh` | Building and shipping the Node programs | Removed; the Launcher's installer stops bundling `idn-node\` (its uninstaller still removes a folder left by an earlier version); the server's and the box's units gain the lines above |
@@ -533,7 +538,7 @@ service and keeps the package. Details in `docs/LAUNCHER-PLAN.md`, "Roles act".
 old way (`nodeInstall`, `displayOn` in `roles.json`) reports `displayBox: "idn"`; Oriel shows
 those boxes as "IDN display service (to be migrated)" with **Migrate** per box and for all.
 Migration is an action queued for that Launcher. Since only one Node may run on a machine, the
-installed Node goes before Vesper Mosaic Display starts its own:
+installed Node goes before Vesper Mosaic starts its own:
 
 1. Install `vesper-mosaic-display` (not started yet).
 2. The site's server copies the box's screens (by connector name), settings, wall tiles and
@@ -541,7 +546,7 @@ installed Node goes before Vesper Mosaic Display starts its own:
 3. Switch the IDN display service off (`apps-display=off`, `apps-display-boot=off`), which frees
    the DRM card, and uninstall the Node service the Launcher installed (`idn-node uninstall`,
    its state kept): a few seconds of black, which is why an admin chooses when.
-4. Start Vesper Mosaic Display, which hosts the machine's Node and joins with the site's code
+4. Start Vesper Mosaic, which hosts the machine's Node and joins with the site's code
    (a new fingerprint); the site's server pushes the logo.
 5. Once the box reports every screen `playing` (or the feeds it had), remove the old Node
    device from the site and the IDN Node package and programs the Launcher installed: Linux
@@ -594,7 +599,7 @@ display box's own diagnostics are there too (Devices ▸ a display box ▸ Displ
 Mostly unchanged (`DisplaysTab.svelte`, `WallsSection.svelte`, `mosaic.ts`): the grid, feeds,
 channels, walls, logo, identify and test patterns work as before. Changes:
 
-- A box's panel shows **Vesper Mosaic Display** and its version, or "IDN display service (to be
+- A box's panel shows **Vesper Mosaic** and its version, or "IDN display service (to be
   migrated)" with **Migrate**.
 - The display service switch (headless / desktop / off) goes for Vesper boxes; how the box
   drives its screens (KMS or windows) is shown, read-only.
@@ -710,7 +715,7 @@ Lane sizes in agent-minutes; at most four lanes run at once.
 | D2 (after D1, E1) | `crates/vesper-mosaic-display`: the embedded Node (E1's module) and `join`, pinned tokens, state folder and `screens.json`, `Kms` screens, one `LiveInput` per source through `render` to KMS, fit / rotation / overscan, the box API (state, feed, settings, thumbnail) with tokens, loopback health; `.deb` with its systemd unit; the latency measurement | 80–90 |
 | E1 (first, with D1) | Embed the Node in the server: a shared hosting module (`idn_node::host`, `Config::hosted`, `running_node` → client, `already_running`), the server's fingerprint and routers on its own Node, units (`RuntimeDirectory`, group `idn`, `CAP_NET_BIND_SERVICE`), the Windows group, a Diagnostics line for a hand-installed Node | 70–90 |
 | D3 (after D1, E1, with D2) | Site's server: `mosaic/client.rs` behind a trait with a Vesper box backend, audience `app:vesper-mosaic-display`, the Launcher report's `mosaicDisplay`, the box's `site_address()`, boxes keyed by machine ID; channels as routers on the server's embedded Node; logo through `PUT media/`; Oriel's box panel (product, version, mode per screen) | 80–90 |
-| D4 (after D2) | Launcher: the display role installs and joins Vesper Mosaic Display (`roles.rs` steps), `launcher.d` product, release tag prefix in `scripts/release.sh`; end-to-end test with fakes | 60–80 |
+| D4 (after D2) | Launcher: the display role installs and joins Vesper Mosaic (`roles.rs` steps), `launcher.d` product, release tag prefix in `scripts/release.sh`; end-to-end test with fakes | 60–80 |
 
 **Then**, in this order (some in parallel):
 

@@ -69,7 +69,7 @@ enum Command {
     },
     /// Leaves the site: the site's server removes this PC, this machine forgets its keys (the
     /// Launcher's and the app keys it holds), and what needs a site stops (a display box's
-    /// Vesper Mosaic Display). Asks first on a terminal.
+    /// Vesper Mosaic). Asks first on a terminal.
     Leave {
         /// Don't ask first (for scripts).
         #[arg(long, short = 'y')]
@@ -350,6 +350,8 @@ async fn run(args: Args) -> anyhow::Result<()> {
     let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
     // cloudflared for the server's Cloudflare Tunnel, while it is on.
     let cloudflared = tokio::spawn(vesper_launcher::cloudflared::run(launcher.clone()));
+    // Vesper Camera's driver, while it is on (Linux: a new kernel may have come without it).
+    launcher.set_camera_up();
     // The PC's link to its site and the apps' local proxy.
     let link = tokio::spawn(vesper_launcher::link::run(launcher.clone()));
     let serve = axum::serve(listener, app).with_graceful_shutdown(async {

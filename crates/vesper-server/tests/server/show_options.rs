@@ -411,6 +411,11 @@ async fn serves_vesper_site_manager_under_admin() {
     )
     .unwrap();
     std::fs::write(ui.join("admin/assets/site.js"), "console.log(2)").unwrap();
+    std::fs::write(
+        ui.join("admin/mix.html"),
+        "<!doctype html><title>My mix</title>",
+    )
+    .unwrap();
     let config = |site_manager_ui| ServerConfig {
         listen: "127.0.0.1:0".parse().unwrap(),
         trust_localhost: false,
@@ -442,6 +447,17 @@ async fn serves_vesper_site_manager_under_admin() {
     let r = http(addr, "GET", "/admin/assets/site.js", &[], None).await;
     assert_eq!(r.status, 200);
     assert_eq!(r.body, b"console.log(2)");
+    // The musicians' mix page is in the same build, at an address of its own.
+    for path in ["/mix/", "/mix/?x=1"] {
+        let r = http(addr, "GET", path, &[], None).await;
+        assert_eq!((r.status, title(&r).as_str()), (200, "My mix"), "{path}");
+    }
+    let r = http(addr, "GET", "/mix", &[], None).await;
+    assert_eq!((r.status, r.header("location")), (308, Some("/mix/")));
+    let r = http(addr, "GET", "/mix/assets/site.js", &[], None).await;
+    assert_eq!(r.body, b"console.log(2)");
+    let r = http(addr, "GET", "/mix/../index.html", &[], None).await;
+    assert_eq!(r.status, 404);
     // Its pages are in the address's hash: no other path is one, and none leaves its folder.
     for path in [
         "/admin/assets/none.js",
@@ -451,7 +467,7 @@ async fn serves_vesper_site_manager_under_admin() {
         let r = http(addr, "GET", path, &[], None).await;
         assert_eq!(r.status, 404, "{path}");
     }
-    for path in ["/", "/administrator", "/show/admin", "/admin.htm"] {
+    for path in ["/", "/administrator", "/show/admin", "/admin.htm", "/mixer"] {
         let r = http(addr, "GET", path, &[], None).await;
         assert_eq!(r.status, 200, "{path}");
         assert_eq!(title(&r), "Oriel", "{path} stays Oriel");

@@ -8,9 +8,8 @@
 
 use idn_open_protocol::node::Node;
 use idn_open_protocol::trust::Enrollment;
-use protocol::{ApiError, CantorStatus, ErrorCode};
+use protocol::{ApiError, CantorStatus, ErrorCode, PhoneKind, PhoneState};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,15 +38,16 @@ pub struct VoiceAdmin {
     pub key: String,
 }
 
-/// What a musician's phone is told of the site.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// A phone of the site.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PhoneSite {
-    /// How a phone reaches IDN Voice (the Site Manager's `voice_info`).
-    pub voice: Value,
-    /// The site CA, PEM, for the phone to pin.
-    pub ca_pem: String,
-    pub ca_fingerprint: String,
+pub struct SitePhone {
+    /// Its id (its name in the site is `phone:<id>`).
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub kind: PhoneKind,
+    pub state: PhoneState,
 }
 
 /// A site token.
@@ -107,8 +107,8 @@ pub trait Host: Send + Sync + 'static {
     /// IDN Voice's administrators' API, while this server runs it.
     fn voice_admin(&self) -> Option<VoiceAdmin>;
 
-    /// What a phone is told of the site (`None`: this server runs no Site Manager now).
-    fn phone_site(&self) -> Option<PhoneSite>;
+    /// The site's phones (`None`: not heard of yet, nothing is known of any).
+    fn phones(&self) -> Option<Vec<SitePhone>>;
 
     /// A site token for `user` at `engine` with `scope`, living `life` (blocking).
     fn issue_token(
@@ -167,7 +167,7 @@ impl Host for Alone {
     fn voice_admin(&self) -> Option<VoiceAdmin> {
         None
     }
-    fn phone_site(&self) -> Option<PhoneSite> {
+    fn phones(&self) -> Option<Vec<SitePhone>> {
         None
     }
     fn issue_token(&self, _: &str, _: &str, _: &str, _: Duration) -> Result<SiteToken, ApiError> {

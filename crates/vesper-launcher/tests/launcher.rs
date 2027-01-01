@@ -1325,6 +1325,11 @@ fn fake_site_full(
                         format!(r#"{{"token":"{app}-{n}","keyId":"{app}-key-{n}"}}"#),
                     )
                 }
+                ("GET", p) if p.ends_with("/pictures") && authed => (
+                    "200 OK",
+                    r#"{"pictures":[{"id":"1","name":"Main screen","source":"BOOTH (Vesper Main)"},{"id":"transept","name":"Transept","source":"BOOTH (Transept)"}]}"#
+                        .to_string(),
+                ),
                 ("DELETE", p) if p.starts_with("/api/v1/updates/launchers/") && authed => {
                     ("204 No Content", String::new())
                 }
@@ -1337,7 +1342,10 @@ fn fake_site_full(
                     "400 Bad Request",
                     r#"{"error":"products[0].state: unknown variant `installed`"}"#.to_string(),
                 ),
-                ("PUT", _) if authed => ("200 OK", r#"{"actions":[]}"#.to_string()),
+                ("PUT", _) if authed => (
+                    "200 OK",
+                    r#"{"actions":[],"siteName":"Example Chapel"}"#.to_string(),
+                ),
                 ("GET", "/api/v1/updates/packages") if authed => ("200 OK", list),
                 _ => ("403 Forbidden", "{}".to_string()),
             };
@@ -1467,11 +1475,22 @@ async fn a_machine_joins_from_the_command_line_and_its_roles_are_acted_on() {
             .iter()
             .all(|p| !p.contains("join-code"))
     );
+    // The site's name, which the server says with each report's answer.
+    let site_name = |l: &Launcher| {
+        let v = serde_json::to_value(l.setup_view()).unwrap();
+        v["join"]["siteName"].as_str().unwrap().to_string()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while site_name(&l) != "Example Chapel" {
+        assert!(std::time::Instant::now() < deadline, "{}", site_name(&l));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 
     // What was made true survives a restart of the Launcher.
     reporter.abort();
     let again = Launcher::open(l.config().clone()).unwrap();
     assert_eq!(again.roles_view().applied, ["presentation"]);
+    assert_eq!(site_name(&again), "Example Chapel");
 }
 
 /// H04-2 / R3-2 (bug run 7): a package of programs (the bundled IDN Node, `vesper-idn-node`:
@@ -1551,7 +1570,7 @@ async fn a_package_of_programs_is_updated_like_a_product() {
     assert!(c.products[0].health_url.is_empty());
 }
 
-/// A display box role with no Vesper Mosaic Display package anywhere (no site's channel,
+/// A display box role with no Vesper Mosaic package anywhere (no site's channel,
 /// checking GitHub off) says so plainly, and changes nothing else.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_display_box_role_without_a_package_says_why() {
@@ -1584,7 +1603,7 @@ async fn a_display_box_role_without_a_package_says_why() {
     let m = failed["message"].as_str().unwrap();
     assert!(m.contains("no package of it for this PC was found"), "{m}");
     let d = failed["details"].as_str().unwrap();
-    assert!(d.contains("no Vesper Mosaic Display package"), "{d}");
+    assert!(d.contains("no Vesper Mosaic package"), "{d}");
     assert!(d.contains("checking GitHub is off"), "{d}");
     // No Vesper server here: its step is skipped, not failed.
     assert_eq!(run["steps"][0]["id"], "serverOff");
@@ -1592,7 +1611,7 @@ async fn a_display_box_role_without_a_package_says_why() {
     assert_eq!(v["roleStatus"]["applied"], serde_json::json!([]));
 }
 
-/// Vesper Mosaic Display removed outside the Launcher (`apt remove`: its conffile and the
+/// Vesper Mosaic removed outside the Launcher (`apt remove`: its conffile and the
 /// Launcher's record stay, dpkg has no package): the display box role installs it again rather
 /// than counting it as installed (and then failing on its masked unit every minute), and the
 /// stale record is forgotten (R9 A3-1).
@@ -1641,7 +1660,7 @@ async fn a_box_program_removed_outside_the_launcher_is_installed_again() {
         install["details"]
             .as_str()
             .unwrap()
-            .contains("no Vesper Mosaic Display package"),
+            .contains("no Vesper Mosaic package"),
         "{v}"
     );
     assert_eq!(l.installed("vesper-mosaic-display").version, None);
@@ -1676,6 +1695,96 @@ fn a_join_code_comes_from_the_site_server_with_the_launcher_key() {
     assert_eq!(
         *asked.lock().unwrap(),
         ["POST /api/v1/updates/launchers/m-1/join-code"]
+    );
+}
+
+/// Vesper Camera through the local API: the site's pictures, the switch and the choice (kept over
+/// a restart), what the tray is to run, and how it says the program goes.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn vesper_camera_shows_a_picture_of_the_site() {
+    let (site, asked) = fake_site();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // The driver is there already: this machine's own is never touched.
+    for (path, text) in [
+        ("sys/class/video4linux/video61/name", "Vesper Camera\n"),
+        ("dev/video61", ""),
+    ] {
+        std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        std::fs::write(root.join(path), text).unwrap();
+    }
+    let open = || {
+        let cfg: Config = serde_json::from_value(serde_json::json!({
+            "stateDir": root.join("state"),
+            "listen": "127.0.0.1:0",
+            "keyDir": null,
+            "system": {"camera": {"root": root, "modprobe": "/nonexistent/modprobe"}},
+        }))
+        .unwrap();
+        Launcher::open(cfg).unwrap()
+    };
+    let l = open();
+    let (addr, host) = serve_api(&l);
+    const CAMERA: &str = "/launcher/v1/camera";
+    let (s, v) = api_json(addr, "GET", CAMERA, "").await;
+    assert_eq!(
+        (s, &v["on"], &v["state"]),
+        (200, &false.into(), &"off".into())
+    );
+    assert!(
+        v["empty"].as_str().unwrap().contains("isn't in a site"),
+        "{v}"
+    );
+
+    l.join(&format!("http://{site}"), Some("123456".into()), None)
+        .await
+        .unwrap();
+    let (_, v) = api_json(addr, "GET", CAMERA, "").await;
+    assert_eq!(v["pictures"][1]["name"], "Transept", "{v}");
+    let path = format!("GET /api/v1/updates/launchers/{}/pictures", l.machine_id());
+    assert!(asked.lock().unwrap().contains(&path));
+
+    // Turned on with nothing chosen: the first. Another one, then one that isn't there.
+    let (s, v) = api_json(addr, "PUT", CAMERA, r#"{"on":true}"#).await;
+    assert_eq!(
+        (s, &v["picture"]["name"]),
+        (200, &"Main screen".into()),
+        "{v}"
+    );
+    let (s, _) = api_json(addr, "PUT", CAMERA, r#"{"picture":"transept"}"#).await;
+    assert_eq!(s, 200);
+    let (s, v) = api_json(addr, "PUT", CAMERA, r#"{"picture":"gone"}"#).await;
+    assert_eq!(s, 409, "{v}");
+
+    // How the tray's program goes: from a program, not from a page.
+    let run = format!("{CAMERA}/run");
+    let (s, _) = api_json(addr, "POST", &run, r#"{"state":"stopped","lines":["no"]}"#).await;
+    assert_eq!(s, 204);
+    let body = r#"{"state":"running"}"#;
+    let (s, _) = send(
+        addr,
+        &format!(
+            "POST {run} HTTP/1.0\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    )
+    .await;
+    assert_eq!(s, 403);
+
+    // Kept over the service's restart.
+    let again = open();
+    let (addr, _) = serve_api(&again);
+    let (_, v) = api_json(addr, "GET", CAMERA, "").await;
+    assert_eq!(
+        (&v["on"], &v["picture"]["id"]),
+        (&true.into(), &"transept".into()),
+        "{v}"
+    );
+    let (_, v) = api_json(addr, "PUT", CAMERA, r#"{"on":false}"#).await;
+    assert_eq!(
+        (&v["on"], &v["run"]),
+        (&false.into(), &serde_json::Value::Null)
     );
 }
 
@@ -1723,7 +1832,7 @@ fn a_refused_report_still_offers_the_channels_updates() {
 }
 
 /// The display box role end to end with fakes (lane D4): the site's server (pairing, a signed
-/// Vesper Mosaic Display package in its channel, the machine's join code), apt and dpkg,
+/// Vesper Mosaic package in its channel, the machine's join code), apt and dpkg,
 /// systemd, the box's program and its loopback API. The Vesper server goes off; the package is
 /// installed from the channel and its service started for its health check, after the
 /// machine ID went into the unit's drop-in; it is enabled; the join is handed to the box
@@ -2128,7 +2237,7 @@ async fn a_display_box_gets_vesper_mosaic_display_end_to_end() {
 }
 
 /// A run that stops partway (a display box picked as a presentation server, with no Vesper
-/// server on it: Vesper Mosaic Display's service is stopped before the server's step fails)
+/// server on it: Vesper Mosaic's service is stopped before the server's step fails)
 /// doesn't leave the box half set up: picked as a display box again, the Launcher sets it up
 /// again; with no role, what that run set up goes.
 #[tokio::test(flavor = "multi_thread")]
@@ -2146,7 +2255,7 @@ async fn a_role_run_that_stops_partway_is_undone_when_the_role_changes_back() {
         "stateDir": state,
         "listen": "127.0.0.1:0",
         "keyDir": null,
-        // Vesper Mosaic Display is looked for: never on GitHub from a test.
+        // Vesper Mosaic is looked for: never on GitHub from a test.
         "github": {"enabled": false},
         "products": [],
         "dpkg": {"query": root.join("no-dpkg-query")},
@@ -2171,7 +2280,7 @@ async fn a_role_run_that_stops_partway_is_undone_when_the_role_changes_back() {
     let v = serde_json::to_value(l.setup_view()).unwrap();
     assert_eq!(v["roleStatus"]["run"]["state"], "failed", "{v}");
     assert_eq!(step(&v, "serverOn")["state"], "failed", "{v}");
-    // (Vesper Mosaic Display isn't installed in this test: its stop is skipped.)
+    // (Vesper Mosaic isn't installed in this test: its stop is skipped.)
     assert_eq!(step(&v, "mosaicOff")["state"], "skipped", "{v}");
     assert_eq!(v["roleStatus"]["applied"], serde_json::json!([]), "{v}");
 
@@ -2187,7 +2296,7 @@ async fn a_role_run_that_stops_partway_is_undone_when_the_role_changes_back() {
     );
     assert_eq!(step(&v, "mosaicInstall")["state"], "failed", "{v}");
 
-    // No role at all: what that run set up goes (Vesper Mosaic Display isn't installed: skipped),
+    // No role at all: what that run set up goes (Vesper Mosaic isn't installed: skipped),
     // and the stopped run is over (nothing is retried).
     l.set_setup(Some(vec![]), None).unwrap();
     l.act_on_roles().await;
@@ -3028,7 +3137,7 @@ async fn diagnostics_show_idns_doctor_report() {
     );
 }
 
-/// The IDN Node the server or Vesper Mosaic Display hosts counts in the diagnostics: while the
+/// The IDN Node the server or Vesper Mosaic hosts counts in the diagnostics: while the
 /// machine's Node endpoint exists, the Node's checks run and a failed one is a problem, not
 /// "not used by this machine yet" (R9 A3-2).
 #[tokio::test(flavor = "multi_thread")]
@@ -3198,9 +3307,9 @@ async fn diagnostics_report_a_node_the_box_or_server_failed_to_host() {
     let hosting = &node.checks[0];
     assert_eq!(hosting.id, protocol::idn_doctor::NODE_HOSTING_CHECK);
     assert!(
-        hosting
-            .explanation
-            .contains("Vesper Mosaic Display has none (the IDN Node couldn't start in this program (port taken))"),
+        hosting.explanation.contains(
+            "Vesper Mosaic has none (the IDN Node couldn't start in this program (port taken))"
+        ),
         "{}",
         hosting.explanation
     );
@@ -6216,7 +6325,7 @@ async fn the_command_line_shows_the_site_and_status_and_leaves_it() {
     fx.launcher.shutdown().await;
 }
 
-/// `vesper-launcher leave` on a display box: Vesper Mosaic Display, which needs a site, is
+/// `vesper-launcher leave` on a display box: Vesper Mosaic, which needs a site, is
 /// stopped (and stays installed); the role waits while the machine is in no site, and is set
 /// up again once it joins one.
 #[tokio::test(flavor = "multi_thread")]
@@ -6278,7 +6387,7 @@ async fn leaving_stops_the_display_box_until_the_machine_joins_again() {
     assert_eq!(
         v,
         serde_json::json!({"siteName": "Main Server", "serverTold": true,
-            "stopped": ["Vesper Mosaic Display"]})
+            "stopped": ["Vesper Mosaic"]})
     );
     assert!(
         asked

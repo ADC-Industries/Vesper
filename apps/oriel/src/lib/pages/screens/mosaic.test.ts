@@ -307,7 +307,7 @@ describe("a screen that is part of a wall", () => {
   });
 });
 
-describe("Vesper Mosaic Display boxes (D3)", () => {
+describe("Vesper Mosaic boxes (D3)", () => {
   const hd = { width: 1920, height: 1080, refreshMhz: 60000 };
   const pal = { width: 1920, height: 1080, refreshMhz: 50000 };
   const ntsc = { width: 1920, height: 1080, refreshMhz: 59940 };

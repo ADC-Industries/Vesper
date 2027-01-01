@@ -70,7 +70,7 @@ impl Host for Ear {
         fn leave_membership(&self);
         fn membership(&self) -> Option<Arc<idn_open_protocol::trust::Enrollment>>;
         fn voice_admin(&self) -> Option<vesper_desk::VoiceAdmin>;
-        fn phone_site(&self) -> Option<vesper_desk::PhoneSite>;
+        fn phones(&self) -> Option<Vec<vesper_desk::SitePhone>>;
         fn issue_token(&self, u: &str, e: &str, s: &str, l: Duration) -> Result<vesper_desk::SiteToken, protocol::ApiError>;
         fn withdraw_tokens(&self, u: &str) -> Result<(), String>;
         fn library_root(&self) -> Option<std::path::PathBuf>;
@@ -138,8 +138,6 @@ fn caller(socket: Option<&str>) -> HeaderValue {
     Caller {
         by: "Zoë".into(),
         client: "Desk PC".into(),
-        address: "192.0.2.7".parse().unwrap(),
-        server: "192.0.2.10:48080".into(),
         socket: socket.map(str::to_owned),
         new_id: None,
         titles_only: false,

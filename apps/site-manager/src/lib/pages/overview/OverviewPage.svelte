@@ -24,7 +24,7 @@
   } = $props();
   const { page: site, updates, go } = useSite();
 
-  let list = $derived(machines(site.devices, site.pcs, site.has("updates") ? updates.launchers : []));
+  let list = $derived(machines(site.devices, site.pcs, site.has("updates") ? updates.launchers : [], site.phones));
   let broken = $derived(brokenMachines(list));
   const isBroken = (key: string | undefined) => broken.some((b) => b.key === key);
   let states = $derived(list.filter((m) => !isBroken(m.key)).map((m) => machineStatus(m).status));

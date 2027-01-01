@@ -209,6 +209,51 @@ pub struct Received {
     failed: Option<Instant>,
     /// How long each of this source's first blocks took from the other program, until said.
     took: Option<Vec<Duration>>,
+    late: Late,
+}
+
+/// Blocks that come late, said in the log: what then misses on the desk has its reason here.
+#[derive(Default)]
+struct Late {
+    /// When the last block came, and how long it is.
+    last: Option<(Instant, Duration)>,
+    /// Those not said yet: how many, and the worst one (how late, how long it was on its way).
+    kept: Option<(u32, Duration, Duration)>,
+    said: Option<Instant>,
+}
+
+impl Late {
+    /// Later than this after the one before it is due.
+    const FROM: Duration = Duration::from_millis(4);
+    /// Said at most so often.
+    const EVERY: Duration = Duration::from_secs(10);
+
+    /// A block of `long` came at `now`, sent `way` ago. What to say of the late ones, if it is
+    /// time to: how many, the worst one's lateness and its way.
+    fn block(
+        &mut self,
+        now: Instant,
+        long: Duration,
+        way: Duration,
+    ) -> Option<(u32, Duration, Duration)> {
+        if let Some((at, before)) = self.last.replace((now, long)) {
+            let by = now.saturating_duration_since(at).saturating_sub(before);
+            if by >= Late::FROM {
+                let (n, most, its) = self.kept.unwrap_or_default();
+                let (most, its) = if by > most { (by, way) } else { (most, its) };
+                self.kept = Some((n + 1, most, its));
+            }
+        }
+        if self
+            .said
+            .is_some_and(|t| now.saturating_duration_since(t) < Late::EVERY)
+        {
+            return None;
+        }
+        let said = self.kept.take()?;
+        self.said = Some(now);
+        Some(said)
+    }
 }
 
 /// So many blocks tell how long the way takes (said once per source).
@@ -221,6 +266,7 @@ impl Received {
             input: None,
             failed: None,
             took: None,
+            late: Late::default(),
         }
     }
 }
@@ -244,6 +290,7 @@ impl ProgramSound for Received {
                 Ok(i) => {
                     self.input = Some((at.source, i));
                     self.took = Some(Vec::new());
+                    self.late.last = None;
                     self.failed = None;
                 }
                 Err(e) => {
@@ -273,6 +320,12 @@ impl ProgramSound for Received {
                 self.took = None;
             }
         }
+        let long =
+            Duration::from_secs_f64(left.len() as f64 / f64::from(a.header.sample_rate.max(1)));
+        let way = since(a.header.timestamp);
+        if let Some((times, late, way)) = self.late.block(Instant::now(), long, way) {
+            tracing::info!(times, ?late, ?way, "Vesper's sound came late to the desk");
+        }
         block.rate = a.header.sample_rate;
         block.heard = instant(a.header.timecode);
         for (to, from) in [
@@ -291,6 +344,22 @@ mod tests {
     use super::*;
     use crate::lock;
     use std::sync::{Arc, Mutex};
+
+    /// Late blocks are counted and told together, the worst one with its way; blocks that come
+    /// in time, and those after a late one, are none.
+    #[test]
+    fn late_blocks_are_said_now_and_then() {
+        let (t, ms) = (Instant::now(), Duration::from_millis);
+        let mut l = Late::default();
+        assert_eq!(l.block(t, ms(10), ms(1)), None);
+        assert_eq!(l.block(t + ms(12), ms(10), ms(1)), None);
+        assert_eq!(l.block(t + ms(29), ms(10), ms(2)), Some((1, ms(7), ms(2))));
+        assert_eq!(l.block(t + ms(31), ms(10), ms(1)), None);
+        assert_eq!(l.block(t + ms(53), ms(10), ms(13)), None);
+        assert_eq!(l.block(t + ms(68), ms(10), ms(3)), None);
+        let on = (7..1100).find_map(|n| l.block(t + ms(8 + 10 * n), ms(10), ms(1)));
+        assert_eq!(on, Some((2, ms(12), ms(13))));
+    }
 
     /// The sound on its way from one program to the other: every sample, in order, and nothing
     /// that holds it back (`docs/PROGRAMS-PLAN.md`: at most 30 ms).

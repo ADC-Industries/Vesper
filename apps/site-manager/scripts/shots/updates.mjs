@@ -16,7 +16,7 @@ export default async function ({ page, go, reopen, ctl, settle, shot, step }) {
   try {
     await go("devices");
     const row = (name) => page.getByTestId("site-device").filter({ hasText: name });
-    const details = (name) => row(name).getByRole("button", { name: "Details" }).click();
+    const details = (name) => row(name).getByRole("button", { name: /^(Services|Details)$/ }).click();
     await row("Booth A").getByRole("button", { name: "Update", exact: true }).waitFor({ timeout: 5000 });
     await details("Booth A");
     await settle(400);

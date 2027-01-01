@@ -45,6 +45,6 @@ deskInput?: number,
  */
 sends: CantorVoiceSends, 
 /**
- * The phones, archived ones too.
+ * The site's phones, archived ones too.
  */
 devices: Array<CantorVoiceDevice>, };

@@ -21,6 +21,14 @@
 //! `send` never blocks: the library takes the frame into a one-slot mailbox and converts and
 //! encodes it on its own thread (the newest frame wins).
 //!
+//! # On a site
+//!
+//! What is sent and received carries the site membership of the machine's IDN Node once that
+//! is known ([`use_node`]): IDN devices of the site exchange it encrypted and take nothing else,
+//! NDI devices get it as they always did. Until then, and on a machine without a Node, nothing
+//! is encrypted. Sources and receivers opened before go over to it by themselves (a moment's
+//! interruption, [`site_turn`]).
+//!
 //! # Lip sync: one media timeline for video and audio
 //!
 //! The library's rule is that **the same media moment gets the same timecode on video and
@@ -58,7 +66,10 @@ use idn_open_protocol::api::{
 };
 use idn_open_protocol::color::AlphaMode as WireAlpha;
 use idn_open_protocol::discovery::{Browser, BrowserConfig};
+use idn_open_protocol::ext::Departure;
 use idn_open_protocol::input::{ConnectionState, Input, InputConfig, InputEvent, InputStats};
+use idn_open_protocol::node::Node;
+use idn_open_protocol::secure::SecureConfig;
 
 use crate::recv::{FOURCC_RGBA, FOURCC_RGBX, Received, ReceivedAudio, ReceivedFrame, source_part};
 use crate::{AudioSink, Frame, FrameRate, FrameSink};
@@ -68,6 +79,43 @@ pub const LIBRARY_VERSION: &str = idn_open_protocol::VERSION;
 
 /// Human-readable name of the backend, with the required trademark wording.
 pub const LABEL: &str = "IDN Open Protocol (compatible with NDI®)";
+
+/// The machine's Node whose site membership this process uses.
+static NODE: Mutex<Option<Arc<Node>>> = Mutex::new(None);
+/// How often [`NODE`] became another one.
+static TURN: AtomicU64 = AtomicU64::new(0);
+
+/// From now on what this process sends and receives carries the site membership of the
+/// machine's IDN Node. The connection is kept and comes back by itself after the Node started
+/// again; `node` takes its place only if that one is gone, at another endpoint.
+pub fn use_node(node: &Arc<Node>) {
+    let mut kept = NODE.lock().unwrap_or_else(|e| e.into_inner());
+    if (kept.as_ref()).is_some_and(|k| k.is_up() || k.endpoint() == node.endpoint()) {
+        return;
+    }
+    *kept = Some(node.clone());
+    drop(kept);
+    // (Sources still there keep their publisher until they go over.)
+    PUBLISHERS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    TURN.fetch_add(1, Ordering::Release);
+}
+
+/// Whether the Node given to [`use_node`] answers.
+pub fn node_is_up() -> bool {
+    let kept = NODE.lock().unwrap_or_else(|e| e.into_inner());
+    kept.as_ref().is_some_and(|n| n.is_up())
+}
+
+/// Changes when what is sent and received is to be opened anew, with [`site`].
+pub fn site_turn() -> u64 {
+    TURN.load(Ordering::Acquire)
+}
+
+/// The machine's site membership (`None`: no Node known, nothing is encrypted).
+pub fn site() -> Option<SecureConfig> {
+    let kept = NODE.lock().unwrap_or_else(|e| e.into_inner());
+    kept.as_ref().map(|n| n.secure_config())
+}
 
 /// One publisher per group list, shared by every sink of the process (the library announces
 /// all outputs of a publisher in the same groups).
@@ -90,6 +138,11 @@ fn publisher(groups: &[String]) -> Result<Publisher> {
     }
     let p = Publisher::new(PublisherConfig {
         groups: key.clone(),
+        // Both as without a site: receivers that don't know its Discovery Server find the
+        // sources too, and under the name they were given before.
+        mdns: Some(true),
+        host_name: Some(idn_open_protocol::discovery::hostname()),
+        secure: site(),
         ..Default::default()
     })
     .context("IDN Open Protocol: cannot start announcing sources")?;
@@ -329,6 +382,8 @@ const RETRY_MAX: Duration = Duration::from_secs(5);
 pub struct IdnSink {
     config: IdnSenderConfig,
     publisher: Publisher,
+    /// The [`site_turn`] the publisher is of.
+    turn: u64,
     out: Option<Arc<Output>>,
     label: String,
     /// Pixel buffers handed to the library; reused once it lets go of them.
@@ -353,6 +408,7 @@ pub struct IdnSink {
 impl IdnSink {
     /// Creates and announces the source.
     pub fn new(config: IdnSenderConfig) -> Result<Self> {
+        let turn = site_turn();
         let publisher = if config.private {
             private_publisher()?
         } else {
@@ -361,6 +417,7 @@ impl IdnSink {
         let mut sink = IdnSink {
             label: format!("IDN: {}", config.name),
             publisher,
+            turn,
             out: None,
             pool: Vec::new(),
             last: None,
@@ -422,8 +479,9 @@ impl IdnSink {
 
     /// Stops the running source (its counters carry over). The audio route lets go of it
     /// first, and an audio send still holding it is waited for (briefly), so the old source
-    /// is gone before a new one with the same name starts.
-    fn stop(&mut self) {
+    /// is gone before a new one with the same name starts. `told`: what its receivers are told
+    /// (`None`: that it is gone, or that this process is [`back_soon`]).
+    fn stop(&mut self, told: Option<Departure>) {
         let Some(old) = self.out.take() else { return };
         *self.audio.out.lock().unwrap_or_else(|e| e.into_inner()) = Weak::new();
         let deadline = Instant::now() + Duration::from_millis(100);
@@ -434,10 +492,11 @@ impl IdnSink {
         self.stats_base.submitted += s.submitted;
         self.stats_base.replaced += s.replaced;
         self.stats_base.repeated += s.repeated;
-        if BACK_SOON.load(Ordering::Relaxed)
+        let restart = || Departure::Restart { retry_ms: 500 };
+        if let Some(told) = told.or_else(|| BACK_SOON.load(Ordering::Relaxed).then(restart))
             && let Some(old) = Arc::into_inner(old)
         {
-            old.close(idn_open_protocol::ext::Departure::Restart { retry_ms: 500 });
+            old.close(told);
         }
     }
 
@@ -528,7 +587,7 @@ impl IdnSink {
 
 impl Drop for IdnSink {
     fn drop(&mut self) {
-        self.stop();
+        self.stop(None);
     }
 }
 
@@ -550,8 +609,20 @@ impl FrameSink for IdnSink {
                 frame.frame_rate.num,
                 frame.frame_rate.den
             );
-            self.stop();
+            self.stop(None);
             self.restarts += 1;
+            self.retry_at = None;
+        }
+        let turn = site_turn();
+        if !self.config.private && self.turn != turn {
+            self.publisher = publisher(&self.config.groups)?;
+            self.turn = turn;
+            log::info!(
+                "IDN source {:?}: with the site's identity",
+                self.config.name
+            );
+            // (Its receivers look for it where it was.)
+            self.stop(Some(Departure::Config { retry_ms: 200 }));
             self.retry_at = None;
         }
         if self.out.is_none() {
@@ -675,6 +746,7 @@ impl IdnReceiver {
         cfg.receiver_name = "output crate receiver".into();
         cfg.rgba = Some(WireAlpha::Straight);
         cfg.queue = 64;
+        cfg.secure = site();
         let input = Input::open(cfg).with_context(|| format!("IDN input for {source:?}"))?;
         Ok(IdnReceiver {
             input,

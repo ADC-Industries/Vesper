@@ -3,4 +3,4 @@
 /**
  * What happens to a phone when its expiry date passes.
  */
-export type CantorVoiceExpiry = "archive" | "delete";
+export type PhoneExpiry = "archive" | "delete";

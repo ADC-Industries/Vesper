@@ -15,8 +15,9 @@
 // - SITE_MANAGER_SHOTS_ONLY=pages,updates: only those areas.
 // - Every area default-exports `async (ctx) => {}` and starts on Devices, in the server machine's
 //   own browser. `ctx`: `page` (Playwright), `w`, `h`, `stub`, `ctl(area, body)` (the stub's
-//   controls), `shot(name)`, `shotOf(page, name)`, `settle(ms)`, `step(label, fn)`, `go(id)` (a page of the left
-//   navigation) and `reopen(id)` (loads the app again on that page).
+//   controls), `shot(name)`, `shotOf(page, name)`, `watch(page)` (whose picture a failed step
+//   takes), `settle(ms)`, `step(label, fn)`, `go(id)` (a page of the left navigation) and
+//   `reopen(id)` (loads the app again on that page).
 // - A step that fails prints a "shots: " line (the checks count them) and the run goes on.
 
 import { execSync } from "node:child_process";
@@ -87,7 +88,7 @@ const reopen = async (id) => {
 await ctl("site", { local: true });
 await reopen("devices");
 const { default: run } = await import(pathToFileURL(join(ROOT, "scripts/shots", `${area}.mjs`)).href);
-await run({ page, w, h, stub, ctl, shot: (n) => shot(page, n), shotOf: shot, settle, step, go, reopen });
+await run({ page, w, h, stub, ctl, shot: (n) => shot(page, n), shotOf: shot, settle, step, go, reopen, watch });
 await browser.close();
 await stub.close();
 await finish();

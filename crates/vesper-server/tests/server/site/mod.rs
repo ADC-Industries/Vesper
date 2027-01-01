@@ -18,7 +18,7 @@
 //!
 //! Paired clients' site keys across several Vesper servers of one site, joining another
 //! server's site and leaving it: [`keys`]. The site's server marking its Vesper boxes pairing
-//! relays: [`relays`]. Mosaic's display boxes and channels against fake Vesper Mosaic Display boxes:
+//! relays: [`relays`]. Mosaic's display boxes and channels against fake Vesper Mosaic boxes:
 //! [`mosaic`]. How the server has the machine's IDN Node (`SiteStatus.idnNode`): [`idn_node`].
 //! IDN's network checks (`GET /api/v1/diagnostics/idn`) and who may run them: [`idn_doctor`].
 //! The site's name and who may set it: [`naming`]. PCs, codes with a role, the set-up flag,
@@ -29,7 +29,8 @@
 //! local proxy, HTTP and WebSocket over it, a dropped link, a removed PC): [`link_pcs`]. The IDN
 //! stream class each of a PC's proxied connections is opened in: [`link_classes`]. Cloud backup
 //! (the Site Manager's, through Vesper's admin-only layer; a folder remote): [`cloud_backup`]. The media library kept in the
-//! cloud: [`cloud_library`].
+//! cloud: [`cloud_library`]. The site's identity on the network video that is sent and received:
+//! [`site_video`].
 
 mod access;
 mod admin_status;
@@ -52,6 +53,7 @@ mod off_site_join;
 mod off_site_launcher;
 mod relays;
 mod remote_access;
+mod site_video;
 
 use crate::common::*;
 use idn_open_protocol::trust::{DeviceRole, Enrollment, EnrollmentConfig, TrustState};

@@ -15,7 +15,7 @@
 #
 # One release line per product on one repository, told apart by the tag's prefix:
 # server-v<version>, oriel-v<version>, site-manager-v<version> (Vesper Site Manager),
-# transept-v<version> (Vesper Transept, the livestream switcher app), cantor-v<version> (Vesper Cantor | Live, the live sound desk app), launcher-v<version>, mosaic-display-v<version> (Vesper Mosaic Display, the
+# transept-v<version> (Vesper Transept, the livestream switcher app), cantor-v<version> (Vesper Cantor | Live, the live sound desk app), launcher-v<version>, mosaic-display-v<version> (Vesper Mosaic, the
 # display box program: a .deb and a Windows installer). (The idn-node-v
 # line of earlier releases is retired: the server hosts the machine's IDN Node since 0.2.0.)
 #
@@ -100,7 +100,7 @@ newest_deb() {
 case "$product" in
   server) name="Vesper"; want="$(cargo_version vesper-server)" ;;
   launcher) name="Vesper Launcher"; want="$(cargo_version vesper-launcher)" ;;
-  mosaic-display) name="Vesper Mosaic Display"; want="$(cargo_version vesper-mosaic-display)" ;;
+  mosaic-display) name="Vesper Mosaic"; want="$(cargo_version vesper-mosaic-display)" ;;
   oriel) name="Vesper Oriel"; want="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/oriel/src-tauri/tauri.conf.json" | head -n1)" ;;
   site-manager) name="Vesper Site Manager"; want="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/site-manager/src-tauri/tauri.conf.json" | head -n1)" ;;
   transept) name="Vesper Transept"; want="$(sed -n 's/^  "version": "\(.*\)",/\1/p' "$root/apps/transept/src-tauri/tauri.conf.json" | head -n1)" ;;

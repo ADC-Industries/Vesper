@@ -5,7 +5,7 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
-/// Vesper Mosaic Display: shows the site's sources on this display box's screens.
+/// Vesper Mosaic: shows the site's sources on this display box's screens.
 #[derive(Debug, Parser)]
 #[command(name = "vesper-mosaic-display", version)]
 pub struct Cli {

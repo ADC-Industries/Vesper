@@ -146,7 +146,7 @@ pub const LINK_CODEX_SERVICE: &str = "vesper.codex";
 /// `idn_library::stream::SERVICE`, served by the site's Site Manager): to machines tagged
 /// [`LINK_MACHINE_TAG`] only. The library is the Codex's ([`crate::LinkLibrary`]).
 pub const LINK_LIBRARY_SERVICE: &str = "site.library";
-/// The link service of a Vesper Mosaic Display box (its Node's service, opened by the site's
+/// The link service of a Vesper Mosaic box (its Node's service, opened by the site's
 /// server): the box's API (`protocol::mosaic_box`) as HTTP/1.1 on the stream.
 pub const LINK_MOSAIC_SERVICE: &str = "vesper.mosaic";
 /// The link's WebSocket port on the site's server (IDN's HTTP port: `/idn/link`).

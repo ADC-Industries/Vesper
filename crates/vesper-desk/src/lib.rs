@@ -99,6 +99,7 @@ pub mod live;
 pub mod markers;
 pub mod meters;
 pub mod monitor;
+pub mod packs;
 pub mod recordings;
 pub mod routing;
 pub mod serve;
@@ -124,7 +125,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 pub use host::{
-    Alone, Discovery, Host, LibraryItem, PhoneSite, ProgramSound, SiteToken, SoundBlock, VoiceAdmin,
+    Alone, Discovery, Host, LibraryItem, ProgramSound, SitePhone, SiteToken, SoundBlock, VoiceAdmin,
 };
 pub use vesper_core::cantor::{CANTOR_BUNDLE, CANTOR_DESK_DIR as DESK_DIR};
 use vesper_core::cantor::{CANTOR_KEY, cantor_desk_file};
@@ -182,6 +183,9 @@ struct Doc {
     /// The aux buses (from 1) that are wedges.
     #[serde(default)]
     wedges: Vec<u16>,
+    /// The aux buses (from 1) that feed in-ear packs ([`packs`]).
+    #[serde(default)]
+    packs: Vec<u16>,
     /// The talkback channel, the phones' meters and the headphone bus's patch were set up
     /// (once, on a new desk).
     #[serde(default)]
@@ -319,11 +323,12 @@ pub struct Cantor {
     /// Held while the phones' allow list is read and pushed to IDN Voice, so two pushes never
     /// cross ([`Cantor::voice_sync`]).
     voice_sync: Mutex<()>,
-    /// When a push of the phones' allow list to IDN Voice last failed (`None`: none waiting;
-    /// [`Cantor::voice_retry`]). Taken after `voice_sync`.
-    voice_resync: Mutex<Option<Instant>>,
-    /// Wrong pairing codes per address ([`Cantor::voice_enrol`]).
-    voice_tries: Mutex<voice::Tries>,
+    /// The phones' allow list as IDN Voice has it. Taken after `voice_sync`.
+    voice_pushed: Mutex<voice::Pushed>,
+    /// The site's phones as last followed ([`Cantor::voice_follow`]).
+    voice_known: Mutex<Option<Vec<SitePhone>>>,
+    /// The devices that have the mix page open, and how many times ([`packs`]).
+    mix_pages: Mutex<BTreeMap<String, usize>>,
     /// Which in-ear mixes Talk reaches ([`Cantor::talk_reach`]).
     talk_to: Mutex<voice::TalkTo>,
     /// The machine's IDN Node the desk last started with (its membership when Cantor has
@@ -398,8 +403,9 @@ impl Cantor {
             }),
             phones: Arc::new(Phones::default()),
             voice_sync: Mutex::new(()),
-            voice_resync: Mutex::new(None),
-            voice_tries: Mutex::new(voice::Tries::default()),
+            voice_pushed: Mutex::default(),
+            voice_known: Mutex::default(),
+            mix_pages: Mutex::default(),
             talk_to: Mutex::new(voice::TalkTo::default()),
             node: Mutex::new(None),
             last: Mutex::new(Weak::new()),
@@ -888,6 +894,19 @@ impl Cantor {
                 self.update_doc(|d| {
                     let changed = d.wedges != w;
                     d.wedges = w;
+                    changed
+                })?;
+                return Ok(());
+            }
+            commands::PACKS => {
+                let p = commands::packs(&c.body)?;
+                self.update_doc(|d| {
+                    let changed = d.packs != p;
+                    // (One marked again later is given anew: nobody has it unasked.)
+                    for g in d.voice.phones.values_mut() {
+                        g.packs.retain(|b| p.contains(b));
+                    }
+                    d.packs = p;
                     changed
                 })?;
                 return Ok(());
@@ -1427,6 +1446,7 @@ fn status_of(inner: &Inner) -> CantorStatus {
         snapshot_fades: inner.doc.snapshot_fades.clone(),
         vesper_input: CANTOR_VESPER_INPUT as u16,
         wedges: inner.doc.wedges.clone(),
+        packs: inner.doc.packs.clone(),
         talkback_input: CANTOR_TALKBACK_INPUT as u16,
         talker: inner.talker,
         layers: inner.doc.layers.clone(),
@@ -1590,7 +1610,7 @@ fn shut(desk: Option<Arc<Desk>>) -> bool {
 fn watch(me: &Weak<Cantor>, desk: &Weak<Desk>, phones: &Phones) {
     let gap = Duration::from_millis(1000 / u64::from(CANTOR_EVENTS_PER_SECOND.max(1)));
     let mut after = 0;
-    let mut looked = None;
+    let mut looked = alerts::Looked::default();
     loop {
         let Some(d) = desk.upgrade() else { return };
         if d.stop.load(Ordering::Relaxed) {
@@ -1628,6 +1648,9 @@ fn watch(me: &Weak<Cantor>, desk: &Weak<Desk>, phones: &Phones) {
 /// Feeds Vesper's program sound into the desk (a thread per desk), left and right on
 /// [`CANTOR_VESPER_INPUT`] and the next.
 fn feed_vesper(desk: &Weak<Desk>, mut sound: Box<dyn ProgramSound>) {
+    // (The desk plays a block that comes later than they usually do only in part.)
+    let given = idn_common::rt::sound_thread(idn_common::rt::Ask::MayWait);
+    tracing::info!("Vesper's sound to the desk: ahead of other work: {given}");
     let mut warned = false;
     let mut b = SoundBlock::default();
     loop {

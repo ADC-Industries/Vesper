@@ -5,7 +5,8 @@
 # Administrators and is readable and writable only by SYSTEM and Administrators; what another
 # user put there before (Users may create folders under ProgramData) is never loaded.
 # -Secure makes the state folder so (the installer runs it before it writes launcher.json).
-# -Stop ends the Launcher, the tray icons and the IDN programs in this folder's idn-node\ (which
+# -Stop ends the Launcher, the tray icons, Vesper Camera's program (camera\idn-display.exe; the
+# tray starts it again) and the IDN programs in this folder's idn-node\ (which
 # only an earlier version installed: 0.2.0 and later bundle no IDN Node; an upgrade replaces the
 # Launcher's files and leaves that folder as it is) and disables the task, noting which
 # signed-in users ran a tray (it waits up to 30 s for them to exit and exits 1 when one
@@ -217,7 +218,7 @@ function Stop-Launcher {
     # Stop-Process returns before a process has exited and Windows has let go of its files:
     # waited for, up to 30 s, or the installer can't replace them (and a silent install would
     # skip them and keep the old ones).
-    $launcherPrograms = @('vesper-launcher.exe', 'vesper-launcher-tray.exe')
+    $launcherPrograms = @('vesper-launcher.exe', 'vesper-launcher-tray.exe', 'idn-display.exe')
     $idnPrograms = @('idn-session.exe', 'idn.exe', 'idn-display.exe', 'idn-node.exe')
     $deadline = (Get-Date).AddSeconds(30)
     while ($true) {

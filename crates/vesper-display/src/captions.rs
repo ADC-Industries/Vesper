@@ -159,7 +159,8 @@ pub struct Hub {
     previous: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// Held across a save's write and its apply: two saves never cross.
     saving: Mutex<()>,
-    network: Mutex<Option<idn_open_protocol::text::TextSource>>,
+    /// With the `output::idn::site_turn` it was opened in.
+    network: Mutex<Option<(u64, idn_open_protocol::text::TextSource)>>,
     shared: std::sync::OnceLock<Weak<DisplaySide>>,
     /// Told when the lines, the status or the configuration changed.
     pub changed: Knock,
@@ -372,12 +373,7 @@ impl Hub {
         }
         let mut network = lock(&self.network);
         if cfg.enabled && cfg.network {
-            if network.is_none() {
-                match output::idn::text_source(NETWORK_NAME) {
-                    Ok(s) => *network = Some(s),
-                    Err(e) => tracing::warn!("captions: not sent on the network: {e:#}"),
-                }
-            }
+            open_source(&mut network);
         } else {
             *network = None;
         }
@@ -469,7 +465,11 @@ impl Hub {
         {
             sh.lent.caption(&text);
         }
-        if let Some(net) = lock(&self.network).as_ref() {
+        let mut network = lock(&self.network);
+        if network.is_some() {
+            open_source(&mut network);
+        }
+        if let Some((_, net)) = network.as_ref() {
             let lang = lock(&self.config).language.clone();
             net.send_caption(&idn_open_protocol::text::CaptionLine {
                 line: number,
@@ -1080,6 +1080,20 @@ fn no_gpu_note(device: &idn_captions::GpuDevice) -> String {
 /// Whether whisper's device (`Engine::device`: the GPU's name, or "CPU (N threads)") is a GPU.
 fn is_gpu(device: &str) -> bool {
     !device.starts_with("CPU")
+}
+
+/// The network's caption source is there, with the site's identity once that is known.
+fn open_source(network: &mut Option<(u64, idn_open_protocol::text::TextSource)>) {
+    let turn = output::idn::site_turn();
+    if network.as_ref().is_some_and(|(t, _)| *t == turn) {
+        return;
+    }
+    // (The old one first: they have one name.)
+    *network = None;
+    match output::idn::text_source(NETWORK_NAME) {
+        Ok(s) => *network = Some((turn, s)),
+        Err(e) => tracing::warn!("captions: not sent on the network: {e:#}"),
+    }
 }
 
 #[cfg(test)]

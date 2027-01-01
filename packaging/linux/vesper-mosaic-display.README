@@ -1,4 +1,4 @@
-Vesper Mosaic Display: the program on a Mosaic display box.
+Vesper Mosaic: the program on a Mosaic display box.
 
 It shows the site's sources (IDN Open Protocol, compatible with NDI(R)) full screen on the
 box's displays with kernel mode setting (no desktop), and is managed by the site's Vesper

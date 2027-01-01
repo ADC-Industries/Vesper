@@ -428,6 +428,8 @@ fn reopen(device: &str, cfg: &EngineConfig) -> Receiver<anyhow::Result<SoundCard
 }
 
 fn run(cfg: EngineConfig, sh: Arc<Shared>, rx: Receiver<Cmd>) {
+    // Every output, the desk and the stream wait for its blocks.
+    crate::sound_thread();
     let ch = sh.channels;
     let period = cfg.period.clamp(64, 4096);
     let mut mixer = Mixer::new(ch);

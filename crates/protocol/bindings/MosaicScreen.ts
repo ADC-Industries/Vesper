@@ -61,11 +61,11 @@ wall?: string,
  */
 sync?: MosaicSync, 
 /**
- * A display is plugged in (absent: the box doesn't say; Vesper Mosaic Display does).
+ * A display is plugged in (absent: the box doesn't say; Vesper Mosaic does).
  */
 connected?: boolean, 
 /**
- * The display's modes, largest first (Vesper Mosaic Display; empty: not known).
+ * The display's modes, largest first (Vesper Mosaic; empty: not known).
  */
 modes?: Array<DisplayMode>, 
 /**
@@ -85,11 +85,11 @@ currentMode?: DisplayMode,
  */
 waiting?: boolean, 
 /**
- * Its display's power (a Vesper Mosaic Display box that switches displays off; absent:
+ * Its display's power (a Vesper Mosaic box that switches displays off; absent:
  * the box can't).
  */
 power?: MosaicScreenPower, 
 /**
- * Its fallback slideshow (Vesper Mosaic Display boxes; absent: a display-service box).
+ * Its fallback slideshow (Vesper Mosaic boxes; absent: a display-service box).
  */
 slideshow?: MosaicSlideshow, };

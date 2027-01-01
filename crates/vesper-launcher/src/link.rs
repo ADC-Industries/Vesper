@@ -10,7 +10,7 @@
 //! - **The local proxy** on `127.0.0.1:<any port>` carries each connection an app opens to
 //!   the server's Vesper API over the link (HTTP and WebSocket alike); the apps learn its
 //!   address from `GET /launcher/v1/link` ([`protocol::LauncherLink`]).
-//! - **One Node per machine:** on a machine with a Vesper server or Vesper Mosaic Display
+//! - **One Node per machine:** on a machine with a Vesper server or Vesper Mosaic
 //!   installed, that program hosts the machine's IDN Node, with the link and its local API
 //!   (`vesper_idn_host`, "The machine's link"). The Launcher then starts no Node of its own
 //!   (a second one would run a second site clock and listener): it joins with the token
@@ -156,7 +156,7 @@ impl Launcher {
     }
 
     /// The machine's Node another Vesper program installed here hosts (a Vesper server, else
-    /// Vesper Mosaic Display): that program's name and the Node's local API, the token read
+    /// Vesper Mosaic): that program's name and the Node's local API, the token read
     /// from that program's Node folder. `None`: none here, the Launcher hosts the link's Node
     /// itself.
     pub(crate) fn machine_node_api(&self) -> Option<(&'static str, std::io::Result<LocalApi>)> {
@@ -164,7 +164,7 @@ impl Launcher {
         let (name, data) = if self.product_installed(protocol::PRODUCT_ID) {
             ("the Vesper server", sys.server_data_dir.clone())
         } else if self.product_installed(crate::mosaic_display::PRODUCT_ID) {
-            ("Vesper Mosaic Display", sys.mosaic_display_state.clone())
+            ("Vesper Mosaic", sys.mosaic_display_state.clone())
         } else {
             return None;
         };
@@ -184,13 +184,8 @@ impl Launcher {
         let (name, server_id) = site
             .as_ref()
             .map(|s| {
-                let name = if s.site_name.is_empty() {
-                    s.server_name.clone()
-                } else {
-                    s.site_name.clone()
-                };
                 (
-                    Some(name),
+                    Some(s.shown_name().to_string()),
                     Some(s.server_id.clone()).filter(|i| !i.is_empty()),
                 )
             })

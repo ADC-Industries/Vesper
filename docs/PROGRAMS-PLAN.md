@@ -11,9 +11,9 @@ One binary, `vesper`, one package, one installer, one service. What a process is
 |---|---|---|
 | **starter** (`vesper`, the service's main process) | nothing but the others' processes: starts them, restarts them, stops them in order | the service manager restarts it all |
 | **node** | IDN's Node: the machine's key, its site membership, the link, the site clock | what runs keeps running; no new IDN connection until it is back |
-| **control** | the API every app talks to, what is live, the Codex, users and pairing, the IDN Site Manager | the apps lose control; sound, stream and screens go on |
+| **control** | the API every app talks to, what is live, the Codex, users and pairing, the site's phones, the IDN Site Manager | the apps lose control; sound, stream and screens go on |
 | **display** | rendering, videos, Vesper's own sound, outputs and displays | slides and their sound; every app stays connected |
-| **desk** | Cantor's engine (`idn_mixer`), its files, its phones | the room's and the stream's sound |
+| **desk** | Cantor's engine (`idn_mixer`), its files, what it gives the site's phones (mixes, mute) | the room's and the stream's sound |
 | **switcher** | Transept's engine (`idn_switcher`), streams, recordings, also those of a screen; it runs with Transept off too | the streams and recordings, for a second or so |
 
 The starter is separate from control because a service manager ends a service's other processes
@@ -80,8 +80,11 @@ The Site Manager stays in control.
 - A desk that crashed comes back with its settings; talk and solo are off; a recording that ran is
   started again as a new one of the same channels, and people are told; a soundcheck, the player and
   exports are said as stopped.
-- With control gone, the desk mixes on. The phones' in-ear mixes keep playing; changing them
-  waits for control.
+- With control gone, the desk mixes on. The phones' in-ear mixes keep playing; changing them,
+  and the in-ear packs a browser sets, waits for control.
+- The phones are the site's, in control: without the desk they pair, are renamed, archived and
+  removed as ever, and a phone's session says there is no mix now. The desk hears of them with the
+  rest of what control tells it.
 
 ## Display, switcher
 

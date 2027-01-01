@@ -24,6 +24,9 @@
 //! | `GET  /launcher/v1/setup` | `SetupView`: first run, roles (chosen, offered), joining the site |
 //! | `PUT  /launcher/v1/setup` | `{roles?, done?, machineName?}` → `SetupView` (`machineName`: the name for this PC, 1 to 60 characters; `null`: the host name again) |
 //! | `GET  /launcher/v1/settings`, `PUT …` | `Settings` `{autoRestart, updates: ask\|nightly\|asSoon, trayAtLogin, releaseChannel?: stable\|beta}`; `PUT` takes the ones to change ([`crate::settings`]) |
+//! | `GET  /launcher/v1/camera` | `CameraView`: Vesper Camera ([`crate::camera`]): the switch, what it shows, the pictures to choose from, how it stands and why not; for the tray app what to run (`run` `{source, node?, device?}`, `keep`) |
+//! | `PUT  /launcher/v1/camera` | `{on?, picture?: id}` → `CameraView`; `409` a picture that isn't in the list, or a PC that can't have the camera |
+//! | `POST /launcher/v1/camera/run` | `{state: off\|starting\|running\|stopped\|missing, lines?}` → `204`: how the tray app's camera program goes (programs only, not a web page) |
 //! | `POST /launcher/v1/check` | check for updates now (the site's channel; GitHub without a church server) → `CheckView` `{at, source, problem?, found}`; `429 tooSoon` (with `last`) within a minute of the last |
 //! | `GET  /launcher/v1/pairing-code` | `SitePairingCode` `{code, role, kind, expiresInSeconds}`: a code for the next PC to join this site with, from the Vesper server on this PC (which answers it to its own machine only); `409` without a server here |
 //! | `GET /launcher/v1/services` | `ServerServices`: what the Vesper server on this PC does, each service on or off (its `GET /api/v1/server/services`). `404` without a server here (the overview's `adminUrl` says whether there is one), `503` while it doesn't answer |
@@ -34,12 +37,12 @@
 //! | `DELETE /launcher/v1/setup/join` | take a waiting join back, or leave the site (as `POST /launcher/v1/leave`) → `SetupView` |
 //! | `GET  /launcher/v1/site` | `LauncherSiteInfo` `{siteId, siteName, serverName, serverId, server, address, pcId, role?, launcherKey, appKeys: [{app, keyId}], joinedAt, lastReached?}`: the site this machine is in, as the Launcher holds it (key ids only, never the keys); `404 notFound` when it isn't in one |
 //! | `GET  /launcher/v1/link` | `LauncherLink` `{proxy?, enrolled, connected, transport?, address?, error?, site?, serverId?, pairAgain}`: the PC's link to its site over IDN's link and the apps' local proxy (`proxy`: `http://127.0.0.1:5559`, or any free port when taken; the server's API over the link, HTTP and WebSocket); no `proxy` while there is no link; `pairAgain`: paired before the link existed |
-//! | `POST /launcher/v1/leave` | `{}` → `LauncherLeft` `{siteName?, serverTold, problem?, stopped}`: leave the site (`vesper-launcher leave`): the site's server is told with the Launcher key (`DELETE /api/v1/updates/launchers/{machineId}`: the PC's row and its keys go there), the keys are forgotten here (`site.json`: the Launcher key and the app keys held), and what needs a site stops (the display box role's Vesper Mosaic Display, set up again once the machine joins a site); a waiting join is taken back. Not told (the server unreachable), it still leaves here: `problem` says so |
+//! | `POST /launcher/v1/leave` | `{}` → `LauncherLeft` `{siteName?, serverTold, problem?, stopped}`: leave the site (`vesper-launcher leave`): the site's server is told with the Launcher key (`DELETE /api/v1/updates/launchers/{machineId}`: the PC's row and its keys go there), the keys are forgotten here (`site.json`: the Launcher key and the app keys held), and what needs a site stops (the display box role's Vesper Mosaic, set up again once the machine joins a site); a waiting join is taken back. Not told (the server unreachable), it still leaves here: `problem` says so |
 //! | `GET  /launcher/v1/app-key/{app}` | `AppKeyHandoff` `{app, siteId, siteName, serverId, baseUrl, pcId, key: {token, keyId}}`: the PC's key for `app` (`oriel`, `site-manager`, `transept`, `cantor`) the Launcher holds, for that app on this PC. None held yet (the app is newer than the join): made now, as `…/reissue` makes it. `404 notFound` for another app, or when this PC isn't in a site or is a display box; `409`, `503` as `…/reissue` when one had to be made |
 //! | `POST /launcher/v1/app-key/{app}/reissue` | `{}` → `AppKeyHandoff`: a new key for `app` from the site's server (the one before is revoked), stored and handed over; `404` as above, `409 conflict` refused (the PC was removed: join again), `503 unavailable` the site's server can't be reached or can't make one now |
 //! | `POST /launcher/v1/products/{product}/start`, `…/stop` | Launch, Stop (body `{}`) → `204` |
 //! | `POST /launcher/v1/products/{product}/opened` | `{problem?}` → `204`: how the tray app's Open of an app went (programs only, not a web page) |
-//! | `POST /launcher/v1/products/{product}/uninstall` | `{}` → `202 {}`: uninstall it and stop managing it (the Vesper server, Oriel, Vesper Site Manager, Transept, Cantor \| Live, Vesper Mosaic Display); it runs after the answer, the run's progress shows how it goes. `404` unknown product, `409` not installed or not one the Launcher uninstalls, `403` the Vesper server (`vesper`) from anything but a program on this PC itself |
+//! | `POST /launcher/v1/products/{product}/uninstall` | `{}` → `202 {}`: uninstall it and stop managing it (the Vesper server, Oriel, Vesper Site Manager, Transept, Cantor \| Live, Vesper Mosaic); it runs after the answer, the run's progress shows how it goes. `404` unknown product, `409` not installed or not one the Launcher uninstalls, `403` the Vesper server (`vesper`) from anything but a program on this PC itself |
 //! | `POST /launcher/v1/products/{product}/install-now` | `{confirm?}` → `202 RunView`: an app the server here goes without (`run.missing`) installed at once, not at night; it runs after the answer, `run.missing[].installing` and the run's progress show how it goes, and a failure is said in its `note` (the night's try stays). `409 confirm` while a service, a recording, a stream or live captions are on at the server on this PC, without `confirm: true`; `404` not such an app, `409` not waiting to be installed |
 //! | `GET  /launcher/v1/status` | `LauncherReport`: products, versions, states, health |
 //! | `POST /launcher/v1/actions` | `LauncherAction` (update: from the store, else downloaded from the site's channel, else from GitHub; rollback; install: "Add app") → `UpdateOutcome`; an update or rollback `403 managedBySite` when the site turned "Local control of updates" off, unless the site's server on this PC passes on an admin's action ([`SITE_ACTION_HEADER`]) |
@@ -109,6 +112,8 @@ pub fn router(l: Arc<Launcher>) -> Router {
         .route("/launcher/v1/link", get(link))
         .route("/launcher/v1/leave", post(leave_site))
         .route("/launcher/v1/settings", get(settings).put(set_settings))
+        .route("/launcher/v1/camera", get(camera).put(set_camera))
+        .route("/launcher/v1/camera/run", post(camera_run))
         .route("/launcher/v1/check", post(check))
         .route("/launcher/v1/pairing-code", get(pairing_code))
         .route("/launcher/v1/site-join-code", post(site_join_code))
@@ -425,6 +430,40 @@ async fn set_settings(State(l): State<Arc<Launcher>>, body: Bytes) -> Response {
             axum::Json(s).into_response()
         }
         Err(e) => launcher_error(e),
+    }
+}
+
+/// Vesper Camera, for the window and the tray app.
+async fn camera(State(l): State<Arc<Launcher>>) -> Response {
+    axum::Json(l.camera_view().await).into_response()
+}
+
+async fn set_camera(State(l): State<Arc<Launcher>>, body: Bytes) -> Response {
+    let c: crate::camera::CameraChange = match serde_json::from_slice(&body) {
+        Ok(c) => c,
+        Err(e) => return error(StatusCode::BAD_REQUEST, "badRequest", &e.to_string()),
+    };
+    match detached(async move { l.set_camera(c).await }).await {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(e) => launcher_error(e),
+    }
+}
+
+/// How the tray app's camera program goes. Not from a web page.
+async fn camera_run(State(l): State<Arc<Launcher>>, headers: HeaderMap, body: Bytes) -> Response {
+    if from_a_browser(&headers) {
+        return error(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "only the tray app says how the camera goes",
+        );
+    }
+    match serde_json::from_slice(&body) {
+        Ok(r) => {
+            l.camera_reported(r);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => error(StatusCode::BAD_REQUEST, "badRequest", &e.to_string()),
     }
 }
 

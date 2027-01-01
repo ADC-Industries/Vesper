@@ -286,6 +286,10 @@ pub struct CantorStatus {
     /// (admins set them, `wedges`).
     #[serde(default)]
     pub wedges: Vec<u16>,
+    /// The aux buses (from 1) that feed in-ear packs: a device of the site may be given one to
+    /// set (operators mark them, `packs`).
+    #[serde(default)]
+    pub packs: Vec<u16>,
     /// The desk input the PC's talkback microphone is fed on ([`CANTOR_TALKBACK_INPUT`]).
     #[serde(default)]
     pub talkback_input: u16,

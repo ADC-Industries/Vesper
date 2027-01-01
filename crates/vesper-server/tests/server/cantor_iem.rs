@@ -14,8 +14,9 @@
 //! the receiver's output, for each desk block size and transport (the in-ear flow has no
 //! latency modes of its own: IDN Voice's modes are the talkback channel's).
 
-use crate::cantor_voice::{local, paired, session, set_up};
+use crate::cantor_voice::{local, set_up};
 use crate::common::*;
+use crate::phones::{paired, session};
 use futures_util::SinkExt;
 use idn_iem::receiver::{Config as RxConfig, Receiver, Transport, Trust};
 use serde_json::{Value, json};
@@ -89,8 +90,8 @@ async fn settings(addr: SocketAddr) -> Value {
 }
 
 /// A paired phone allowed `mixes`: (its id, its credential).
-async fn phone(addr: SocketAddr, model: &str, mixes: &[&str]) -> (String, String) {
-    let (id, credential) = paired(addr, model).await;
+async fn phone(addr: SocketAddr, mixes: &[&str]) -> (String, String) {
+    let (id, credential) = paired(addr).await;
     let r = local(
         addr,
         "PATCH",
@@ -110,7 +111,7 @@ async fn session_with_desk(addr: SocketAddr, credential: &str) -> Value {
         let r = session(addr, credential).await;
         assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
         let v = r.json();
-        if v["desk"].is_object() {
+        if v["desk"]["receiver"].is_object() {
             return v;
         }
         assert!(Instant::now() < deadline, "no desk in the session: {v}");
@@ -120,7 +121,7 @@ async fn session_with_desk(addr: SocketAddr, credential: &str) -> Value {
 
 /// The session's one desk token (for every mix the phone may use).
 fn iem_token(s: &Value) -> String {
-    s["iemToken"]
+    s["desk"]["iemToken"]
         .as_str()
         .unwrap_or_else(|| panic!("no desk token: {s}"))
         .to_string()
@@ -134,14 +135,21 @@ async fn receiver(
     transport: Transport,
 ) -> Result<Receiver, idn_iem::receiver::Error> {
     let cfg = RxConfig {
-        desk: s["desk"]["address"].as_str().unwrap().to_string(),
+        desk: s["desk"]["receiver"]["address"]
+            .as_str()
+            .unwrap()
+            .to_string(),
         token: token.to_string(),
         mix: mix.map(str::to_string),
         trust: Some(
-            Trust::from_file_bytes(s["desk"]["siteCa"].as_str().unwrap().as_bytes())
-                .expect("the site CA"),
+            Trust::from_file_bytes(s["siteCa"].as_str().unwrap().as_bytes()).expect("the site CA"),
         ),
-        machine: Some(s["desk"]["machine"].as_str().expect("the desk's").into()),
+        machine: Some(
+            s["desk"]["receiver"]["machine"]
+                .as_str()
+                .expect("the desk's")
+                .into(),
+        ),
         transport,
         ..RxConfig::default()
     };
@@ -548,22 +556,22 @@ async fn a_phone_follows_its_mix_and_hears_a_level_change_made_in_cantor() {
         "Click in the drums mix",
     )
     .await;
-    let (_, credential) = phone(addr, "Drummer's phone", &["drums"]).await;
+    let (_, credential) = phone(addr, &["drums"]).await;
     let s = session_with_desk(addr, &credential).await;
     // Where and how: the phones' port, the site CA (its fingerprint the site's), the UDP port.
-    let d = &s["desk"];
+    let d = &s["desk"]["receiver"];
     assert_eq!(
         d["address"],
         format!("127.0.0.1:{}", d["port"].as_u64().unwrap()),
         "{d}"
     );
     assert!(
-        d["siteCa"].as_str().unwrap().contains("BEGIN CERTIFICATE"),
+        s["siteCa"].as_str().unwrap().contains("BEGIN CERTIFICATE"),
         "{d}"
     );
-    assert_eq!(d["siteCaFingerprint"].as_str().unwrap().len(), 64, "{d}");
+    assert_eq!(s["siteCaFingerprint"].as_str().unwrap().len(), 64, "{d}");
     assert_eq!(d["machine"].as_str().unwrap().len(), 64, "{d}");
-    assert_ne!(d["machine"], d["siteCaFingerprint"], "{d}");
+    assert_ne!(d["machine"], s["siteCaFingerprint"], "{d}");
     assert!(d["udpPort"].as_u64().is_some(), "{d}");
 
     let tone = Tone::start(addr).await;
@@ -624,9 +632,9 @@ async fn a_mixs_token_is_refused_another_mix_and_every_other_page() {
     let (_fx, server) = start_iem("cantor-iem-scope").await;
     let addr = server.addr;
     desk_ready(addr, &["Drums", "Keys"]).await;
-    let (_, credential) = phone(addr, "Bass phone", &["drums"]).await;
+    let (_, credential) = phone(addr, &["drums"]).await;
     let s = session_with_desk(addr, &credential).await;
-    let port = s["desk"]["port"].as_u64().unwrap() as u16;
+    let port = s["desk"]["receiver"]["port"].as_u64().unwrap() as u16;
     let drums = iem_token(&s);
 
     // The receiver asking for another mix with it gets the token's own (IDN: "the mix to
@@ -742,9 +750,9 @@ async fn one_token_switches_between_the_phones_mixes_without_reconnecting() {
         "the click in two mixes",
     )
     .await;
-    let (_, credential) = phone(addr, "Singer's phone", &["drums", "keys"]).await;
+    let (_, credential) = phone(addr, &["drums", "keys"]).await;
     let s = session_with_desk(addr, &credential).await;
-    let port = s["desk"]["port"].as_u64().unwrap() as u16;
+    let port = s["desk"]["receiver"]["port"].as_u64().unwrap() as u16;
     let token = iem_token(&s);
     let tone = Tone::start(addr).await;
     tone.set(0.5);
@@ -839,8 +847,8 @@ async fn talk_to_a_phone_is_heard_in_its_mix_only_and_the_mixes_never_change() {
     )
     .await;
     let mixes_before = settings(addr).await["iem_mixes"].clone();
-    let (drummer, cd) = phone(addr, "Drummer's phone", &["drums"]).await;
-    let (_keys, ck) = phone(addr, "Keys phone", &["keys"]).await;
+    let (drummer, cd) = phone(addr, &["drums"]).await;
+    let (_keys, ck) = phone(addr, &["keys"]).await;
     let sd = session_with_desk(addr, &cd).await;
     let sk = session_with_desk(addr, &ck).await;
     let tone = Tone::start(addr).await;
@@ -917,8 +925,8 @@ async fn talk_to_a_phone_with_one_mix_after_two_mixes_reaches_only_that_mix() {
     let (_fx, server) = start_iem("cantor-iem-talk-shorter").await;
     let addr = server.addr;
     desk_ready(addr, &["Drums", "Keys"]).await;
-    let (drummer, cd) = phone(addr, "Drummer's phone", &["drums"]).await;
-    let (keys, ck) = phone(addr, "Keys phone", &["keys"]).await;
+    let (drummer, cd) = phone(addr, &["drums"]).await;
+    let (keys, ck) = phone(addr, &["keys"]).await;
     let sd = session_with_desk(addr, &cd).await;
     let sk = session_with_desk(addr, &ck).await;
     let tone = Tone::start(addr).await;
@@ -1001,9 +1009,9 @@ async fn an_archived_phones_tokens_stop_working() {
         "Click in the drums mix",
     )
     .await;
-    let (id, credential) = phone(addr, "Lent phone", &["drums"]).await;
+    let (id, credential) = phone(addr, &["drums"]).await;
     let s = session_with_desk(addr, &credential).await;
-    let port = s["desk"]["port"].as_u64().unwrap() as u16;
+    let port = s["desk"]["receiver"]["port"].as_u64().unwrap() as u16;
     let token = iem_token(&s);
     let tone = Tone::start(addr).await;
     tone.set(0.5);
@@ -1017,13 +1025,7 @@ async fn an_archived_phones_tokens_stop_working() {
     })
     .await;
 
-    let r = local(
-        addr,
-        "POST",
-        &format!("/api/v1/cantor/voice/devices/{id}/archive"),
-        None,
-    )
-    .await;
+    let r = local(addr, "POST", &format!("/api/v1/phones/{id}/archive"), None).await;
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     let archived = Instant::now();
     // Its token is refused at the port, and its in-ears go quiet.
@@ -1102,9 +1104,9 @@ async fn a_reactivated_phone_gets_fresh_tokens_and_its_old_ones_stay_refused() {
         "Click in the drums mix",
     )
     .await;
-    let (id, credential) = phone(addr, "Lent phone", &["drums"]).await;
+    let (id, credential) = phone(addr, &["drums"]).await;
     let s = session_with_desk(addr, &credential).await;
-    let port = s["desk"]["port"].as_u64().unwrap() as u16;
+    let port = s["desk"]["receiver"]["port"].as_u64().unwrap() as u16;
     let token = iem_token(&s);
     assert_eq!(
         raw_async(port, "GET", "/api/v1/iem", Some(token.clone()), None)
@@ -1112,13 +1114,7 @@ async fn a_reactivated_phone_gets_fresh_tokens_and_its_old_ones_stay_refused() {
             .0,
         200
     );
-    let r = local(
-        addr,
-        "POST",
-        &format!("/api/v1/cantor/voice/devices/{id}/archive"),
-        None,
-    )
-    .await;
+    let r = local(addr, "POST", &format!("/api/v1/phones/{id}/archive"), None).await;
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     let deadline = Instant::now() + Duration::from_secs(15);
     while raw_async(port, "GET", "/api/v1/iem", Some(token.clone()), None)
@@ -1142,7 +1138,7 @@ async fn a_reactivated_phone_gets_fresh_tokens_and_its_old_ones_stay_refused() {
     let r = local(
         addr,
         "POST",
-        &format!("/api/v1/cantor/voice/devices/{id}/reactivate"),
+        &format!("/api/v1/phones/{id}/reactivate"),
         None,
     )
     .await;
@@ -1189,7 +1185,7 @@ async fn measure_in_ear_delay() {
         "Click in the drums mix",
     )
     .await;
-    let (_, credential) = phone(addr, "Measuring phone", &["drums"]).await;
+    let (_, credential) = phone(addr, &["drums"]).await;
     let mut report = Vec::new();
     for block in [32u16, 64, 128, 256] {
         let r = local(

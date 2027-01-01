@@ -581,6 +581,29 @@ async fn the_lan_addresses_alone_are_no_public_address() {
             .starts_with("Set up remote access first"),
         "{e}"
     );
+
+    // One address more (a VPN): nothing starts again. Another address in place of them all
+    // (the router gave the machine a new one): machines are given that one, at once.
+    let site = server.shared.site.clone();
+    tokio::task::spawn_blocking(move || {
+        let urls = || -> Vec<String> {
+            let h = site.handle().expect("the site runs");
+            h.link().expect("with its link").public_urls()
+        };
+        let before = urls();
+        site.lan_hosts_now(vec!["192.0.2.10".into(), "198.51.100.4".into()]);
+        assert_eq!(urls(), before, "nothing started again");
+        site.lan_hosts_now(vec!["192.0.2.77".into()]);
+    })
+    .await
+    .unwrap();
+    until_link(addr, |s| {
+        s["publicUrls"].as_array().is_some_and(|u| {
+            !u.is_empty()
+                && (u.iter()).all(|u| u.as_str().is_some_and(|u| u.contains("192.0.2.77")))
+        })
+    })
+    .await;
     server.shutdown().await.unwrap();
 }
 

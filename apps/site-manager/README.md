@@ -1,6 +1,6 @@
 # Vesper Site Manager
 
-The app of whoever looks after a Vesper site: its machines and PCs, who may do what, the Codex and
+The app of whoever looks after a Vesper site: its machines, PCs and phones, who may do what, the Codex and
 its collections, backups, updates, remote access and the first-time setup. Slides, screens and
 signage are Oriel's. A Svelte 5 + TypeScript web app on the server's public API
 (`crates/protocol/README.md`), wrapped in a Tauri v2 shell for the desktop.
@@ -28,6 +28,10 @@ Names are in `src/lib/config.ts` and `src-tauri/tauri.conf.json`.
 - `src/lib/pages/overview/`, `src/lib/pages/collections/`: the overview; the Codex's collections.
 - `src/lib/displays/`: a display machine's upkeep under Devices (program, address, diagnostics).
   What its screens show is on Oriel's Screens page.
+- `src/mix/`: the musicians' mix page, a page of its own (`mix.html`): on a tablet or phone it
+  sets the mix of an in-ear pack fed by the desk (protocol README, "In-ear packs"). The server has
+  it at `/mix/`; it shares nothing with the shell. `levels.ts`, `mixer.ts` and `line.ts` decide
+  (unit tested), `device.svelte.ts` joins them, `MixPage.svelte` shows them.
 - `src/lib/site/`: the site's state (`sitePage.svelte.ts`, on `SiteAdmin` of `@vesper/client/site`,
   which Oriel shares), updates, cloud backup, remote access.
 

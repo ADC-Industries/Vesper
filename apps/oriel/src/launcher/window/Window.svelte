@@ -24,7 +24,7 @@
   let pill = $derived<[string, string, string]>(
     j?.state === "joined"
       ? ov?.channel.problem
-        ? ["Can't reach the server", "bad", "bad"]
+        ? [L.unanswered(ov) ?? "Can't reach the server", "bad", "bad"]
         : link?.kind === "again"
           ? ["Pair this PC again", "bad", "bad"]
           : link?.kind === "waiting"

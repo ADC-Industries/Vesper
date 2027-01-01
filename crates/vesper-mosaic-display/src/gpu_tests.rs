@@ -721,7 +721,7 @@ fn the_offline_mark_is_drawn_over_the_stills_unless_switched_off() {
     let amber = |c: [u8; 3]| c[0] > 200 && (120..220).contains(&c[1]) && c[2] < 120;
     let grey = |c: [u8; 3]| c[0] > 150 && c[0] == c[1] && c[1] == c[2];
     let size = (1152.0, 648.0); // 1280×720 less 5 % each side
-    let (x, y, pw, ph) = crate::offline_mark::upright_pill(size);
+    let (x, y, pw, ph) = crate::offline_mark::upright_pill(size, crate::offline_mark::TEXT);
     let in_pill = (x + pw * 0.6, y + ph / 2.0);
     let dot = (x + ph * 0.45 + (ph * 0.26).round() / 2.0, y + ph / 2.0);
     let outside = (x - 4.0, y - 4.0);
@@ -746,7 +746,7 @@ fn the_offline_mark_is_drawn_over_the_stills_unless_switched_off() {
     settings.mosaic.rotation = 90;
     show.set_settings(&settings);
     // (Its dot: the still may not cover that corner, the dot shows over black too.)
-    let turned = crate::offline_mark::scene((1152, 648), 90, true);
+    let turned = crate::offline_mark::scene((1152, 648), 90, crate::offline_mark::TEXT, true);
     let centre = |b: model::Rect| (b.x + b.width / 2.0, b.y + b.height / 2.0);
     let (px_, py_) = centre(turned.slide.elements[0].bounds);
     assert!(px_ > size.0 / 2.0 && py_ < size.1 / 2.0, "the pill");
@@ -775,6 +775,87 @@ fn the_offline_mark_is_drawn_over_the_stills_unless_switched_off() {
     });
     drop(show);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A screen without a live picture says in its corner that the box's site doesn't answer; a live
+/// picture stays clean, and so do a wall's screens but the corner one. (No fonts here: the pill
+/// and its dot.)
+#[test]
+fn a_site_that_does_not_answer_is_said_on_screens_without_a_live_picture() {
+    let Some(r) = renderer() else { return };
+    let fake = Arc::new(FakeDisplays::default());
+    let d = FakeDisplays::display("HDMI-A-1", "Lab", true);
+    fake.set(vec![d.clone()]);
+    let on = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let o = on.clone();
+    let opener: Opener = Arc::new(move |_s: &str| {
+        Ok(Box::new(Switchable {
+            on: o.clone(),
+            next: 0,
+            connected: false,
+        }) as Box<dyn PictureSource>)
+    });
+    let site = crate::offline_mark::SiteWatch::default();
+    let engine = GpuEngine::new(fake.clone(), Ok(r), Sources::new(opener)).with_site(site.clone());
+    let mut settings = BoxScreenSettings::default();
+    settings.mosaic.fallback_after_seconds = 0;
+    settings.mosaic.fallback = protocol::mosaic::MosaicFallback::Black;
+    let mut show = engine
+        .start(&d, HD720, Some("TEST (Bars)".into()), &settings)
+        .unwrap();
+    let words = crate::offline_mark::searching("Example Church");
+    let (x, y, _, ph) = crate::offline_mark::upright_pill((1280.0, 720.0), &words);
+    let (dx, dy) = (x + ph * 0.45 + (ph * 0.26).round() / 2.0, y + ph / 2.0);
+    let dot = || {
+        let s = fake.shown("HDMI-A-1");
+        if s.last_size != (1280, 720) {
+            return false; // (Plain black is sent small.)
+        }
+        let i = ((dy as usize) * 1280 + dx as usize) * 4;
+        let c = &s.last_pixels[i..i + 3];
+        c[0] > 200 && (120..220).contains(&c[1]) && c[2] < 120
+    };
+    let live = || fake.shown("HDMI-A-1").last_centre[0] > 150;
+    wait_for("the live picture", live);
+
+    // The site goes, the picture still comes: nothing over it.
+    let t0 = Instant::now();
+    site.look(t0, Some("Example Church"), false);
+    site.look(
+        t0 + crate::offline_mark::SiteWatch::SAID_AFTER,
+        Some("Example Church"),
+        false,
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(live() && !dot());
+    // The picture goes too: said on black.
+    on.store(false, std::sync::atomic::Ordering::Relaxed);
+    wait_for("the site is searched for", dot);
+    // The site answers: plain black.
+    site.look(Instant::now(), Some("Example Church"), true);
+    wait_for("nothing said", || !dot());
+    // One of a wall's screens, not its bottom right one: nothing said.
+    settings.mosaic.tile = Some(protocol::mosaic::MosaicTile {
+        rows: 1,
+        columns: 2,
+        row: 0,
+        column: 0,
+        bezel_mm: [0.0, 0.0],
+        screen_mm: None,
+        group: None,
+    });
+    show.set_settings(&settings);
+    site.look(t0, Some("Example Church"), false);
+    site.look(
+        t0 + crate::offline_mark::SiteWatch::SAID_AFTER,
+        Some("Example Church"),
+        false,
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!dot());
+    settings.mosaic.tile.as_mut().unwrap().column = 1;
+    show.set_settings(&settings);
+    wait_for("the wall's corner says it", dot);
 }
 
 /// R11 B1-1: what a screen shows changes while its display is switched off (frames sent then

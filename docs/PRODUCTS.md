@@ -294,8 +294,12 @@ configured centrally in Oriel. Technical plan: `docs/MOSAIC-PLAN.md`.
   - Mosaic displays show those channels.
   - The name "Narthex" may stay as the name of the signage feature.
 
-**Decided (owner, 2026-11-28): Vesper Mosaic Display.** Display boxes run Vesper's own display
-software, **Vesper Mosaic Display** (`vesper-mosaic-display`), instead of the IDN Node and IDN's
+**Name (owner, 2027-01-01):** the display program is "Vesper Mosaic" on every operating system; until
+then it was shown as "Vesper Mosaic Display". Its package, program, Windows task, folders and firewall
+rule keep the old name: the Launcher and existing installations find it by them.
+
+**Decided (owner, 2026-11-28): Vesper Mosaic.** Display boxes run Vesper's own display
+software, **Vesper Mosaic** (`vesper-mosaic-display`), instead of the IDN Node and IDN's
 display service. It **supersedes option A below** (2026-11-25) for the program on the box; the
 site's server still manages the boxes and Oriel is still the UI. Vesper keeps using IDN's
 protocol libraries (receiving, discovery, site trust, frame sync), not the Node or display
@@ -307,7 +311,7 @@ signage system in Oriel.
 **Decided (owner, 2026-11-28, later): no separately installed IDN Node in Vesper.** No machine
 gets an IDN Node installer or package (`vesper-idn-node` and its releases are dropped); the
 Node's core is embedded in Vesper's own programs (`idn_node::host`: the server and Vesper Mosaic
-Display each host the machine's Node; decision 10 of `docs/MOSAIC-DISPLAY-PLAN.md`). Mosaic's
+each host the machine's Node; decision 10 of `docs/MOSAIC-DISPLAY-PLAN.md`). Mosaic's
 channels are IDN routers on the site server's embedded Node (`Channel Main`, so any receiver
 compatible with NDI® can follow a channel by name; without the routers each screen gets the
 channel's source itself), and the logo is pushed through the box's own API. Diagnostics: Vesper's own checks,
@@ -345,7 +349,7 @@ IDN Node with its display service switched on.
     tile.
 
 **Features**
-- Display endpoints on mini PCs running Vesper Mosaic Display (since 2026-11-28; ARM boards
+- Display endpoints on mini PCs running Vesper Mosaic (since 2026-11-28; ARM boards
   later, once measured). They join the site, then appear in Oriel. On Linux the box drives its
   screens directly (KMS, no desktop); Windows boxes sign in automatically. *(Before: the IDN
   Node with IDN's display service, which needed a desktop session.)*
@@ -367,7 +371,7 @@ IDN Node with its display service switched on.
 - **Channels list:** create, rename, set the source, delete.
 - **Wall designer:** drag displays into a grid (outputs of one box or separate boxes alike), set
   bezels, preview the split.
-- **On-screen setup:** Vesper Mosaic Display's own (join pending, the box's name) and its
+- **On-screen setup:** Vesper Mosaic's own (join pending, the box's name) and its
   identify overlay. The box itself has no keyboard workflow.
 - Bulk actions: identify all, test pattern all, power on/off by group.
 
@@ -384,7 +388,7 @@ loops and live data on unattended screens.
   feeds many screens.
 - **Showing on Mosaic displays:** they follow the channel, as for any source.
   - Each box keeps showing its fallback (the last picture, then the site's logo) while the
-    server is down; with Vesper Mosaic Display the server also pushes the channel's playlist
+    server is down; with Vesper Mosaic the server also pushes the channel's playlist
     as stills, played on the box while the channel is lost (recommended,
     `docs/MOSAIC-DISPLAY-PLAN.md` §5).
 

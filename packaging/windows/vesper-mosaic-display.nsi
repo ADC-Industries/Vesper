@@ -1,4 +1,4 @@
-; Vesper Mosaic Display for Windows: installer (NSIS, cross-built on Linux by
+; Vesper Mosaic for Windows: installer (NSIS, cross-built on Linux by
 ; build-mosaic-display.sh).
 ;
 ; Installs vesper-mosaic-display.exe (the display box program), the FFmpeg LGPL DLLs it decodes
@@ -49,14 +49,14 @@ Var DisplayUser
 Var UserBox
 Var TaskOn
 
-Name "Vesper Mosaic Display"
+Name "Vesper Mosaic"
 OutFile "${OUTFILE}"
 InstallDir "$PROGRAMFILES64\Vesper Mosaic Display"
-BrandingText "Vesper Mosaic Display ${VERSION}"
+BrandingText "Vesper Mosaic ${VERSION}"
 
 VIProductVersion "${VERSION}.0"
-VIAddVersionKey "ProductName" "Vesper Mosaic Display"
-VIAddVersionKey "FileDescription" "Vesper Mosaic Display installer"
+VIAddVersionKey "ProductName" "Vesper Mosaic"
+VIAddVersionKey "FileDescription" "Vesper Mosaic installer"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "MIT OR Apache-2.0; FFmpeg: LGPL"
@@ -69,7 +69,7 @@ VIAddVersionKey "LegalCopyright" "MIT OR Apache-2.0; FFmpeg: LGPL"
 
 !define MUI_ICON "${STAGE}\vesper-mosaic-display.ico"
 !define MUI_UNICON "${STAGE}\vesper-mosaic-display.ico"
-!define MUI_FINISHPAGE_TEXT "Vesper Mosaic Display starts when $DisplayUser signs in (scheduled task $\"${TASK}$\") and shows its screens full screen on this PC's monitors. Add it to the site in Vesper Site Manager > Displays, or let the Vesper Launcher's display box role do it.$\r$\n$\r$\nAutomatic sign-in is needed: Windows shows no picture from a service, so after a restart this PC must sign in to $DisplayUser by itself. Set it in Windows' account settings (netplwiz: untick $\"Users must enter a user name and password$\"), or with Sysinternals Autologon.$\r$\n$\r$\nDiagnostics and the log are in the Start menu ($\"Vesper Mosaic Display$\")."
+!define MUI_FINISHPAGE_TEXT "Vesper Mosaic starts when $DisplayUser signs in (scheduled task $\"${TASK}$\") and shows its screens full screen on this PC's monitors. Add it to the site in Vesper Site Manager > Displays, or let the Vesper Launcher's display box role do it.$\r$\n$\r$\nAutomatic sign-in is needed: Windows shows no picture from a service, so after a restart this PC must sign in to $DisplayUser by itself. Set it in Windows' account settings (netplwiz: untick $\"Users must enter a user name and password$\"), or with Sysinternals Autologon.$\r$\n$\r$\nDiagnostics and the log are in the Start menu ($\"Vesper Mosaic$\")."
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_NOTCHECKED
 !define MUI_FINISHPAGE_RUN_TEXT "Open Windows' account settings to set up the automatic sign-in"
@@ -94,7 +94,7 @@ Page custom AccountPage AccountLeave
 
 ; Stopping the old box, replacing its files with checks, and the install log
 ; (%ProgramData%\Vesper Mosaic Display\logs\install.log): upgrade-steps.nsh.
-!define PRODUCT_NAME "Vesper Mosaic Display"
+!define PRODUCT_NAME "Vesper Mosaic"
 !define PROGRAM "vesper-mosaic-display.exe"
 !define TASK_SCRIPT "vesper-mosaic-display-task.ps1"
 !define DATA_DIR "${STATE}"
@@ -102,7 +102,7 @@ Page custom AccountPage AccountLeave
 
 Function .onInit
   ${IfNot} ${RunningX64}
-    MessageBox MB_ICONSTOP "Vesper Mosaic Display needs 64-bit Windows." /SD IDOK
+    MessageBox MB_ICONSTOP "Vesper Mosaic needs 64-bit Windows." /SD IDOK
     Abort
   ${EndIf}
   SetRegView 64
@@ -147,7 +147,7 @@ Function AccountPage
   !insertmacro MUI_HEADER_TEXT "Display account" "The Windows account this display box runs in"
   nsDialogs::Create 1018
   Pop $0
-  ${NSD_CreateLabel} 0 0 100% 52u "Vesper Mosaic Display shows the site's screens full screen on this PC's monitors. Windows shows no picture from a background service, so it runs in a signed-in Windows session: it starts when the display account signs in, and this PC must sign in to that account automatically after every restart (set that up in Windows after installing; this installer never asks for a password)."
+  ${NSD_CreateLabel} 0 0 100% 52u "Vesper Mosaic shows the site's screens full screen on this PC's monitors. Windows shows no picture from a background service, so it runs in a signed-in Windows session: it starts when the display account signs in, and this PC must sign in to that account automatically after every restart (set that up in Windows after installing; this installer never asks for a password)."
   Pop $0
   ${NSD_CreateLabel} 0 58u 100% 20u "Windows account it runs for (leave empty for the account Windows signs in to automatically, else the person signed in at this PC now):"
   Pop $0
@@ -184,7 +184,7 @@ Function un.onInit
   SetShellVarContext all
 FunctionEnd
 
-Section "Vesper Mosaic Display" SecMain
+Section "Vesper Mosaic" SecMain
   SectionIn RO
   SetOutPath "$INSTDIR"
   ; An upgrade: the running box stopped and waited for (it holds the program and the DLLs),
@@ -240,13 +240,15 @@ Section "Vesper Mosaic Display" SecMain
   Pop $0
 
   ; Start menu: the box's diagnostics (its loopback API, in the browser) and its log folder.
-  CreateDirectory "$SMPROGRAMS\Vesper Mosaic Display"
-  WriteINIStr "$SMPROGRAMS\Vesper Mosaic Display\Vesper Mosaic Display diagnostics.url" "InternetShortcut" "URL" "${DIAG_URL}"
-  CreateShortCut "$SMPROGRAMS\Vesper Mosaic Display\Vesper Mosaic Display log.lnk" "$WINDIR\explorer.exe" '"${STATE}\logs"' "$INSTDIR\vesper-mosaic-display.ico" 0 SW_SHOWNORMAL "" "The box's log files"
+  ; (Its folder had another name until 2027.)
+  RMDir /r "$SMPROGRAMS\Vesper Mosaic Display"
+  CreateDirectory "$SMPROGRAMS\Vesper Mosaic"
+  WriteINIStr "$SMPROGRAMS\Vesper Mosaic\Vesper Mosaic diagnostics.url" "InternetShortcut" "URL" "${DIAG_URL}"
+  CreateShortCut "$SMPROGRAMS\Vesper Mosaic\Vesper Mosaic log.lnk" "$WINDIR\explorer.exe" '"${STATE}\logs"' "$INSTDIR\vesper-mosaic-display.ico" 0 SW_SHOWNORMAL "" "The box's log files"
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKLM "${REG}" "InstallDir" "$INSTDIR"
-  WriteRegStr HKLM "${UNINST_KEY}" "DisplayName" "Vesper Mosaic Display"
+  WriteRegStr HKLM "${UNINST_KEY}" "DisplayName" "Vesper Mosaic"
   WriteRegStr HKLM "${UNINST_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKLM "${UNINST_KEY}" "Publisher" "Vesper"
   WriteRegStr HKLM "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\vesper-mosaic-display.ico"
@@ -304,7 +306,7 @@ Section "Uninstall"
   ${EndIf}
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Vesper Mosaic Display"'
   Pop $0
-  RMDir /r "$SMPROGRAMS\Vesper Mosaic Display"
+  RMDir /r "$SMPROGRAMS\Vesper Mosaic"
 
   Delete "$INSTDIR\vesper-mosaic-display.exe"
   Delete "$INSTDIR\*.dll"

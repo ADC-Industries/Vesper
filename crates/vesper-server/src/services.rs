@@ -530,7 +530,7 @@ fn status(sh: &Shared, id: ServiceId, programs: &[ProgramStatus]) -> ServiceStat
             }
         }
         ServiceId::Transept => {
-            let t = transept_status(sh);
+            let t = sh.switcher.transept_status();
             Inside {
                 runs: t.running,
                 problem: t.problem,
@@ -603,13 +603,6 @@ fn words(id: ServiceId) -> (&'static str, &'static str) {
         ServiceId::Transept => ("Transept", "Livestream switcher"),
         ServiceId::Codex => ("Codex", "This server's own library"),
         ServiceId::Core => ("Core", "The apps' connection, the site and the network"),
-    }
-}
-
-fn transept_status(sh: &Shared) -> TranseptStatus {
-    match &sh.switcher {
-        SwitcherLink::Here(s) => s.transept.status(),
-        SwitcherLink::There(r) => r.status(),
     }
 }
 

@@ -46,6 +46,30 @@ const SOUND: &[&str] = &[
     "plugins_late",
 ];
 
+/// The watcher's last look.
+#[derive(Default)]
+pub(super) struct Looked {
+    at: Option<Instant>,
+    /// Vesper's feed then: its samples missing so far, its room for late blocks and its
+    /// whole delay (ms).
+    feed: Option<(u64, [f64; 2])>,
+}
+
+impl Looked {
+    /// What Vesper's feed lost since the last look (the desk's `state`): the samples, and its
+    /// room and delay at the last look and now.
+    fn feed_lost(&mut self, state: &Value) -> Option<(u64, [f64; 2], [f64; 2])> {
+        let feed = (state["lanes"].as_array()?.iter()).find(|l| l["feed"] == VESPER_FEED)?;
+        let ms = |key: &str| feed[key].as_f64();
+        let now = (
+            feed["missing_samples"].as_u64()?,
+            [ms("net_ms")?, ms("delay_ms")?],
+        );
+        let (missing, before) = self.feed.replace(now)?;
+        (now.0 > missing).then(|| (now.0 - missing, before, now.1))
+    }
+}
+
 /// How [`STOPPED_FILE`] stands.
 #[derive(Default)]
 pub(super) struct StoppedFile {
@@ -301,12 +325,18 @@ impl Cantor {
 
     /// Looks at what is wrong on the desk now, at most every [`LOOK_EVERY`] (`last`: the
     /// watcher's last look), and writes a warning that couldn't be kept again.
-    pub(super) fn look_at_problems(&self, desk: &Desk, last: &mut Option<Instant>) {
-        if last.is_some_and(|t| t.elapsed() < LOOK_EVERY) {
+    pub(super) fn look_at_problems(&self, desk: &Desk, last: &mut Looked) {
+        if last.at.is_some_and(|t| t.elapsed() < LOOK_EVERY) {
             return;
         }
-        *last = Some(Instant::now());
+        last.at = Some(Instant::now());
         self.problems_now(desk);
+        if let Some((lost, before, after)) = last.feed_lost(&desk.console.state()) {
+            tracing::info!(
+                "Cantor: {lost} samples of Vesper's sound came too late for the desk (room for \
+                 late ones, and whole delay: {before:.1?} ms before, {after:.1?} ms now)"
+            );
+        }
         let mut file = lock(&self.stopped_file);
         if file.failed.is_some_and(|t| t.elapsed() >= SAVE_AGAIN) {
             self.save_stopped(&mut file);
@@ -354,6 +384,28 @@ mod tests {
             free_bytes: Some(0),
             kept_seconds: Some(61.5),
         }
+    }
+
+    /// What Vesper's feed loses is told once, with its room before and after; another lane's
+    /// isn't, and a desk started again (its count from zero) lost nothing.
+    #[test]
+    fn what_vespers_feed_loses_is_told_once() {
+        let state = |missing: u64, room: f64| {
+            serde_json::json!({"lanes": [
+                {"source": "CAM (1)", "missing_samples": missing * 7, "net_ms": 3.0, "delay_ms": 9.0},
+                {"feed": "Vesper", "missing_samples": missing, "net_ms": room, "delay_ms": room + 11.0},
+            ]})
+        };
+        let mut l = Looked::default();
+        assert_eq!(l.feed_lost(&serde_json::json!({})), None);
+        assert_eq!(l.feed_lost(&state(0, 10.0)), None);
+        assert_eq!(l.feed_lost(&state(0, 6.5)), None);
+        assert_eq!(
+            l.feed_lost(&state(49, 12.0)),
+            Some((49, [6.5, 17.5], [12.0, 23.0]))
+        );
+        assert_eq!(l.feed_lost(&state(49, 12.0)), None);
+        assert_eq!(l.feed_lost(&state(0, 10.0)), None);
     }
 
     /// Entries as Beta89's desk gave them (a black-box run), beside one that isn't told.

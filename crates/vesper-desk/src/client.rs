@@ -6,14 +6,14 @@
 //! server. Its answer is then `unavailable`.
 
 use crate::markers::ShowCue;
-use crate::serve::{CueSaid, DeskStatus, RecordingNow, StreamMeters, StreamMove, Taken};
+use crate::serve::{CueSaid, DeskStatus, PhoneAsks, RecordingNow, StreamMeters, StreamMove, Taken};
 use crate::stream::TakenBuses;
 use axum::extract::Request;
 use axum::http::HeaderMap;
 use axum::response::Response;
 use idn_open_protocol::input::{Input, InputConfig, InputEvent};
 use idn_open_protocol::secure::SecureConfig;
-use protocol::{ApiError, PatchTranseptSoundLevel, TranseptCantorMix};
+use protocol::{ApiError, PatchTranseptSoundLevel, PhoneDesk, TranseptCantorMix};
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -47,6 +47,16 @@ impl Client {
 
     pub async fn status(&self) -> Result<DeskStatus, ApiError> {
         self.way.get("/desk/status").await
+    }
+
+    /// What the desk gives phone `id` of the site now, which reached the server at `host`
+    /// ([`crate::Cantor::voice_phone`]).
+    pub async fn phone(&self, id: &str, host: &str) -> Result<PhoneDesk, ApiError> {
+        let body = PhoneAsks {
+            id: id.to_owned(),
+            host: host.to_owned(),
+        };
+        self.way.post("/desk/phone", &body, QUICK).await
     }
 
     /// The recording being made.

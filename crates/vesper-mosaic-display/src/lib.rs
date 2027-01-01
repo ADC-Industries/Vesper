@@ -1,4 +1,4 @@
-//! **Vesper Mosaic Display**: the program on a Mosaic display box
+//! **Vesper Mosaic**: the program on a Mosaic display box
 //! (`docs/MOSAIC-DISPLAY-PLAN.md`). It hosts the machine's IDN Node (its site membership),
 //! receives IDN sources (compatible with NDI®) and shows them full screen on the box's
 //! displays (KMS without a desktop on Linux; windows where a desktop holds the card), and
@@ -662,12 +662,26 @@ pub fn open_log_file(path: &Path) -> anyhow::Result<std::fs::File> {
     std::fs::File::create(path).with_context(|| format!("opening the log file {}", path.display()))
 }
 
+/// The site the box is in (its name, maybe empty; `None`: in none, or not known) and whether it
+/// answers now, over its link or on the network.
+fn site_now(id: &dyn Identity) -> (Option<String>, bool) {
+    let link = id.link_state().unwrap_or_default();
+    let site = id.join_state();
+    let active = id.sites().0.into_iter().find(|s| s.active && !s.revoked);
+    let answers = link.connected || site.is_some_and(|s| s.connected);
+    let name = active
+        .filter(|s| s.joined || link.enrolled)
+        .map(|s| s.name)
+        .or_else(|| link.enrolled.then(String::new));
+    (name, answers)
+}
+
 /// Runs the box until SIGTERM / Ctrl+C.
 pub fn run(opts: RunOptions) -> anyhow::Result<()> {
     std::fs::create_dir_all(&opts.state_dir)
         .with_context(|| format!("state folder {}", opts.state_dir.display()))?;
     tracing::info!(
-        "Vesper Mosaic Display {VERSION}, state in {}",
+        "Vesper Mosaic {VERSION}, state in {}",
         opts.state_dir.display()
     );
     // Windows: no sleep while the box runs; no display power-off and no screen saver while a
@@ -689,6 +703,32 @@ pub fn run(opts: RunOptions) -> anyhow::Result<()> {
         link_api: Some(vesper_idn_host::LINK_API),
         endpoint: None,
     }));
+    // The site's identity on the sources the screens play, as long as the box runs.
+    let n = node.clone();
+    std::thread::Builder::new()
+        .name("site-identity".into())
+        .spawn(move || {
+            loop {
+                if !output::idn::node_is_up()
+                    && let Ok(node) = n.connect("Vesper Mosaic screens")
+                {
+                    output::idn::use_node(&Arc::new(node));
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        })?;
+    // Whether the site answers: the screens say so when it doesn't (the IDN Node looks for it).
+    let site = offline_mark::SiteWatch::default();
+    let (n, watch) = (node.clone(), site.clone());
+    std::thread::Builder::new()
+        .name("site-watch".into())
+        .spawn(move || {
+            loop {
+                let (name, answers) = site_now(n.as_ref());
+                watch.look(std::time::Instant::now(), name.as_deref(), answers);
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        })?;
     // Temporary files a crash or power cut left during a save (older than a minute).
     state::clean_temp_all(&opts.state_dir, Duration::from_secs(60));
     let machine = machine_id(
@@ -723,7 +763,8 @@ pub fn run(opts: RunOptions) -> anyhow::Result<()> {
         )
         .with_media(media.clone())
         .with_sound(sound::SoundOut::new())
-        .with_slideshows(slideshows.clone()),
+        .with_slideshows(slideshows.clone())
+        .with_site(site),
     );
     let power = power::Power::with_hold(source.clone(), power::platform_cec(), awake.clone());
     let screens = screens::Screens::new(source, engine, &opts.state_dir);

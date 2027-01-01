@@ -4,13 +4,15 @@
 // PC's id is its Launcher's machine id; a device says which PC it is (`SiteDevice.pc`); a
 // Launcher names its display program's fingerprint. Only what is left is matched by name, and
 // only where that name is there once in each list. Every action still goes to the entry it is of.
+// The site's phones (`Phone`) are rows of the same list, each on its own (`phones.ts`).
 
-import type { LauncherEntry, SiteDevice, SitePc } from "$protocol";
+import type { LauncherEntry, Phone, SiteDevice, SitePc } from "$protocol";
 import type { Status } from "@vesper/ui";
 import { failedAdds, platformLabel, seenAgo } from "@vesper/client/site";
 import { lastSeenText } from "./access";
 import { faultCounts } from "./faults";
 import { HEALTH, healthText, isVesperBox } from "./logic";
+import { phoneKind, phoneStatus } from "./phones";
 
 export interface Machine {
   key: string;
@@ -18,6 +20,7 @@ export interface Machine {
   device: SiteDevice | null;
   pc: SitePc | null;
   launcher: LauncherEntry | null;
+  phone: Phone | null;
 }
 
 export interface MachineStatus {
@@ -36,17 +39,17 @@ function only<T>(list: T[], name: string, of: (x: T) => string): T | null {
   return hits.length === 1 ? hits[0]! : null;
 }
 
-/** The site's machines, by name; its own services and removed devices left out. */
-export function machines(devices: SiteDevice[], pcs: SitePc[], launchers: LauncherEntry[]): Machine[] {
+/** The site's machines and phones, by name; its own services and removed devices left out. */
+export function machines(devices: SiteDevice[], pcs: SitePc[], launchers: LauncherEntry[], phones: Phone[] = []): Machine[] {
   const devs = devices.filter((d) => !d.builtIn && d.health !== "removed");
   const usedDevs = new Set<SiteDevice>();
   const usedPcs = new Set<SitePc>();
   const out: Machine[] = launchers.map((l) => {
     const pc = pcs.find((p) => p.id === l.report.machineId) ?? null;
     if (pc) usedPcs.add(pc);
-    return { key: `m-${l.report.machineId}`, name: pc?.name ?? l.report.machineName, device: null, pc, launcher: l };
+    return { key: `m-${l.report.machineId}`, name: pc?.name ?? l.report.machineName, device: null, pc, launcher: l, phone: null };
   });
-  for (const pc of pcs) if (!usedPcs.has(pc)) out.push({ key: `m-${pc.id}`, name: pc.name, device: null, pc, launcher: null });
+  for (const pc of pcs) if (!usedPcs.has(pc)) out.push({ key: `m-${pc.id}`, name: pc.name, device: null, pc, launcher: null, phone: null });
 
   const take = (m: Machine, d: SiteDevice) => {
     m.device = d;
@@ -64,7 +67,9 @@ export function machines(devices: SiteDevice[], pcs: SitePc[], launchers: Launch
     const m = only(out, plain(d), (x) => x.name);
     if (m && !m.device && !m.pc?.browser && only(devs, plain(d), plain) === d) take(m, d);
   }
-  for (const d of devs) if (!usedDevs.has(d)) out.push({ key: `d-${d.fingerprint}`, name: plain(d), device: d, pc: null, launcher: null });
+  for (const d of devs) if (!usedDevs.has(d)) out.push({ key: `d-${d.fingerprint}`, name: plain(d), device: d, pc: null, launcher: null, phone: null });
+  // (Last: nothing is matched with a phone by its name.)
+  for (const p of phones) out.push({ key: `p-${p.id}`, name: p.name, device: null, pc: null, launcher: null, phone: p });
   return out.sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
 }
 
@@ -93,12 +98,13 @@ function isDisplay(m: Machine): boolean {
   return !!r?.roles.includes("display") || !!r?.mosaicDisplay || m.device?.kind === "output";
 }
 
-export type Group = "servers" | "computers" | "screens" | "other";
-const GROUP_NAME: Record<Group, string> = { servers: "Servers", computers: "Computers", screens: "Screens", other: "Other" };
+export type Group = "servers" | "computers" | "screens" | "phones" | "other";
+const GROUP_NAME: Record<Group, string> = { servers: "Servers", computers: "Computers", screens: "Screens", phones: "Phones & tablets", other: "Other" };
 
 /** Under which filter of the list a machine is (a computer that also runs a server is a server;
  *  "other": what belongs to no Vesper program, such as a camera of the site). */
 export function machineGroup(m: Machine, server = isServer(m)): Group {
+  if (m.phone) return "phones";
   if (server) return "servers";
   if (isDisplay(m)) return "screens";
   return m.pc || m.launcher ? "computers" : "other";
@@ -132,6 +138,7 @@ export function groupFilters(list: Machine[], own: Machine | null, now = Date.no
 
 /** What a machine is, in a few words (`server`: known to be a Vesper server). */
 export function machineKind(m: Machine, server = isServer(m)): string {
+  if (m.phone) return phoneKind(m.phone);
   if (m.pc?.browser) return "Web browser";
   const p = m.launcher ? platformLabel(m.launcher.report.platform) : (m.device?.machine?.os ?? null);
   const what = server ? "Vesper server" : isDisplay(m) ? "Display" : m.device?.kind === "input" ? "Input" : m.pc || m.launcher ? "Computer" : "Device";
@@ -141,6 +148,7 @@ export function machineKind(m: Machine, server = isServer(m)): string {
 /** How a machine is. One whose own report says something is wrong is told so first. A computer
  *  that is switched off is no fault; a device of the site that is out of reach is. */
 export function machineStatus(m: Machine, now = Date.now()): MachineStatus {
+  if (m.phone) return phoneStatus(m.phone, now);
   const d = m.device;
   const l = m.launcher;
   if (d && d.health !== "online") return { status: HEALTH[d.health]?.status ?? "off", text: healthText(d, now) };

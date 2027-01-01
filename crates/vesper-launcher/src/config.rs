@@ -94,7 +94,7 @@ pub struct SystemConfig {
     pub schtasks: PathBuf,
     /// The machine's IDN Node endpoint (IDN's `node::system_endpoint()`:
     /// `/run/idn-node/node.sock`, the pipe `\\.\pipe\idn-node` on Windows), where the Node
-    /// the server or Vesper Mosaic Display hosts listens: the diagnostics count the Node's
+    /// the server or Vesper Mosaic hosts listens: the diagnostics count the Node's
     /// checks while it exists.
     #[serde(default = "default_idn_node_endpoint")]
     pub idn_node_endpoint: String,
@@ -102,18 +102,18 @@ pub struct SystemConfig {
     /// running IDN's checks: for tests and screenshots (`None`: run them).
     #[serde(default)]
     pub idn_doctor_report: Option<PathBuf>,
-    /// Vesper Mosaic Display's program (the display box role's join: `… join CODE`).
+    /// Vesper Mosaic's program (the display box role's join: `… join CODE`).
     #[serde(default = "default_mosaic_display")]
     pub mosaic_display: PathBuf,
-    /// Vesper Mosaic Display's state folder (Windows: the display box role hands the box the
+    /// Vesper Mosaic's state folder (Windows: the display box role hands the box the
     /// machine ID there, in [`crate::mosaic_display::LAUNCHER_DIR`]).
     #[serde(default = "default_mosaic_display_state")]
     pub mosaic_display_state: PathBuf,
-    /// Vesper Mosaic Display's loopback API (`GET box`: the report, the role's join).
+    /// Vesper Mosaic's loopback API (`GET box`: the report, the role's join).
     #[serde(default = "default_mosaic_display_addr")]
     pub mosaic_display_addr: SocketAddr,
     /// systemd's folder for administrators' unit files (Linux): the display box role puts a
-    /// drop-in for Vesper Mosaic Display's unit there (the machine ID). A desktop's display
+    /// drop-in for Vesper Mosaic's unit there (the machine ID). A desktop's display
     /// manager has its `display-manager.service` there
     /// ([`crate::launcher::Launcher::has_desktop`]).
     #[serde(default = "default_systemd_dir")]
@@ -135,6 +135,9 @@ pub struct SystemConfig {
     /// Windows: `%ProgramFiles%\<app>\<program>.exe`, where their installers put them.
     #[serde(default = "default_programs")]
     pub programs: std::collections::BTreeMap<String, PathBuf>,
+    /// Vesper Camera's driver (Linux, [`crate::camera`]).
+    #[serde(default)]
+    pub camera: CameraConfig,
     /// How long a server joining a site waits for the site's answer (an admin's approval).
     #[serde(default = "default_site_join_wait")]
     pub site_join_wait_secs: u64,
@@ -155,7 +158,29 @@ impl Default for SystemConfig {
             server_data_dir: default_server_data_dir(),
             uninstallers: default_uninstallers(),
             programs: default_programs(),
+            camera: CameraConfig::default(),
             site_join_wait_secs: default_site_join_wait(),
+        }
+    }
+}
+
+/// Where Vesper Camera's driver is set up ([`crate::camera::set_up`]). The defaults are the
+/// system's; other values are for tests.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct CameraConfig {
+    /// The system's root folder: `etc/`, `sys/`, `dev/`, `proc/`, `lib/modules/` and `var/lib/`
+    /// are looked for in it.
+    pub root: PathBuf,
+    /// `modprobe`.
+    pub modprobe: PathBuf,
+}
+
+impl Default for CameraConfig {
+    fn default() -> Self {
+        CameraConfig {
+            root: "/".into(),
+            modprobe: "/usr/sbin/modprobe".into(),
         }
     }
 }

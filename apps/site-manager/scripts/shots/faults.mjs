@@ -11,7 +11,7 @@ export default async function ({ page, go, reopen, ctl, settle, shot, step }) {
   const panel = page.getByTestId("machine-problems");
   const problems = panel.getByTestId("machine-problem");
   const open = async (name) => {
-    const b = row(name).getByRole("button", { name: "Details" });
+    const b = row(name).getByRole("button", { name: /^(Services|Details)$/ });
     if ((await b.getAttribute("aria-expanded")) !== "true") await b.click();
     await panel.waitFor({ timeout: 5000 });
   };
@@ -31,7 +31,7 @@ export default async function ({ page, go, reopen, ctl, settle, shot, step }) {
       await shot("faults-overview");
       await line.getByRole("button", { name: "Open Devices" }).click();
       await problems.first().waitFor({ timeout: 5000 });
-      if ((await row("Chapel Box").getByRole("button", { name: "Details" }).getAttribute("aria-expanded")) !== "true") throw new Error("Chapel Box's details aren't the open ones");
+      if ((await row("Chapel Box").getByRole("button", { name: /^(Services|Details)$/ }).getAttribute("aria-expanded")) !== "true") throw new Error("Chapel Box's panel isn't the open one");
     });
     await step("problems: two, and a program that restarted", async () => {
       if ((await problems.count()) !== 2) throw new Error(`${await problems.count()} problems, not 2`);

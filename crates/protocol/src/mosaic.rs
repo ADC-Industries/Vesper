@@ -1,7 +1,7 @@
 //! Vesper Mosaic (`docs/MOSAIC-DISPLAY-PLAN.md`): the site's display boxes, their screens and the
 //! site-wide channels, managed by the site's server (`/api/v1/mosaic/…`).
 //!
-//! A **display box** is a machine of the site running Vesper Mosaic Display (found through its
+//! A **display box** is a machine of the site running Vesper Mosaic (found through its
 //! Vesper Launcher's report); Vesper sets each of its **screens**' feed (a source, a channel, or
 //! nothing) and settings through the box's API ([`crate::mosaic_box`]). A **channel** is a site-wide named feed pointing at one source: every screen following
 //! it moves when its source changes. A **video wall** is a grid of screens (of one box or
@@ -241,11 +241,11 @@ pub struct MosaicScreen {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub sync: Option<MosaicSync>,
-    /// A display is plugged in (absent: the box doesn't say; Vesper Mosaic Display does).
+    /// A display is plugged in (absent: the box doesn't say; Vesper Mosaic does).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub connected: Option<bool>,
-    /// The display's modes, largest first (Vesper Mosaic Display; empty: not known).
+    /// The display's modes, largest first (Vesper Mosaic; empty: not known).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<model::DisplayMode>>")]
     pub modes: Vec<model::DisplayMode>,
@@ -265,12 +265,12 @@ pub struct MosaicScreen {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
     pub waiting: bool,
-    /// Its display's power (a Vesper Mosaic Display box that switches displays off; absent:
+    /// Its display's power (a Vesper Mosaic box that switches displays off; absent:
     /// the box can't).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub power: Option<MosaicScreenPower>,
-    /// Its fallback slideshow (Vesper Mosaic Display boxes; absent: a display-service box).
+    /// Its fallback slideshow (Vesper Mosaic boxes; absent: a display-service box).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub slideshow: Option<MosaicSlideshow>,
@@ -352,12 +352,12 @@ pub enum MosaicAddressFrom {
     Site,
     /// The box asked to join the site from it.
     Join,
-    /// The machine's Vesper Launcher reported from it (a Vesper Mosaic Display box whose
+    /// The machine's Vesper Launcher reported from it (a Vesper Mosaic box whose
     /// embedded Node hasn't said its site address yet).
     Launcher,
 }
 
-/// A display box: a machine of the site running Vesper Mosaic Display, found through its
+/// A display box: a machine of the site running Vesper Mosaic, found through its
 /// Launcher's report (`LauncherReport.mosaicDisplay`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -391,7 +391,7 @@ pub struct MosaicBox {
     pub problem: Option<String>,
     /// Its screens (as last known).
     pub screens: Vec<MosaicScreen>,
-    /// Its Vesper Mosaic Display's version, when known (its `GET box`, else its
+    /// Its Vesper Mosaic's version, when known (its `GET box`, else its
     /// Launcher's report).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -416,7 +416,7 @@ pub struct MosaicBox {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub note: Option<String>,
-    /// Its displays' power: the weekly schedule and what it wants now (a Vesper Mosaic Display
+    /// Its displays' power: the weekly schedule and what it wants now (a Vesper Mosaic
     /// box; absent: another kind of box).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -587,7 +587,7 @@ pub enum MosaicLogoState {
     OnBox,
     /// The box didn't take it (`MosaicState.logoProblem`).
     Failed,
-    /// The box's version doesn't keep a logo (a Vesper Mosaic Display box without the `media`
+    /// The box's version doesn't keep a logo (a Vesper Mosaic box without the `media`
     /// capability): not sent; a note, not a problem.
     NotKept,
 }
@@ -617,7 +617,7 @@ pub struct PutMosaicBox {
     pub address: Option<String>,
 }
 
-/// `PUT /api/v1/mosaic/boxes/{machine}/screens/{n}/mode` (admins): a Vesper Mosaic Display
+/// `PUT /api/v1/mosaic/boxes/{machine}/screens/{n}/mode` (admins): a Vesper Mosaic
 /// screen's display mode, one of its `modes`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

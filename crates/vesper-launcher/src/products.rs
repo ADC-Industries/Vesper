@@ -87,7 +87,7 @@ pub struct MachineView {
     pub join: crate::setup::JoinState,
     /// The change under way, or the last.
     pub run: RunView,
-    /// The sites this PC's IDN Node remembers (hosted by Vesper Mosaic Display or the Vesper
+    /// The sites this PC's IDN Node remembers (hosted by Vesper Mosaic or the Vesper
     /// server here), as that program says on loopback; `None`: neither says (none here).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idn_sites: Option<IdnSitesView>,
@@ -104,7 +104,7 @@ pub struct MachineView {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IdnSitesView {
-    /// The program hosting the Node (`Vesper Mosaic Display`, `Vesper`).
+    /// The program hosting the Node (`Vesper Mosaic`, `Vesper`).
     pub program: &'static str,
     /// The sites, one active.
     pub sites: Vec<protocol::IdnSite>,
@@ -272,7 +272,7 @@ impl Launcher {
     // ---- the choice -------------------------------------------------------------------
 
     /// Whether a display box can be set up here: on Linux and Windows alike since Vesper
-    /// Mosaic Display has a Windows installer (other platforms have no package).
+    /// Mosaic has a Windows installer (other platforms have no package).
     pub(crate) fn display_ok(&self) -> bool {
         self.platform().starts_with("linux-") || self.platform().starts_with("windows-")
     }
@@ -535,7 +535,7 @@ impl Launcher {
         }
     }
 
-    /// The sites this PC's IDN Node remembers: Vesper Mosaic Display's (`mosaic`: installed),
+    /// The sites this PC's IDN Node remembers: Vesper Mosaic's (`mosaic`: installed),
     /// else the Vesper server's (`server`), as each says on loopback (blocking, short).
     async fn idn_sites(&self, mosaic: bool, server: bool) -> Option<IdnSitesView> {
         let addr = self.config().system.mosaic_display_addr;
@@ -548,7 +548,7 @@ impl Launcher {
                 .flatten()
                 .filter(|(s, _)| !s.is_empty())
                 .map(|(sites, notice)| IdnSitesView {
-                    program: "Vesper Mosaic Display",
+                    program: "Vesper Mosaic",
                     sites,
                     notice,
                 });
@@ -598,7 +598,7 @@ impl Launcher {
         let sizes = tokio::task::spawn_blocking(move || l.sizes(&want, source))
             .await
             .unwrap_or_default();
-        let site = self.site().map(|s| s.server_name);
+        let site = self.site().map(|s| s.shown_name().to_string());
         Ok(machine::review(
             &c.role,
             h.have,
@@ -974,7 +974,7 @@ impl Launcher {
 
     // ---- the steps --------------------------------------------------------------------
 
-    /// Whether Vesper Mosaic Display is installed (dpkg's word, or its Windows installer's
+    /// Whether Vesper Mosaic is installed (dpkg's word, or its Windows installer's
     /// program; a stale record is forgotten).
     pub(crate) async fn mosaic_installed_now(&self) -> bool {
         self.mosaic_installed().await

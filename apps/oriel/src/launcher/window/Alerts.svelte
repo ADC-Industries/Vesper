@@ -66,8 +66,8 @@
 {/if}
 {#if j.state === "joined" && ov.channel.problem}
   <section role="alert" class="alert bad">
-    <span class="t" style="font-size:14px">Can't reach {site}'s server</span>
-    <span class="b" style="font-size:13px">Updates and reports wait until the server answers. The Launcher keeps trying by itself, so you don't need to restart anything.</span>
+    <span class="t" style="font-size:14px">{L.unanswered(ov) ?? `Can't reach ${site}'s server`}</span>
+    <span class="b" style="font-size:13px">Updates and reports wait until the server answers. This PC keeps looking for it by itself, so you don't need to restart anything.</span>
     <ul style="margin:0;padding-left:18px;color:var(--text-3);line-height:1.6;font-size:12.5px">
       <li>Is the server PC switched on? It's {j.server}.</li>
       <li>Is this PC's network cable in, or its Wi-Fi connected?</li>

@@ -16,6 +16,8 @@ use vesper_programs::local::Client;
 const ASK: Duration = Duration::from_secs(2);
 /// How often [`MachineNode::keep`] looks whether the Node is another one.
 const LOOK: Duration = Duration::from_secs(2);
+/// How often while there was none yet.
+const SOON: Duration = Duration::from_millis(250);
 
 /// The way to it.
 pub struct MachineNode {
@@ -76,17 +78,49 @@ impl MachineNode {
         )
     }
 
-    /// Stays connected to it for as long as this program runs, for one that does nothing with it
-    /// itself: IDN tells a connected program the site's time, which then goes with every picture
-    /// and sound it sends. (Without it a switcher can't line up the pictures with its own, and
-    /// shows some twice and others not at all.)
-    pub async fn keep(self: Arc<Self>) -> ! {
+    /// Stays connected to it for as long as this program runs: IDN tells a connected program
+    /// the site's time, which then goes with every picture and sound it sends. (Without it a
+    /// switcher can't line up the pictures with its own, and shows some twice and others not at
+    /// all.) `took` gets the connection, for the site's identity on them.
+    ///
+    /// It is one connection for good, which IDN itself makes again after the node program
+    /// started again: what was opened with it goes on with it. Another one only once the Node
+    /// is at another endpoint.
+    pub async fn keep(self: Arc<Self>, took: impl Fn(&Arc<Node>) + Send + Sync + 'static) -> ! {
+        let took = Arc::new(took);
+        let mut kept: Option<Arc<Node>> = None;
         loop {
-            let me = self.clone();
-            // (Its answer is kept in there. Away: the next look.)
-            let _ = tokio::task::spawn_blocking(move || me.get().0.is_some()).await;
-            tokio::time::sleep(LOOK).await;
+            if !kept.as_ref().is_some_and(|n| n.is_up()) {
+                let (me, took, old) = (self.clone(), took.clone(), kept.clone());
+                let new = tokio::task::spawn_blocking(move || {
+                    let node = me.other_than(old.as_deref())?;
+                    took(&node);
+                    Some(node)
+                });
+                if let Ok(Some(node)) = new.await {
+                    kept = Some(node);
+                }
+            }
+            // (Quickly at first: what is opened meanwhile has to be opened again.)
+            tokio::time::sleep(if kept.is_some() { LOOK } else { SOON }).await;
         }
+    }
+
+    /// A connection to the Node, unless it is where `old` is. Blocking.
+    fn other_than(&self, old: Option<&Node>) -> Option<Arc<Node>> {
+        if std::env::var("IDN_NODE").is_ok_and(|v| v.eq_ignore_ascii_case("off")) {
+            return None;
+        }
+        let said = wait(&self.rt, self.program.call("/node/state", None, ASK)).ok()?;
+        let now: Numbered = serde_json::from_value(said).ok()?;
+        let ep = now.state.endpoint?;
+        if old.is_some_and(|n| n.endpoint() == ep) {
+            return None;
+        }
+        Node::connect_to(&ep, self.name)
+            .inspect_err(|e| tracing::debug!("the IDN Node at {ep}: {e}"))
+            .ok()
+            .map(Arc::new)
     }
 
     /// Waits for it, `limit` at most, unless there is to be none.

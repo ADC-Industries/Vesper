@@ -317,7 +317,7 @@ pub fn hosting_failed(r: &mut IdnDoctorReport, reason: &str) {
             "This machine's IDN Node should run inside Vesper, but it doesn't: {reason}."
         ),
         fix: Some(
-            "Restart the Vesper service (or Vesper Mosaic Display on a display box) and look at \
+            "Restart the Vesper service (or Vesper Mosaic on a display box) and look at \
              its log for the IDN Node. If another program holds the IDN Node's place on this \
              machine, stop it."
                 .into(),

@@ -2,7 +2,7 @@
 import type { DisplayMode } from "./DisplayMode";
 
 /**
- * `PUT /api/v1/mosaic/boxes/{machine}/screens/{n}/mode` (admins): a Vesper Mosaic Display
+ * `PUT /api/v1/mosaic/boxes/{machine}/screens/{n}/mode` (admins): a Vesper Mosaic
  * screen's display mode, one of its `modes`.
  */
 export type PutMosaicMode = { 

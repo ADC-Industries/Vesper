@@ -36,7 +36,7 @@ const PRODUCTS = [
   ["cantor", "vesper-cantor", "Cantor | Live", "The sound desk: channels, buses, monitors and the stream mix", 300],
   ["server", "vesper", "Vesper server", "Sends slides, lyrics and media to your screens", 540],
   ["codex", "", "Codex", "The library: songs, media, themes and settings", 0],
-  ["display", "vesper-mosaic-display", "Mosaic Display", "Shows the screens your site sends to this box", 180],
+  ["display", "vesper-mosaic-display", "Mosaic", "Shows the screens your site sends to this box", 180],
 ];
 const ROLE_DEFS = [
   ["both", "Both on this PC", "The server and Oriel together. For a church running everything from one computer.", ["oriel", "site-manager", "server"]],
@@ -53,14 +53,22 @@ const before = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString(
 // The site's server checking GitHub, as its report answer says.
 const SITE_GITHUB = () => ({ enabled: true, lastCheck: before(125), intervalHours: 6 });
 
+// Vesper Camera (`GET /camera`): what the site sends, and how the camera stands.
+const PICTURES = [
+  { id: "1", name: "Main screen", source: "BOOTH-SERVER (Vesper Main)" },
+  { id: "2", name: "Lower thirds", source: "BOOTH-SERVER (Vesper Lower thirds)" },
+  { id: "transept", name: "Transept", source: "BOOTH-SERVER (Transept)" },
+];
+const camera = (over = {}) => ({ name: "Vesper Camera", on: false, picture: null, pictures: PICTURES, state: "off", retry: false, keep: false, ...over });
+
 let S;
-// `noDisplay`: a PC where the Launcher can't set up a display box (no Mosaic Display package).
+// `noDisplay`: a PC where the Launcher can't set up a display box (no Mosaic package).
 function fresh({ linux = false, noDisplay = false, noDesktop = false } = {}) {
   S = {
     linux, noDisplay, noDesktop, role: null, roleChosen: false, firstRun: true, installed: {}, products: {}, site: { mode: "new" }, library: null,
     sites: [SITE], join: { state: "notJoined" }, run: { state: "idle", target: [], products: [], steps: [], notes: [], at: null },
     available: {}, channel: { server: null, lastReport: null, problem: null }, product: {}, dead: false,
-    name: null, settings: { autoRestart: true, updates: "ask", trayAtLogin: true }, lastCheck: null,
+    name: null, settings: { autoRestart: true, updates: "ask", trayAtLogin: true }, lastCheck: null, camera: camera(),
   };
 }
 const platform = () => (S.linux ? "linux-x86_64" : "windows-x86_64");
@@ -202,6 +210,14 @@ async function api(route) {
   if (p === "/setup/join" && m === "DELETE") { S.join = { state: "notJoined" }; return json(overview().setup); }
   if (p === "/setup" && m === "PUT") { const b = req.postDataJSON(); if ("machineName" in b) S.name = b.machineName; return json(overview().setup); }
   if (p === "/setup") return json(overview().setup);
+  if (p === "/camera" && m === "PUT") {
+    const c = req.postDataJSON();
+    const picture = PICTURES.find((x) => x.id === c.picture) ?? S.camera.picture ?? PICTURES[0];
+    const on = c.on ?? S.camera.on;
+    S.camera = camera({ on, picture, state: on ? "starting" : "off" });
+    return json(S.camera);
+  }
+  if (p === "/camera") return json(S.camera);
   if (p === "/settings" && m === "PUT") { Object.assign(S.settings, req.postDataJSON()); return json(S.settings); }
   if (p === "/settings") return json(S.settings);
   if (p === "/check") {
@@ -296,6 +312,43 @@ const goHome = async () => {
   await page.waitForSelector('[data-act="gear"]');
 };
 
+/** Vesper Camera on Home, in every state, in the usual window and a narrow one. */
+async function cameraShots() {
+  const on = { on: true, picture: PICTURES[0] };
+  const NOTHING = "Your site sends no picture over the network yet. In Oriel, open Configure Screens, choose a screen and use Add output with IDN Open Protocol. Transept's picture shows up here too while Transept is on.";
+  const states = {
+    off: [camera(), "Off. Turn it on"],
+    ready: [camera({ ...on, state: "ready" }), "Ready. Choose Vesper Camera"],
+    nothing: [camera({ pictures: [], empty: NOTHING }), "sends no picture"],
+    "not-sent": [camera({ ...on, pictures: PICTURES.slice(1), state: "problem", problem: "Main screen isn't being sent right now, so the camera is black." }), "isn't being sent"],
+    "old-windows": [camera({ unsupported: "Vesper Camera needs Windows 11. This PC has an older Windows." }), "needs Windows 11"],
+    "setting-up": [camera({ ...on, state: "settingUp" }), "Setting up"],
+    "secure-boot": [camera({ ...on, state: "problem", retry: true, detail: "modprobe: ERROR: could not insert 'v4l2loopback': Key was rejected by service", problem: 'Secure Boot on this PC blocks the camera\'s driver. To allow it once: open a terminal, type "sudo mokutil --import /var/lib/shim-signed/mok/MOK.der" and choose a password. Restart the PC, pick "Enroll MOK" on the blue screen and type that password. Then try again here.' }), "Secure Boot"],
+    stopped: [camera({ ...on, state: "problem", problem: "The camera stopped. It is started again by itself.", detail: "no picture from BOOTH-SERVER (Vesper Main)\n(ended: exit code: 1)" }), "The camera stopped"],
+  };
+  for (const [name, [view, words]] of Object.entries(states)) {
+    S.camera = view;
+    await tick();
+    if (!(await page.textContent('[data-testid="camera-line"]')).includes(words)) console.error(`the camera's line doesn't say "${words}"`);
+    if (name === "stopped") await click('[data-testid="camera"] summary');
+    const show = () => page.locator('[data-testid="camera"]').evaluate((e) => e.scrollIntoView({ block: "center" }));
+    await show();
+    await shot(`home-14-camera-${name}`);
+    await page.setViewportSize({ width: 440, height: 640 });
+    await show();
+    await shot(`home-14-camera-${name}-440`);
+    await page.setViewportSize({ width: 800, height: 600 });
+  }
+  // The switch and the list send what was chosen.
+  S.camera = camera();
+  await tick();
+  await click('[data-act="camera-switch"]');
+  await sleep(300);
+  await page.selectOption('[data-act="camera-picture"]', "transept");
+  await sleep(300);
+  if (!S.camera.on || S.camera.picture.id !== "transept") console.error("the camera's switch or list didn't reach the Launcher:", JSON.stringify(S.camera));
+}
+
 /** Home: open and closed apps, one not installed, an update; one installing while the server has
  *  crashed; the smallest window; a box behind a TV. */
 async function homeShots() {
@@ -343,8 +396,9 @@ async function homeShots() {
   await page.keyboard.press("Enter");
   await tick();
   if (!(await page.textContent('[data-act="pc-name-edit"]')).includes("Sound booth")) console.error("the new name isn't in the header");
-  // The PC's link to its site: not up yet, then paired before the link existed.
   await click('[data-act="home-back"]');
+  await cameraShots();
+  // The PC's link to its site: not up yet, then paired before the link existed.
   const LINK = { proxy: "http://127.0.0.1:5559", enrolled: true, connected: false, pairAgain: false, site: "Example Church" };
   for (const [name, link, words] of [
     ["connecting", { ...LINK, error: "The server at 192.0.2.10 doesn't answer." }, "Connecting to Example Church…"],
@@ -838,7 +892,7 @@ async function windowShots() {
   await sleep(300);
   // B27: the sites this PC's IDN Node remembers (read-only), after it came back by itself.
   S.idnSites = {
-    program: "Vesper Mosaic Display",
+    program: "Vesper Mosaic",
     sites: [
       { name: "Example Church", active: true, found: true, joined: true },
       { name: "Example Chapel", active: false, found: false, joined: true },

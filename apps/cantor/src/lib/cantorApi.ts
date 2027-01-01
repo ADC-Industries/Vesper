@@ -17,7 +17,6 @@ import type {
   CantorSources,
   CantorState,
   CantorVoice,
-  CantorVoicePairing,
   CantorVoiceSends,
   PatchCantor,
   PatchCantorVoiceDevice,
@@ -121,7 +120,8 @@ export const readSurfaces = (conn: Connection) => conn.rest.get<CantorSurfaces>(
 /** The control surfaces as wanted (both given). */
 export const putSurfaces = (conn: Connection, body: PutCantorSurfaces) => conn.rest.request<CantorSurfaces>("PUT", "/cantor/surfaces", body);
 
-// ---- Phones (`/cantor/voice…`): the musicians' phones, IDN Voice talkback, in-ear mixes ----
+// ---- Phones (`/cantor/voice…`): what the desk gives the site's phones: IDN Voice talkback and
+// in-ear mixes (the phones themselves are the site's: `SiteClient`'s) ----
 
 /** The phones, the talkback channel and where it goes. */
 export const readVoice = (conn: Connection) => conn.rest.get<CantorVoice>("/cantor/voice");
@@ -133,27 +133,6 @@ export const putVoiceSetup = (conn: Connection, body: PutCantorVoiceSetup) => co
 export const putVoiceSends = (conn: Connection, sends: CantorVoiceSends, confirm = false) =>
   conn.rest.request<CantorVoice>("PUT", "/cantor/voice/sends", { ...sends, confirm });
 
-/** A new phone: its pairing code and QR code. */
-export const addVoiceDevice = (conn: Connection) => conn.rest.request<CantorVoicePairing>("POST", "/cantor/voice/devices");
-
-/** A phone's name, mute, mixes or expiry. */
+/** A phone's mute or mixes. */
 export const patchVoiceDevice = (conn: Connection, id: string, body: PatchCantorVoiceDevice) =>
   conn.rest.request<CantorVoice>("PATCH", `/cantor/voice/devices/${encodeURIComponent(id)}`, body);
-
-/** A phone archived (off, kept in the list). */
-export const archiveVoiceDevice = (conn: Connection, id: string) =>
-  conn.rest.request<CantorVoice>("POST", `/cantor/voice/devices/${encodeURIComponent(id)}/archive`);
-
-/** An archived phone that had paired back on, with the sign-in it had (no new code). */
-export const reactivateVoiceDevice = (conn: Connection, id: string) =>
-  conn.rest.request<CantorVoice>("POST", `/cantor/voice/devices/${encodeURIComponent(id)}/reactivate`);
-
-/** A new pairing code for a phone not paired now (it replaces the phone's sign-in). */
-export const newVoiceCode = (conn: Connection, id: string) =>
-  conn.rest.request<CantorVoicePairing>("POST", `/cantor/voice/devices/${encodeURIComponent(id)}/code`);
-
-/** A phone removed. */
-export const removeVoiceDevice = (conn: Connection, id: string) => conn.rest.request<CantorVoice>("DELETE", `/cantor/voice/devices/${encodeURIComponent(id)}`);
-
-/** Every phone removed. */
-export const removeAllVoiceDevices = (conn: Connection) => conn.rest.request<CantorVoice>("DELETE", "/cantor/voice/devices");

@@ -120,7 +120,7 @@ pub fn product_name(product: &str) -> String {
         "vesper-site-manager" => "Vesper Site Manager".into(),
         "vesper-transept" => "Vesper Transept".into(),
         "vesper-cantor" => "Vesper Cantor | Live".into(),
-        "vesper-mosaic-display" => "Vesper Mosaic Display".into(),
+        "vesper-mosaic-display" => "Vesper Mosaic".into(),
         p => p.to_string(),
     }
 }
@@ -1158,10 +1158,7 @@ mod tests {
             line_of("vesper-mosaic-display").map(|l| l.prefix),
             Some("mosaic-display")
         );
-        assert_eq!(
-            product_name("vesper-mosaic-display"),
-            "Vesper Mosaic Display"
-        );
+        assert_eq!(product_name("vesper-mosaic-display"), "Vesper Mosaic");
         assert!(parse_tag("mosaic-v0.1.0").is_none());
         // The IDN Node's line is retired: its tags are no release of Vesper's any more.
         assert!(parse_tag("idn-node-v0.3.8-beta18").is_none());

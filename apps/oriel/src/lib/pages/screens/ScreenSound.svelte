@@ -1,5 +1,5 @@
 <script lang="ts">
-  // A Vesper Mosaic Display screen's sound (S1) in its Screens ▸ Displays panel: off by default;
+  // A Vesper Mosaic screen's sound (S1) in its Screens ▸ Displays panel: off by default;
   // on, the feed's sound plays on one of the box's sound cards (listed by the box through the
   // site's server: HDMI 1 told from HDMI 2), at a volume (dB, a mark at 0 dB) and muted or not.
   // Part of the screen's settings draft: saved with "Save settings".

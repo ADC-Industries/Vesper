@@ -244,14 +244,14 @@ pub struct LauncherReport {
     pub failed_installs: Vec<FailedInstall>,
     /// Health numbers.
     pub health: MachineHealth,
-    /// Vesper Mosaic Display on this machine, as it answers on loopback (`GET box`; absent:
+    /// Vesper Mosaic on this machine, as it answers on loopback (`GET box`; absent:
     /// not installed, or not answering): the site's server reaches the box with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub mosaic_display: Option<LauncherMosaicDisplay>,
 }
 
-/// Vesper Mosaic Display on a Launcher's machine (`LauncherReport.mosaicDisplay`).
+/// Vesper Mosaic on a Launcher's machine (`LauncherReport.mosaicDisplay`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherMosaicDisplay {
@@ -329,6 +329,17 @@ pub struct LauncherActions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub local_control: Option<bool>,
+    /// The site's name as it is now, for the Launcher's window and the apps (absent: this
+    /// server runs no site).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub site_name: Option<String>,
+    /// The server's addresses on its network now (IPv4, the one of its default route first). A
+    /// Launcher whose server no longer answers where it was (the router gave it another address)
+    /// takes the new one from here, and only when this answer came over the site's link.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub server_addresses: Vec<String>,
 }
 
 /// The site's update settings (the server's `GET`/`PUT /api/v1/updates/settings`, Oriel's
@@ -378,6 +389,29 @@ pub struct LauncherJoinCode {
     pub code: String,
     /// Seconds until it expires (10 minutes when made).
     pub expires_in_seconds: u64,
+}
+
+/// The pictures this server sends on the network now that a PC can show as a webcam, Vesper
+/// Camera in the Vesper Launcher (`GET /api/v1/updates/launchers/{machineId}/pictures`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CameraPictures {
+    /// The screens' outputs in the order set up, then Transept's.
+    pub pictures: Vec<CameraPicture>,
+}
+
+/// One of them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CameraPicture {
+    /// Which one, the same after it is renamed: the output's id, `transept` or
+    /// `transeptVertical`.
+    pub id: String,
+    /// The name people know: the screen's (with the output's where the screen has several), or
+    /// Transept's.
+    pub name: String,
+    /// The IDN source, `HOST (name)`.
+    pub source: String,
 }
 
 /// The PC's link to its site as the Launcher keeps it (`GET /launcher/v1/link` on the
@@ -498,7 +532,7 @@ pub struct LauncherLeft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub problem: Option<String>,
-    /// What was stopped because it needs a site (product names: Vesper Mosaic Display on a
+    /// What was stopped because it needs a site (product names: Vesper Mosaic on a
     /// display box); joining a site again sets it up again.
     #[serde(default)]
     pub stopped: Vec<String>,

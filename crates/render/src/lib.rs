@@ -152,6 +152,19 @@ pub fn make_process_device() -> anyhow::Result<(wgpu::Device, wgpu::Queue, Adapt
     let g = gpu::Gpu::current()?;
     Ok((g.device.clone(), g.queue.clone(), g.summary.clone()))
 }
+
+/// Makes every pipeline this crate has on the process's device ([`process_device`], made here
+/// when there is none) and draws a picture, so that the GPU's driver has them in its cache on
+/// disk when the next program starts. For a program that does this and ends (`vesper
+/// prepare-gpu`): the driver's cache belongs to the account, the GPU and the driver's version.
+pub fn prepare_gpu() -> anyhow::Result<(wgpu::Device, wgpu::Queue, AdapterSummary)> {
+    let g = gpu::Gpu::current()?;
+    present::prepare(&g.device);
+    let mut r = Renderer::new(RendererOptions::default())?;
+    r.render_layers(ScreenConfig::opaque(1920, 1080), &[])?;
+    g.take_errors()?;
+    Ok((g.device.clone(), g.queue.clone(), g.summary.clone()))
+}
 pub use media::{ImageSource, MAX_IMAGE_SIDE, MediaResolver};
 pub use report::{MediaIssue, RenderReport};
 pub use screen::{RenderedFrame, ScreenConfig, ScreenTarget};

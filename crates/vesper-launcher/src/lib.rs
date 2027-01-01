@@ -22,7 +22,7 @@
 //! - [`products`]: the choice saved and acted on: products installed and removed with their
 //!   progress (resumed downloads, cancel), the server's backup, a server's site.
 //! - [`restore`]: setting the PC up from a lost server's backup.
-//! - [`roles`]: acting on the machine's roles (the Vesper server, Vesper Mosaic Display).
+//! - [`roles`]: acting on the machine's roles (the Vesper server, Vesper Mosaic).
 //! - [`diagnostics`]: IDN's network checks (its doctor library) in plain language, and a report
 //!   for support.
 //! - [`github`]: Vesper's releases on GitHub when there is no church server; "Add app".
@@ -30,6 +30,7 @@
 //! - [`settings`]: restart products that stop, when updates are installed, the tray at sign-in;
 //!   the name for this PC and its short code.
 //! - [`local`]: the site's "Local control of updates" on this PC, and opening its apps.
+//! - [`camera`]: Vesper Camera, the site's picture as a webcam on this PC.
 //! - [`http`]: a minimal HTTP/1.0 client for the LAN (`vesper-client`'s, which also pairs,
 //!   talks to the site's server and stores the site's keys).
 //! - [`link`]: the PC's link to its site over IDN's link (joined at pairing with the site's
@@ -56,6 +57,7 @@ pub(crate) fn test_program(path: &std::path::Path, text: &str) {
 }
 
 pub mod api;
+pub mod camera;
 pub mod channel;
 pub mod cli;
 pub mod cloudflared;

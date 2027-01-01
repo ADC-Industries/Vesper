@@ -21,6 +21,8 @@
 //! | `POST /desk/buses/free` | [`TakenBuses`]: what was patched for it freed |
 //! | `POST /desk/reload-restored` | takes the settings a restore wrote |
 //! | `POST /desk/follow-site` | joins or leaves the site as the setting says, opens the phones' port |
+//! | `POST /desk/phone` | [`PhoneAsks`] → [`PhoneDesk`]: what the desk gives a phone of the site now |
+//! | `GET  /desk/phones/{id}/packs` | WebSocket: that phone's mix page ([`crate::packs`]; the server checked its credential) |
 //! | `POST /desk/follow-library` | records into the media library, or no longer |
 //! | `POST /desk/look-again` | [`Look`]: tries again what couldn't start as it should |
 //! | `GET  /desk/sockets/{id}` | whether a socket of the apps' is open |
@@ -29,16 +31,22 @@
 use crate::Cantor;
 use crate::api::Api;
 use crate::markers::ShowCue;
+use crate::packs;
 use crate::stream::TakenBuses;
-use axum::extract::{Path, RawQuery, State};
+use crate::voice::PhoneOnDesk;
+use axum::extract::{Path, RawQuery, State, WebSocketUpgrade};
+use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use protocol::{ApiError, CantorStatus, ErrorCode, PatchTranseptSoundLevel, TranseptCantorMix};
+use protocol::{
+    ApiError, CantorStatus, ErrorCode, PatchTranseptSoundLevel, PhoneDesk, TranseptCantorMix,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use vesper_core::http::{ApiResult, Error, ok, query_param};
+use vesper_core::passed::Caller;
 
 /// What the server asks the desk again and again, in one answer.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -60,6 +68,9 @@ pub struct DeskStatus {
     pub looks_again: bool,
     /// The phones' port while it serves.
     pub phones_port: Option<u16>,
+    /// The site's phones it gives a mix or hears now (`None`: the desk doesn't run).
+    #[serde(default)]
+    pub phones: Option<Vec<PhoneOnDesk>>,
 }
 
 impl DeskStatus {
@@ -73,8 +84,19 @@ impl DeskStatus {
             soundcheck: c.soundcheck(),
             looks_again: c.looks_again(),
             phones_port: c.phones_port(),
+            phones: c.voice_phones(),
         }
     }
+}
+
+/// A phone of the site asks for its session ([`Cantor::voice_phone`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneAsks {
+    /// Its id.
+    pub id: String,
+    /// The address it reached the server by.
+    pub host: String,
 }
 
 /// The recording being made.
@@ -137,6 +159,8 @@ pub fn routes(api: &Api) -> Router {
         .route("/reload-restored", post(reload_restored))
         .route("/follow-site", post(follow_site))
         .route("/follow-library", post(follow_library))
+        .route("/phone", post(phone))
+        .route("/phones/{id}/packs", get(phone_packs))
         .route("/look-again", post(look_again))
         .route("/sockets/{id}", get(socket_open))
         .route("/sockets/{id}/end", post(end_socket))
@@ -255,6 +279,22 @@ async fn free_buses(State(api): State<Api>, Json(taken): Json<TakenBuses>) -> Ap
         Ok(())
     })
     .await
+}
+
+async fn phone(State(api): State<Api>, Json(b): Json<PhoneAsks>) -> ApiResult<PhoneDesk> {
+    run(&api, move |c| c.voice_phone(&b.id, &b.host)).await
+}
+
+async fn phone_packs(
+    State(api): State<Api>,
+    who: Caller,
+    Path(id): Path<String>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let open = api.sockets().open(&who);
+    let cantor = api.cantor().clone();
+    ws.max_message_size(packs::ASK_MAX)
+        .on_upgrade(move |socket| packs::connection(cantor, id, socket, open))
 }
 
 async fn reload_restored(State(api): State<Api>) -> ApiResult<()> {

@@ -139,7 +139,7 @@ function initial() {
           products: [
             {
               product: "vesper-mosaic-display",
-              name: "Mosaic Display",
+              name: "Mosaic",
               version: "0.1.0",
               state: "running",
               restarts: 0,

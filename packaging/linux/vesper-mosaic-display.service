@@ -1,4 +1,4 @@
-# Vesper Mosaic Display: the program on a Mosaic display box. It drives the box's displays
+# Vesper Mosaic: the program on a Mosaic display box. It drives the box's displays
 # with kernel mode setting (no desktop: it is the card's DRM master), receives the site's
 # sources over IDN Open Protocol (compatible with NDI®) and serves the box API
 # (https://<box>:5557/api/v1/, http://127.0.0.1:5558/api/v1/ for the Launcher).
@@ -6,7 +6,7 @@
 # State: /var/lib/vesper-mosaic-display (screens.json, the hosted IDN Node's state).
 # Logs: journalctl -u vesper-mosaic-display.
 [Unit]
-Description=Vesper Mosaic Display
+Description=Vesper Mosaic
 Documentation=file:///usr/share/doc/vesper-mosaic-display/README
 Wants=network-online.target
 # After the boot splash lets go of the display card, so this program becomes its DRM master.

@@ -860,6 +860,7 @@ pub fn spawn_embedded_audio(
     std::thread::Builder::new()
         .name("out audio".into())
         .spawn(move || {
+            audio::sound_thread();
             let mut held: VecDeque<audio::TapBlock> = VecDeque::new();
             let mut errors = 0u64;
             while !stop.load(Ordering::Acquire) {

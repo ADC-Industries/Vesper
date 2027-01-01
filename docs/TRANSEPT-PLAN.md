@@ -738,7 +738,7 @@ the wire is in the protocol README, "Transept" ▸ "Previews as IDN media".
   shared-memory rings (`machine/1`), with no encode at all.
 - **App shell** (`apps/transept/src-tauri/src/media.rs`): connects to the PC's IDN Node (the one
   the Launcher hosts for the PC's link, its endpoint in `LauncherLink.nodeEndpoint`; else the
-  machine's own, which a Vesper server or Mosaic Display on the PC hosts on the machine's
+  machine's own, which a Vesper server or Mosaic on the PC hosts on the machine's
   endpoint) and opens one IDN input per stream with the Node's `secure_config` and
   `link_config` (the site's encryption), asking 960 × 540 for Program and Preview and
   1280 × 720 for the multiview. Each picture is turned into I420 (nearest samples, fitted inside

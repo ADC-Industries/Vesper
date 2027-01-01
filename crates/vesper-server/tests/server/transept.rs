@@ -850,8 +850,6 @@ async fn operators_move_cameras_and_admins_set_them_up() {
     let forged = Caller {
         by: "Somebody else".into(),
         client: "Somebody else".into(),
-        address: "192.0.2.1".parse().unwrap(),
-        server: "forged.example".into(),
         socket: None,
         new_id: Some("forged".into()),
         titles_only: true,

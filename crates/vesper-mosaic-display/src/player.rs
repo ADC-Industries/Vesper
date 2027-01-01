@@ -18,8 +18,9 @@
 //! in the wall's sync group (one receiver per source and group), and its pictures are sent
 //! to the display in order, each for the vertical blank nearest its presentation instant.
 
-use crate::fallback::{Show, Timeline};
+use crate::fallback::{Decision, Show, Timeline};
 use crate::media_store::{Logo, MediaStore};
+use crate::offline_mark::SiteWatch;
 use crate::screens::{Engine, ShowStatus, Showing};
 use crate::sound::{Ring, ScreenSound, SoundOut};
 use crate::wall;
@@ -434,6 +435,8 @@ pub struct GpuEngine {
     sound: Option<Arc<SoundOut>>,
     /// The screens' fallback slideshows (none: no screen has one; [`crate::slideshow`]).
     slideshows: Option<Arc<crate::slideshow::Slideshows>>,
+    /// Whether the box's site answers (the mark on the screens, [`crate::offline_mark`]).
+    site: SiteWatch,
 }
 
 impl GpuEngine {
@@ -452,7 +455,14 @@ impl GpuEngine {
             media: None,
             sound: None,
             slideshows: None,
+            site: SiteWatch::default(),
         }
+    }
+
+    /// Screens without a live picture say when the box's site doesn't answer, as `site` has it.
+    pub fn with_site(mut self, site: SiteWatch) -> GpuEngine {
+        self.site = site;
+        self
     }
 
     /// Screens fall back to the logo in `media` ([`crate::fallback`]).
@@ -511,6 +521,7 @@ struct ScreenShared {
     extra: Mutex<Extra>,
     media: Option<Arc<MediaStore>>,
     slideshows: Option<Arc<crate::slideshow::Slideshows>>,
+    site: SiteWatch,
 }
 
 /// A screen's identify label, test pattern, fallback timeline and sound state.
@@ -591,6 +602,7 @@ impl Engine for GpuEngine {
             }),
             media: self.media.clone(),
             slideshows: self.slideshows.clone(),
+            site: self.site.clone(),
         });
         let stream = self.streams.fetch_add(1, Ordering::Relaxed);
         let sh = shared.clone();
@@ -821,9 +833,8 @@ pub struct Overlays {
     pub identify: Option<Vec<String>>,
     /// A test pattern instead of the picture, captioned with this name.
     pub pattern: Option<String>,
-    /// The "offline" mark in the corner (a fallback slideshow's still is up;
-    /// [`crate::offline_mark`]).
-    pub offline: bool,
+    /// What the mark in the corner says ([`crate::offline_mark`]; `None`: no mark).
+    pub mark: Option<String>,
 }
 
 /// The logo's cache key in the renderer (apart from other images' keys).
@@ -843,7 +854,8 @@ pub fn render_frame(
     mode: DisplayMode,
     settings: &BoxScreenSettings,
 ) -> anyhow::Result<Option<RenderedFrame>> {
-    let plain = overlays.pattern.is_none() && overlays.identify.is_none() && !overlays.offline;
+    let plain =
+        overlays.pattern.is_none() && overlays.identify.is_none() && overlays.mark.is_none();
     if plain && let Base::Picture(p, stream, seq) = base {
         return render_picture(renderer, target, p, stream, seq, mode, settings);
     }
@@ -886,8 +898,11 @@ pub fn render_frame(
         .identify
         .as_ref()
         .map(|lines| strip(render::patterns::identify_overlay(lines, (w, h))));
-    let mark = (overlays.offline && pattern.is_none())
-        .then(|| crate::offline_mark::scene((w, h), settings.mosaic.rotation, !no_fonts));
+    let mark = overlays
+        .mark
+        .as_ref()
+        .filter(|_| pattern.is_none())
+        .map(|m| crate::offline_mark::scene((w, h), settings.mosaic.rotation, m, !no_fonts));
     let mut layers: Vec<LayerContent<'_>> = Vec::new();
     match (&pattern, base) {
         (Some(p), _) => layers.extend(p.layers()),
@@ -1331,14 +1346,11 @@ fn show(
             playback.stop(store, &sh.name);
             still = None;
         }
-        // The "offline" mark over a slideshow's still, unless switched off.
-        let offline = decided.show == Show::Slideshow
-            && still.is_some()
-            && sh.slideshows.as_ref().is_some_and(|s| s.marked(&sh.name));
+        let mark = mark_now(&sh, decided, still.is_some(), &settings);
         let overlays = Overlays {
             identify,
             pattern: pattern.then(|| sh.name.clone()),
-            offline,
+            mark,
         };
         let plain = overlays == Overlays::default();
         let next = match decided.show {
@@ -1460,6 +1472,35 @@ fn show(
             Err(e) => report(&sh, Err(e)),
         }
     }
+}
+
+/// What the mark in the screen's corner says now ([`crate::offline_mark`]): over a slideshow's
+/// still (`still`: one is up), unless switched off, that the screen isn't live; over any fallback
+/// that the box's site doesn't answer.
+fn mark_now(
+    sh: &ScreenShared,
+    decided: Decision,
+    still: bool,
+    settings: &BoxScreenSettings,
+) -> Option<String> {
+    use protocol::mosaic::MosaicScreenStatus as S;
+    let searching = || {
+        // (A wall is one picture: said once, in its corner.)
+        let corner = settings
+            .mosaic
+            .tile
+            .as_ref()
+            .is_none_or(|t| t.row + 1 >= t.rows && t.column + 1 >= t.columns);
+        sh.site.words().filter(|_| corner)
+    };
+    if decided.show == Show::Slideshow && still {
+        let marked = sh.slideshows.as_ref().is_some_and(|s| s.marked(&sh.name));
+        return marked
+            .then(|| searching().unwrap_or_else(|| crate::offline_mark::TEXT.to_string()));
+    }
+    matches!(decided.status, S::Idle | S::Fallback)
+        .then(searching)
+        .flatten()
 }
 
 fn report(sh: &ScreenShared, r: anyhow::Result<()>) {

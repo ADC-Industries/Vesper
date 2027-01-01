@@ -1,5 +1,5 @@
 //! The machine's Node's link through its local API (idn-node.md §N.46), for a Launcher on a
-//! machine whose Node another Vesper program hosts (a Vesper server, Vesper Mosaic Display):
+//! machine whose Node another Vesper program hosts (a Vesper server, Vesper Mosaic):
 //! one Node per machine, so one site clock and one listener (`vesper_idn_host`, "The
 //! machine's link"). The Node's API is on loopback (`127.0.0.1:29208`) with a bearer token in
 //! the Node's state folder (`<data>/idn-node/api.token`, readable by administrators and the

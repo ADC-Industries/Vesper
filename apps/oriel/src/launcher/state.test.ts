@@ -48,7 +48,7 @@ function machine(over: Partial<MachineView> = {}): MachineView {
       { key: "oriel", product: "vesper-oriel", name: "Oriel", what: "The control app", wanted: true, default: true, installed: true, available: true },
       { key: "server", product: "vesper", name: "Vesper server", what: "Sends slides", wanted: true, default: true, installed: true, available: true },
       { key: "codex", name: "Codex", what: "The library", wanted: true, default: true, installed: true, available: true },
-      { key: "display", product: "vesper-mosaic-display", name: "Mosaic Display", what: "Shows screens", wanted: false, default: false, installed: false, available: true },
+      { key: "display", product: "vesper-mosaic-display", name: "Mosaic", what: "Shows screens", wanted: false, default: false, installed: false, available: true },
     ],
     site: { mode: "new", name: "Example Church" },
     source: "auto",
@@ -132,7 +132,7 @@ describe("this PC's products through the shared machine state", () => {
   });
 
   it("offers the same actions as Vesper Site Manager, the server's uninstall included (this machine)", async () => {
-    const { api } = launcher({ "GET /overview": () => [200, overview()], "GET /catalogue": () => [200, { products: [{ product: "vesper-mosaic-display", name: "Mosaic Display", stable: "0.5.0", platforms: [], sources: ["github"] }] }] });
+    const { api } = launcher({ "GET /overview": () => [200, overview()], "GET /catalogue": () => [200, { products: [{ product: "vesper-mosaic-display", name: "Mosaic", stable: "0.5.0", platforms: [], sources: ["github"] }] }] });
     const st = new LauncherState(api);
     await st.products.load();
     const a = st.products.actions();
@@ -146,7 +146,7 @@ describe("this PC's products through the shared machine state", () => {
       ["update", null],
       ["uninstall", null],
     ]);
-    expect(a.installs.map((x) => x.label)).toEqual(["Install Mosaic Display 0.5.0"]);
+    expect(a.installs.map((x) => x.label)).toEqual(["Install Mosaic 0.5.0"]);
     expect(st.ov?.setup.machineName).toBe("BOOTH-PC");
   });
 });

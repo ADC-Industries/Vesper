@@ -694,7 +694,7 @@ async fn fake_status() -> axum::Json<Value> {
         "products": [
             {"product": "vesper", "name": "Vesper", "version": "0.4.3", "state": "running", "restarts": 0},
             {"product": "oriel", "name": "Vesper Oriel", "version": "0.4.3", "state": "installed", "restarts": 0},
-            {"product": "mosaic-display", "name": "Vesper Mosaic Display", "state": "stopped", "restarts": 0}
+            {"product": "mosaic-display", "name": "Vesper Mosaic", "state": "stopped", "restarts": 0}
         ],
         "health": {"cpus": 4, "gpus": []}
     }))

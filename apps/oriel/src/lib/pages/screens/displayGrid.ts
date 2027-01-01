@@ -1,6 +1,6 @@
 // Screens ▸ Displays: the one grid of every screen the operator has (unit tested): the displays
 // plugged into this server (Vesper's own outputs, set up on the Screens tab) first, then the
-// display boxes' screens (Vesper Mosaic Display, mosaic.ts). What each shows and how it is doing,
+// display boxes' screens (Vesper Mosaic, mosaic.ts). What each shows and how it is doing,
 // in words.
 
 import type { DisplayInfo, OutputState, ScreenState } from "$protocol";

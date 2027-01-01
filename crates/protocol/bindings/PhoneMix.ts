@@ -3,7 +3,7 @@
 /**
  * One in-ear mix a phone may use.
  */
-export type CantorVoiceMix = { 
+export type PhoneMix = { 
 /**
  * The mix's id.
  */

@@ -132,7 +132,9 @@ pub mod machine;
 pub mod media_worker;
 pub mod mosaic;
 pub mod own_address;
+pub mod phones;
 pub mod playlist_use;
+pub mod prepare_gpu;
 pub mod presence;
 pub mod preview;
 pub mod programs;
@@ -488,6 +490,12 @@ impl Shared {
             && let Some(node) = self.mosaic.machine_node()
         {
             s.transept.node_came(node);
+        }
+        // (What this process itself sends and receives: all of it without the display program.)
+        if !output::idn::node_is_up()
+            && let Some(node) = self.mosaic.machine_node()
+        {
+            output::idn::use_node(&node);
         }
         if let Some(c) = self.cantor.here().filter(|c| c.looks_again()) {
             c.look_again();
@@ -1709,10 +1717,8 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         }
     });
 
-    // Cantor's phones: their expiry dates, looked at every second.
-    if let Some(c) = shared.cantor.here() {
-        cantor::voice::start(c, stx.subscribe());
-    }
+    // The site's phones: the desk follows them, the apps hear who is connected.
+    phones::start(&shared, stx.subscribe());
 
     // Mosaic: the site's display boxes, read every few seconds (on the site's server).
     mosaic::start(&shared, stx.subscribe());

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Cross-builds the Vesper Launcher for Windows (x86_64-pc-windows-gnu, MinGW-w64) on Linux,
 # with its tray app, and packs its installer: packaging/out/vesper-launcher-<version>-setup.exe.
-# (No IDN Node since 0.2.0: the Vesper server hosts the machine's Node.)
+# (No IDN Node since 0.2.0: the Vesper server hosts the machine's Node.) Of IDN's programs it
+# ships Vesper Camera's only: packaging/vesper-camera.sh.
 #
 #   packaging/windows/build-launcher.sh [--no-build]
 #
@@ -35,6 +36,10 @@ if [[ $build == 1 ]]; then
   (cd "$root/apps/launcher-tray/src-tauri" && cargo build --release --locked --target "$target" --target-dir "$target_dir")
   { [[ -d "$root/node_modules" ]] || (cd "$root" && npm ci --prefer-offline); } && (cd "$root/apps/oriel" && npm run build)
 fi
+camera_args=(windows-x64)
+[[ $build == 1 ]] || camera_args+=(--no-build)
+camera="$("$root/packaging/vesper-camera.sh" "${camera_args[@]}" | tail -n1)"
+
 ui="$root/apps/oriel/dist"
 [[ -f "$ui/launcher.html" ]] || { echo "missing $ui/launcher.html (npm run build in apps/oriel)" >&2; exit 1; }
 rel="$target_dir/$target/release"
@@ -53,6 +58,7 @@ mkdir -p "$stage/licenses"
 cp "$rel/vesper-launcher.exe" "$rel/vesper-launcher-tray.exe" "$stage/"
 x86_64-w64-mingw32-strip "$stage/vesper-launcher.exe" "$stage/vesper-launcher-tray.exe"
 cp "$webview2" "$stage/WebView2Loader.dll"
+install -D -t "$stage/camera" "$camera/idn-display.exe" "$camera/idn_camera.dll"
 cp "$root/apps/launcher-tray/src-tauri/icons/icon.ico" "$stage/vesper-launcher.ico"
 cp "$here/launcher-task.ps1" "$stage/"
 # The Launcher's window, served by its local API from ui\ next to vesper-launcher.exe: the
@@ -68,7 +74,7 @@ cp "$root/COPYRIGHT" "$stage/licenses/LICENSES.txt"
 
 # Every DLL the programs import must be Windows' own or shipped next to them.
 missing=0
-for exe in "$stage"/*.exe; do
+for exe in "$stage"/*.exe "$stage"/camera/*; do
   while read -r dll; do
     lower="${dll,,}"
     if [[ -f "$(dirname "$exe")/$dll" ]]; then continue; fi

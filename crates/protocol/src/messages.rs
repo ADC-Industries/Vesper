@@ -419,7 +419,7 @@ pub enum ErrorCode {
     /// This box is a show box: the request belongs to the box that holds the site's Codex
     /// (uploads, collection administration). The body's `codex` names that box (409).
     CodexElsewhere,
-    /// A Vesper Mosaic Display box's service can't join a site because the machine's IDN Node
+    /// A Vesper Mosaic box's service can't join a site because the machine's IDN Node
     /// runs in another program (its loopback `POST join`, 409): that Node joins with its own
     /// tools, or is removed and the service restarted. Not worth trying again.
     OtherIdnNode,

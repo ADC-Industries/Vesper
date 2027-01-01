@@ -273,6 +273,12 @@ impl Client {
         )
     }
 
+    /// `GET /updates/launchers/{machineId}/pictures`: what the site's server sends on the
+    /// network that the machine can show as a webcam (its Launcher key).
+    pub fn camera_pictures(&self, machine: &str) -> Result<protocol::CameraPictures, ClientError> {
+        self.get(&format!("/updates/launchers/{machine}/pictures"))
+    }
+
     /// `DELETE /updates/launchers/{machineId}`: the machine leaves the site (its PC row and
     /// every key of it go; its Launcher key).
     pub fn leave_site(&self, machine: &str) -> Result<(), ClientError> {

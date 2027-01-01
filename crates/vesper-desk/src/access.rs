@@ -42,20 +42,8 @@ pub const ROUTES: &[(&str, &[Method])] = &[
     ("/cantor/voice", &[Method::GET]),
     ("/cantor/voice/setup", &[Method::PUT]),
     ("/cantor/voice/sends", &[Method::PUT]),
-    ("/cantor/voice/devices", &[Method::POST, Method::DELETE]),
-    (
-        "/cantor/voice/devices/{id}",
-        &[Method::PATCH, Method::DELETE],
-    ),
-    ("/cantor/voice/devices/{id}/archive", &[Method::POST]),
-    ("/cantor/voice/devices/{id}/reactivate", &[Method::POST]),
-    ("/cantor/voice/devices/{id}/code", &[Method::POST]),
-    ("/cantor/voice/enrol", &[Method::POST]),
-    (PHONE_SESSION, &[Method::POST]),
+    ("/cantor/voice/devices/{id}", &[Method::PATCH]),
 ];
-
-/// The phones' route whose `Authorization` is the phone's own credential, for the desk to check.
-pub const PHONE_SESSION: &str = "/cantor/voice/session";
 
 const METERS: &str = "/cantor/meters";
 const HEADPHONES: &str = "/cantor/headphones";
@@ -219,29 +207,11 @@ pub fn need(
             let detail = told::<protocol::PutCantorVoiceSends>(body)?;
             role(Operator, "cantor.voice.sends", detail, true)
         }
-        ("POST", "/cantor/voice/devices") => role(Operator, "cantor.voice.add", json!({}), true),
-        ("DELETE", "/cantor/voice/devices") => {
-            role(Operator, "cantor.voice.removeAll", json!({}), true)
-        }
         ("PATCH", "/cantor/voice/devices/{id}") => {
             let mut detail = told::<protocol::PatchCantorVoiceDevice>(body)?;
             detail["id"] = json!(first);
             role(Operator, "cantor.voice.device", detail, true)
         }
-        ("DELETE", "/cantor/voice/devices/{id}") => {
-            role(Operator, "cantor.voice.remove", json!({"id": first}), true)
-        }
-        ("POST", "/cantor/voice/devices/{id}/archive") => {
-            role(Operator, "cantor.voice.archive", json!({"id": first}), true)
-        }
-        ("POST", "/cantor/voice/devices/{id}/reactivate") => {
-            let detail = json!({"id": first});
-            role(Operator, "cantor.voice.reactivate", detail, true)
-        }
-        ("POST", "/cantor/voice/devices/{id}/code") => {
-            role(Operator, "cantor.voice.code", json!({"id": first}), true)
-        }
-        ("POST", "/cantor/voice/enrol" | "/cantor/voice/session") => Need::Nothing,
         _ => {
             return Err(ApiError::new(
                 ErrorCode::NotFound,
@@ -280,8 +250,6 @@ mod tests {
             ("GET", "/cantor/recordings"),
             ("GET", "/cantor/peaks"),
             ("GET", "/cantor/voice"),
-            ("POST", "/cantor/voice/enrol"),
-            ("POST", "/cantor/voice/session"),
         ];
         for (route, methods) in ROUTES {
             for m in *methods {

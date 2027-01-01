@@ -3,7 +3,7 @@
 //! switcher's ([`SwitcherTold`]).
 
 use crate::cantor::serve::DeskStatus;
-use crate::cantor::{PhoneSite, VoiceAdmin};
+use crate::cantor::{SitePhone, VoiceAdmin};
 use crate::switcher::ScreenInfo;
 use crate::switcher::gateways::Busy;
 use axum::extract::Request;
@@ -57,7 +57,8 @@ pub struct Facts {
     pub site: Option<OwnSite>,
     pub library_root: Option<PathBuf>,
     pub voice: Option<VoiceAdmin>,
-    pub phones: Option<PhoneSite>,
+    /// The site's phones.
+    pub phones: Option<Vec<SitePhone>>,
 }
 
 /// The routes of the control program the desk calls, each with a JSON body.

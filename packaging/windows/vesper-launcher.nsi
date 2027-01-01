@@ -5,7 +5,10 @@
 ; at every sign-in) into Program Files\Vesper Launcher, creates the local group "idn" (with
 ; the person signed in at the PC in it) that Vesper's programs share the machine's IDN Node with,
 ; and allows vesper-launcher.exe through the Windows firewall (on a PC without a Vesper server it
-; hosts the IDN Node of the PC's link in its own process). No IDN Node program of its own since
+; hosts the IDN Node of the PC's link in its own process). Vesper Camera (camera\): the program
+; the tray starts while the camera is on, and the camera's media source idn_camera.dll, registered
+; here for the whole PC (Windows' camera service loads it; Windows 11 only, unused before it) and
+; unregistered by the uninstaller. No IDN Node program of its own since
 ; 0.2.0: an idn-node\ folder an earlier version installed is left as it is on upgrade and
 ; removed by the uninstaller. Its state folder is
 ; %ProgramData%\Vesper Launcher (launcher.json, the site's Launcher key, kept packages). On its
@@ -67,6 +70,21 @@ VIAddVersionKey "LegalCopyright" "MIT OR Apache-2.0"
 !macro Task SCRIPT_ARGS
   nsExec::ExecToLog '"${POWERSHELL}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\launcher-task.ps1" ${SCRIPT_ARGS}'
   Pop $0
+!macroend
+
+; The 64-bit one, as above.
+!define REGSVR32 "$WINDIR\Sysnative\regsvr32.exe"
+; Deletes the camera's media source; one in use is renamed and deleted at the next restart (which
+; nobody has to do now: no "restart" question at the end).
+!macro DropCameraSource
+  Delete "$INSTDIR\camera\idn_camera.dll"
+  ${If} ${FileExists} "$INSTDIR\camera\idn_camera.dll"
+    GetTempFileName $R4 "$INSTDIR\camera"
+    Delete $R4
+    Rename "$INSTDIR\camera\idn_camera.dll" $R4
+    Delete /REBOOTOK $R4
+    SetRebootFlag false
+  ${EndIf}
 !macroend
 
 Function .onInit
@@ -153,6 +171,17 @@ Section "Vesper Launcher" SecMain
   File /r "${STAGE}\ui\*"
   SetOutPath "$INSTDIR\licenses"
   File /r "${STAGE}\licenses\*"
+
+  ; Vesper Camera. Windows' camera service may still hold the media source of the version before
+  ; (a video call is on): that one is moved aside and goes at the next restart.
+  SetOutPath "$INSTDIR\camera"
+  File "${STAGE}\camera\idn-display.exe"
+  !insertmacro DropCameraSource
+  File "${STAGE}\camera\idn_camera.dll"
+  ExecWait '"${REGSVR32}" /s "$INSTDIR\camera\idn_camera.dll"' $0
+  ${If} $0 != 0
+    DetailPrint "Vesper Camera could not be registered (code $0): it needs Windows 11."
+  ${EndIf}
   SetOutPath "$INSTDIR"
 
   ; The configuration: the Launcher itself as a product (its self-update). Kept when an admin
@@ -177,7 +206,7 @@ Section "Vesper Launcher" SecMain
   ; Firewall: on a PC without a Vesper server the Launcher hosts the IDN Node of the PC's link
   ; in its own process (the apps' IDN media come through it: receiving, discovery (mDNS) and
   ; the site's time (PTP 319/320)); its local API, window and the apps' proxy are on 127.0.0.1
-  ; only. One program rule covers it, as Vesper Mosaic Display's installer does its own. The
+  ; only. One program rule covers it, as Vesper Mosaic's installer does its own. The
   ; "Vesper IDN Node" rules an earlier version made for its idn-node\ folder stay while that
   ; folder does (the uninstaller removes both).
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Vesper Launcher"'
@@ -245,6 +274,11 @@ Section "Uninstall"
   DeleteRegValue HKLM "${RUN_KEY}" "Vesper Launcher"
   Delete "$SMPROGRAMS\Vesper Launcher.lnk"
 
+  ExecWait '"${REGSVR32}" /u /s "$INSTDIR\camera\idn_camera.dll"' $0
+  !insertmacro DropCameraSource
+  RMDir /r /REBOOTOK "$INSTDIR\camera"
+  SetRebootFlag false
+
   Delete "$INSTDIR\vesper-launcher.exe"
   Delete "$INSTDIR\vesper-launcher-tray.exe"
   Delete "$INSTDIR\WebView2Loader.dll"
@@ -254,7 +288,8 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\ui"
   RMDir /r "$INSTDIR\licenses"
   Delete "$INSTDIR\uninstall.exe"
-  RMDir "$INSTDIR"
+  RMDir /REBOOTOK "$INSTDIR"
+  SetRebootFlag false
 
   DeleteRegKey HKLM "${UNINST_KEY}"
   DeleteRegKey HKLM "Software\Vesper\Launcher"

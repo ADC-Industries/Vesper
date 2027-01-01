@@ -170,7 +170,7 @@ fn send(channel: &Channel<InvokeResponseBody>, v: serde_json::Value) -> bool {
 pub enum NodeVia {
     /// The Node the Launcher hosts for this PC's link.
     Launcher,
-    /// The machine's own Node (a Vesper server or Mosaic Display hosts it, or an installed one).
+    /// The machine's own Node (a Vesper server or Mosaic hosts it, or an installed one).
     Machine,
 }
 

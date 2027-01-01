@@ -117,6 +117,7 @@ pub const SETTINGS_FILE: &str = "machine/transept.json";
 
 /// The engine's program name: on the network as `HOST (Transept)`.
 pub const PROGRAM_NAME: &str = "Transept";
+pub use vertical::MIX_NAME as VERTICAL_NAME;
 
 /// The program format by default where the engine composites on the GPU.
 pub const GPU_FORMAT: TranseptFormat = TranseptFormat {

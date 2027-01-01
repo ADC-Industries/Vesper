@@ -889,6 +889,64 @@ async fn a_launcher_holds_its_pcs_app_keys_and_has_them_reissued() {
     assert_eq!(a.handoff(PcApp::Oriel).unwrap(), h);
 }
 
+/// Vesper Camera's list: a PC's own Launcher key gets the pictures this server sends over IDN Open
+/// Protocol, by the screens' names; another PC's key and no key get none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_launcher_lists_the_pictures_for_its_camera() {
+    let fx = fixture("updates-launcher-pictures");
+    let server = start_with_site(&fx, true, vesper_server::site::SiteConfig::loopback()).await;
+    let addr = server.addr;
+    let url = format!("http://{addr}");
+    crate::site::operator_pcs(addr, None).await;
+    let a = launcher(&fx, "launcher-a", "Office PC");
+    a.join(&url, Some(server.pairing_code()), None)
+        .await
+        .unwrap();
+    let b = launcher(&fx, "launcher-b", "Other PC");
+    b.join(&url, Some(server.pairing_code()), None)
+        .await
+        .unwrap();
+    let path = format!("/api/v1/updates/launchers/{}/pictures", a.machine_id());
+    let ask = |key: Option<String>| {
+        let path = path.clone();
+        async move {
+            let auth = key.map(|k| format!("Bearer {k}"));
+            let headers: Vec<_> = auth.iter().map(|k| ("Authorization", k.as_str())).collect();
+            http(addr, "GET", &path, &headers, None).await
+        }
+    };
+    let own = Some(a.site().unwrap().token.clone());
+    let other = Some(b.site().unwrap().token.clone());
+    assert_eq!(ask(other).await.status, 403);
+    assert_eq!(ask(None).await.status, 403);
+    let none = ok(&ask(own.clone()).await, 200, "the list");
+    assert_eq!(none, json!({"pictures": []}));
+
+    let name = format!("Camera list {}", std::process::id());
+    let r = http(
+        addr,
+        "POST",
+        "/api/v1/outputs",
+        &[],
+        Some(json!({"screen": fx.audience.id, "transport": {"type": "idn", "sourceName": name}})),
+    )
+    .await;
+    let output = ok(&r, 201, "an output");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let list = loop {
+        let v = ok(&ask(own.clone()).await, 200, "the list");
+        if v["pictures"] != json!([]) || std::time::Instant::now() > deadline {
+            break v;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    };
+    let p = &list["pictures"][0];
+    assert_eq!(p["id"], output["id"], "{list}");
+    assert_eq!(p["name"], fx.audience.name, "{list}");
+    let source = p["source"].as_str().unwrap();
+    assert!(source.ends_with(&format!("({name})")), "{source}");
+}
+
 /// Round 3: a display box's Launcher gets a join code from the site's server with its own
 /// Launcher key (for `vesper-mosaic-display join CODE`), so nobody types a second code. Only for its own
 /// machine; nobody else's key gets one here. Asking again takes the machine's waiting code back.

@@ -4,8 +4,8 @@
 // stops; Cancel has the focus), one nobody uses, one somebody opened in between; turning it on
 // without a question; Chapel Box's (one that crashed, the library its Codex shows); a server out
 // of reach; Core restarted (this server is away for a few seconds, without an error); an
-// operator, who only sees them; Details without what moved here; a server without a device in the
-// site (its card has them), and one that hasn't joined it.
+// operator, who only sees them; the one panel with the rest of the server under it; a server
+// without a device in the site (its card has them), and one that hasn't joined it.
 export default async function ({ page, stub, go, reopen, ctl, settle, shot, step }) {
   await ctl("site", { reset: true, local: true });
   await ctl("site", { local: true });
@@ -119,16 +119,16 @@ export default async function ({ page, stub, go, reopen, ctl, settle, shot, step
       await shot("services-away");
       await ctl("services", { away: null });
     });
-    await step("services: Details without them", async () => {
-      await row("Chapel Box").getByRole("button", { name: "Details" }).click();
-      const details = page.getByTestId("device-details");
-      await details.waitFor({ timeout: 5000 });
-      if (await panel.count()) throw new Error("Services and Details are open at once");
-      if (await details.getByTestId("box-codex").count()) throw new Error("the library picker is still in Details");
-      await details.scrollIntoViewIfNeeded();
+    await step("services: one panel with everything about the server", async () => {
+      if (await row("Chapel Box").getByRole("button", { name: "Details" }).count()) throw new Error("a server has a Details button beside Services");
+      const all = page.getByTestId("device-details");
+      for (const id of ["machine-problems", "services-panel", "machine-device"]) if ((await all.getByTestId(id).count()) !== 1) throw new Error(`${id} isn't in the server's panel once`);
+      await all.getByRole("button", { name: "Remove from site…" }).scrollIntoViewIfNeeded();
       await settle(300);
-      await shot("services-details");
-      if (await row("Lobby Display").getByRole("button", { name: "Services" }).count()) throw new Error("a display box offers Services");
+      await shot("services-rest");
+      const lobby = row("Lobby Display");
+      if (await lobby.getByRole("button", { name: "Services" }).count()) throw new Error("a display box offers Services");
+      if (!(await lobby.getByRole("button", { name: "Details" }).count())) throw new Error("a display box has no Details");
     });
     await step("services: an operator only sees them", async () => {
       await ctl("site", { access: "operatorPcs", local: false });

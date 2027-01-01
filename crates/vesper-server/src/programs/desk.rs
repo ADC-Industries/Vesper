@@ -20,7 +20,7 @@ use super::told::{CONTROL_FACTS, DESK_EVENTS, DeskTold, Facts, Item, OwnSite, To
 use crate::cantor::api::Api;
 use crate::cantor::serve::{self, DeskStatus};
 use crate::cantor::{
-    Cantor, Discovery, Host, LibraryItem, MEMBER_DIR, MEMBER_NAME, PhoneSite, ProgramSound,
+    Cantor, Discovery, Host, LibraryItem, MEMBER_DIR, MEMBER_NAME, ProgramSound, SitePhone,
     SiteToken, VoiceAdmin, voice,
 };
 use crate::lock;
@@ -68,6 +68,8 @@ pub struct RemoteHost {
     /// As last heard, and whether the control program told them itself since the start.
     facts: watch::Sender<Facts>,
     heard: watch::Sender<bool>,
+    /// Grows with every change of the site's phones.
+    phones: watch::Sender<u64>,
     /// Grows with everything told ([`DESK_EVENTS`]).
     changed: watch::Sender<u64>,
     notice: Mutex<Option<String>>,
@@ -106,6 +108,7 @@ impl RemoteHost {
             data: data.to_path_buf(),
             facts: watch::Sender::new(kept),
             heard: watch::Sender::new(false),
+            phones: watch::Sender::new(0),
             changed: watch::Sender::new(0),
             notice: Mutex::new(None),
             member: Mutex::default(),
@@ -126,11 +129,15 @@ impl RemoteHost {
             Heard::Event(v) => match serde_json::from_value::<Facts>(v) {
                 Ok(f) => {
                     self.keep(&f);
+                    let phones = self.facts.borrow().phones != f.phones;
                     self.facts.send_if_modified(|old| {
                         let new = *old != f;
                         *old = f;
                         new
                     });
+                    if phones {
+                        self.phones.send_modify(|n| *n += 1);
+                    }
                     if !self.heard.send_replace(true) {
                         tracing::info!("the control program is here");
                     }
@@ -293,7 +300,7 @@ impl Host for RemoteHost {
         self.facts.borrow().voice.clone()
     }
 
-    fn phone_site(&self) -> Option<PhoneSite> {
+    fn phones(&self) -> Option<Vec<SitePhone>> {
         self.facts.borrow().phones.clone()
     }
 
@@ -403,7 +410,11 @@ impl DeskService {
             c.follow_site();
         })
         .await;
-        voice::start(&self.cantor, self.stop.subscribe());
+        voice::start(
+            &self.cantor,
+            self.host.phones.subscribe(),
+            self.stop.subscribe(),
+        );
         loop {
             tokio::select! {
                 r = facts.changed() => if r.is_err() { return },

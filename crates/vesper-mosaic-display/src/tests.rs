@@ -637,6 +637,17 @@ impl Identity for FakeIdentity {
     }
 }
 
+#[test]
+fn a_box_knows_its_site_and_whether_it_answers() {
+    // In a site which answers neither over the link nor on the network.
+    assert_eq!(
+        crate::site_now(&FakeIdentity(Some("fp-0123"))),
+        (Some("Main Campus".to_string()), false)
+    );
+    // In none: nothing to say.
+    assert_eq!(crate::site_now(&FakeIdentity(None)), (None, false));
+}
+
 /// A Node whose link join waits until released, then is refused.
 #[derive(Default)]
 struct SlowJoin {

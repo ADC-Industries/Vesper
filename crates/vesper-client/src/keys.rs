@@ -27,8 +27,11 @@ pub struct SiteKeys {
     /// The site's id (`ServerInfo.siteId`).
     #[serde(default)]
     pub site_id: String,
-    /// The site's name as it was known when joining (the site search's, the name given to a
-    /// new site, else the server's name).
+    /// The site's name, as its server last said ([`LauncherActions.siteName`]; when joining: the
+    /// site search's, or the name given to a new site). Empty: not known yet
+    /// ([`SiteKeys::shown_name`]).
+    ///
+    /// [`LauncherActions.siteName`]: protocol::LauncherActions::site_name
     #[serde(default)]
     pub site_name: String,
     /// This PC's row in the site (`PairResponse.pcId`; a Launcher's is its machine id).
@@ -67,6 +70,15 @@ impl SiteKeys {
     /// Writes the file, readable by its owner only.
     pub fn write(&self, path: &Path) -> std::io::Result<()> {
         write_json(path, self, true)
+    }
+
+    /// The site's name for people: its server's name while the site's isn't known.
+    pub fn shown_name(&self) -> &str {
+        if self.site_name.is_empty() {
+            &self.server_name
+        } else {
+            &self.site_name
+        }
     }
 
     /// A client of the site's server with the client's own key.

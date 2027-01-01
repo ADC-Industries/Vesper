@@ -30,7 +30,8 @@ use vesper_programs::local::Refusal;
 struct ForDesk {
     server: Weak<Shared>,
     host: DeskHost,
-    changed: watch::Sender<u64>,
+    /// The site's phones changed: the desk hears of it at once.
+    changed: watch::Receiver<u64>,
 }
 
 type Svc = State<Arc<ForDesk>>;
@@ -42,7 +43,7 @@ pub fn routes(server: &Arc<Shared>, data: &Path) -> Router {
     let me = Arc::new(ForDesk {
         server: sh,
         host: DeskHost::new(server, data),
-        changed: watch::Sender::new(0),
+        changed: server.site.phones_watch(),
     });
     Router::new()
         .route(CONTROL_FACTS, get(facts))
@@ -71,7 +72,7 @@ impl ForDesk {
             site,
             library_root: self.host.library_root(),
             voice: self.host.voice_admin(),
-            phones: self.host.phone_site(),
+            phones: self.host.phones(),
         })
     }
 
@@ -89,7 +90,7 @@ impl ForDesk {
 }
 
 async fn facts(State(s): Svc, req: Request) -> Response {
-    let changed = s.changed.subscribe();
+    let changed = s.changed.clone();
     tell(req, changed, move || s.facts()).into_response()
 }
 

@@ -228,7 +228,7 @@ pub fn template(product: &str, platform: &str) -> Option<ProductConfig> {
 /// products `have` installed: a product it has no package for, that it already has, the
 /// Launcher itself (its package carries the tray; the tray's own package of 0.2.0 and earlier
 /// is retired), the Vesper server on a display
-/// box (a display box runs no Vesper server), Vesper Mosaic Display (the display box role
+/// box (a display box runs no Vesper server), Vesper Mosaic (the display box role
 /// installs it, and enables it only on a display box), and what the Launcher can't install
 /// there ([`template`]) are left out.
 pub fn offered(
@@ -512,7 +512,7 @@ mod tests {
         };
         let none: Vec<String> = Vec::new();
         // The retired IDN Node isn't offered, even by a catalogue that still lists it; Vesper
-        // Mosaic Display comes with the display box role, not "Add app".
+        // Mosaic comes with the display box role, not "Add app".
         assert_eq!(
             ids(offered(&cat, "linux-x86_64", &none, &none)),
             ["vesper", "vesper-oriel"]
@@ -583,7 +583,7 @@ mod tests {
         assert!(template("vesper-idn-node", "linux-x86_64").is_none());
         // The display box program, as its package's launcher.d file says.
         let p = template("vesper-mosaic-display", "linux-x86_64").unwrap();
-        assert_eq!(p.name, "Vesper Mosaic Display");
+        assert_eq!(p.name, "Vesper Mosaic");
         assert!(
             matches!(&p.install, InstallKind::Deb { units } if units == &["vesper-mosaic-display.service"])
         );

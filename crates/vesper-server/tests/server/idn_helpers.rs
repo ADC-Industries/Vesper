@@ -15,7 +15,7 @@ fn vesper() -> Command {
 /// Runs `cmd` with no input (closed), waits up to `limit` for it, and returns its exit code,
 /// standard output and standard error. A process still running after `limit` is killed and
 /// fails the test.
-fn run(mut cmd: Command, limit: Duration) -> (Option<i32>, String, String) {
+pub(crate) fn run(mut cmd: Command, limit: Duration) -> (Option<i32>, String, String) {
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

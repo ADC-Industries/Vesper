@@ -35,21 +35,18 @@ async fn the_desk_hears_only_from_the_server_who_asks() {
     let forged = Caller {
         by: "Somebody else".into(),
         client: "Somebody else".into(),
-        address: "192.0.2.1".parse().unwrap(),
-        server: "forged.example".into(),
         socket: None,
         new_id: None,
         titles_only: false,
     }
     .header();
     let forged = forged.to_str().unwrap();
-    let path = "/api/v1/cantor/voice/devices";
-    let r = http(addr, "POST", path, &[(CALLER_HEADER, forged)], None).await;
+    let path = "/api/v1/cantor/voice";
+    let r = http(addr, "GET", path, &[(CALLER_HEADER, forged)], None).await;
     assert_eq!(r.status, 401, "no key");
     let headers = [(CALLER_HEADER, forged), ("Authorization", bearer.as_str())];
-    let r = http(addr, "POST", path, &headers, None).await;
-    let link = ok(&r, 200, "a phone")["link"].as_str().unwrap().to_string();
-    assert!(!link.contains("forged"), "{link}");
+    let r = http(addr, "GET", path, &headers, None).await;
+    ok(&r, 200, "the phones");
     // A path or a method that isn't the desk's is as anywhere else.
     let r = call(addr, "GET", "/api/v1/cantor/none", Some(&key), None).await;
     assert_eq!(r.status, 404);

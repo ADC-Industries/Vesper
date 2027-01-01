@@ -85,6 +85,16 @@ pub fn set_epoch(at: Instant) -> bool {
     EPOCH.set(at).is_ok()
 }
 
+/// Makes the calling thread a sound thread: the system keeps it ahead of other work where it may
+/// (Windows: the "Pro Audio" class; Linux: real-time, the services' `LimitRTPRIO`). For threads
+/// every block of the sound goes through; called once, before their work.
+pub fn sound_thread() {
+    let given = idn_common::rt::sound_thread(idn_common::rt::Ask::MayWait);
+    let me = std::thread::current();
+    let name = me.name().unwrap_or("a sound thread");
+    log::info!("{name}: ahead of other work: {given}");
+}
+
 /// An instant as a timecode: 100 ns units since [`epoch`] (the network video unit). Video frames and
 /// program audio use the same scale, so equal timecodes mean "presented together".
 pub fn timecode(at: Instant) -> i64 {

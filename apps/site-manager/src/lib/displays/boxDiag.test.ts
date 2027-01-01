@@ -47,7 +47,7 @@ describe("a display box's diagnostics", () => {
 
   it("says why it couldn't be had", () => {
     const e = (status: number, message = "x") => Object.assign(new Error(message), { status });
-    expect(boxDiagError(e(409))).toContain("Vesper Mosaic Display");
+    expect(boxDiagError(e(409))).toContain("Vesper Mosaic");
     expect(boxDiagError(e(403))).toContain("operators and admins");
     expect(boxDiagError(e(503, "connection refused"))).toBe("The machine didn't answer: connection refused");
   });

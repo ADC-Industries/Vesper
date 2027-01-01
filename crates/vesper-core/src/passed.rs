@@ -19,7 +19,6 @@ use protocol::{ErrorCode, SiteRole};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, watch};
@@ -57,10 +56,6 @@ pub struct Caller {
     pub by: String,
     /// The PC (who deleted a recording).
     pub client: String,
-    /// Where the request came from (a phone's wrong pairing codes count per address).
-    pub address: IpAddr,
-    /// The address the caller reached the server by, for a phone's pairing code.
-    pub server: String,
     /// The number the server gave this socket, to end it by ([`Sockets::end`]).
     pub socket: Option<String>,
     /// The ID of what the request makes, if it makes something: given by the server, so that
@@ -313,8 +308,6 @@ mod tests {
         let who = Caller {
             by: "Zoë \"Z\" 田中\n".into(),
             client: "Desk PC".into(),
-            address: "2001:db8::1".parse().unwrap(),
-            server: "192.0.2.10:48080".into(),
             socket: Some("7".into()),
             new_id: Some("a".into()),
             titles_only: true,

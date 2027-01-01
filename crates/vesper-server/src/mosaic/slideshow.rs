@@ -1,7 +1,7 @@
 //! Display boxes' fallback slideshows (`docs/MOSAIC-DISPLAY-PLAN.md` §5, owner decision 3:
 //! rendered channels plus a pushed fallback slideshow, no signage player on the box).
 //!
-//! For every screen of a Vesper Mosaic Display box that can keep one (capability `slideshow`)
+//! For every screen of a Vesper Mosaic box that can keep one (capability `slideshow`)
 //! whose feed shows a signage channel of this server (the screen's source, or its Mosaic
 //! channel's, is the signage channel's output), this server renders the channel's current
 //! playlist as stills ([`crate::signage::Signage::stills`]: each item for a whole screen, no

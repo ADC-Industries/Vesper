@@ -11,7 +11,7 @@ describe("a display machine under Devices", () => {
     expect(boxSummary(box())).toBe("Display machine · 2 screens");
     expect(boxSummary(box({ reachable: false, problem: "no answer" }))).toBe("Display machine: no answer");
     expect(boxSummary(box({ reachable: false, problem: undefined }))).toBe("Display machine: not reached yet");
-    expect(boxProduct(box())).toBe("Vesper Mosaic Display 0.4.17");
+    expect(boxProduct(box())).toBe("Vesper Mosaic 0.4.17");
   });
 
   it("says where its address came from; only one set by hand fills the field", () => {

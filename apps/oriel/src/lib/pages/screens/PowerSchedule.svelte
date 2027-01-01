@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Screens ▸ Displays ▸ Display power (lane D10): each Vesper Mosaic Display box's weekly
+  // Screens ▸ Displays ▸ Display power (lane D10): each Vesper Mosaic box's weekly
   // schedule (in the site server's time zone; none: always on) and what holds its displays now,
   // and the editor: tick the boxes (a group), give the changes (days, a time, on or off) and
   // apply. A box's Off / On by hand holds until its next scheduled change; applying a schedule

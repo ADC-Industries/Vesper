@@ -12,7 +12,7 @@ export default async function ({ page, go, reopen, ctl, settle, shot, step }) {
       await reopen("devices");
       await page.getByTestId("site-link-need").waitFor({ timeout: 5000 });
       const youth = page.getByTestId("device-details");
-      await page.getByTestId("site-device").filter({ hasText: "Youth Room PC" }).getByRole("button", { name: "Details" }).click();
+      await page.getByTestId("site-device").filter({ hasText: "Youth Room PC" }).getByRole("button", { name: /^(Services|Details)$/ }).click();
       await youth.scrollIntoViewIfNeeded();
       await settle(300);
       await shot("site-devices-link");
@@ -23,7 +23,7 @@ export default async function ({ page, go, reopen, ctl, settle, shot, step }) {
       await youth.getByTestId("device-link-test").getByText("Tested", { exact: false }).waitFor({ timeout: 10000 });
       await settle(200);
       await shot("site-devices-link-tested");
-      await page.getByTestId("site-device").filter({ hasText: "Mission Campus Box" }).getByRole("button", { name: "Details" }).click();
+      await page.getByTestId("site-device").filter({ hasText: "Mission Campus Box" }).getByRole("button", { name: /^(Services|Details)$/ }).click();
       const mission = page.getByTestId("device-details");
       await page.getByTestId("device-link-slow").waitFor({ timeout: 5000 });
       await mission.getByRole("button", { name: "Test link" }).click();

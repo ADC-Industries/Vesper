@@ -110,10 +110,10 @@ the configured roles; round 2's wizard records the roles chosen; round 3 acts on
 
 Owner's design (the Launcher's setup, window and tray). A PC has one **role**: **Both on this
 PC** (the server and Oriel), **Operator station** (Oriel), **Server**, **Display box** (Linux
-and Windows: Vesper Mosaic Display, on Windows in its logon task); greyed for later: Audio mixer, Video
+and Windows: Vesper Mosaic, on Windows in its logon task); greyed for later: Audio mixer, Video
 switcher, Intercom station. Each role ticks its default products; the person may tick or untick
-any of **Oriel**, **Vesper server**, **Codex**, **Mosaic Display** (`crates/vesper-launcher/src/machine.rs`).
-Refused: Mosaic Display with the server (a display box runs no server), Codex without the
+any of **Oriel**, **Vesper server**, **Codex**, **Mosaic** (`crates/vesper-launcher/src/machine.rs`).
+Refused: Mosaic with the server (a display box runs no server), Codex without the
 server. The setup offers the library choices `here` and `site` only (owner, 2026-11-29); the
 model still takes `none` and `copy`, which are only recorded.
 
@@ -291,10 +291,10 @@ Done in batch 15 (owner: **the IDN Node is bundled with the Launcher**).
   removed whenever the display role isn't wanted, so a run that stopped partway is set right when
   the roles change back. A failed `idn-node join` never shows its code (`join ******`). The
   window shows the steps. *(The IDN Node steps are gone since lane N1, 2026-11-29: the display
-  box role sets up Vesper Mosaic Display, `mosaicInstall`, `mosaicOn`, `mosaicJoin`, undone by
+  box role sets up Vesper Mosaic, `mosaicInstall`, `mosaicOn`, `mosaicJoin`, undone by
   `mosaicOff`; no box was ever set up with the Node.)*
 
-  **Since 0.2.0 (lane D4)** the display box role sets up **Vesper Mosaic Display** on every
+  **Since 0.2.0 (lane D4)** the display box role sets up **Vesper Mosaic** on every
   Linux machine except a display box an earlier Launcher set up with the IDN Node an earlier
   release installed (that one keeps the steps above until it is migrated,
   `docs/MOSAIC-DISPLAY-PLAN.md` §7; a leftover `idn-node` alone, as the 0.1.x Launcher's
@@ -360,7 +360,7 @@ Done in batch 15 (owner: **the IDN Node is bundled with the Launcher**).
   `idn doctor` parsed), each group with a sentence on what it checks, problems first with IDN's
   explanation and fix, a headline in plain words, the Launcher's and the
   products' status, the role run, the site and the disk, and "Copy report" (keys, tokens,
-  passphrases and long key-like strings redacted). A Node the server or Vesper Mosaic Display
+  passphrases and long key-like strings redacted). A Node the server or Vesper Mosaic
   should host but couldn't start (as their loopback `GET site` / `GET state` say) is a failed
   check with their reasons, not "not used by this machine" (bug run 10).
 - **Self-update.** The Launcher is a product of its own (`"self": true`, health
@@ -562,7 +562,23 @@ never a plain one). In the Launcher's join step the token goes where the server'
   approval, a restart say, it waits under Devices "joined off site with token …" with its check code).
 - Paired: the PC's keys as for any PC; its link machine becomes the PC's (`vesper-pc`), its proxy
   opens the Vesper API, and `site.json` names the proxy as the site's server (`viaLink`).
-- Not on a PC whose IDN Node is a Vesper server's or Mosaic Display's (refused, plainly).
+- Not on a PC whose IDN Node is a Vesper server's or Mosaic's (refused, plainly).
+
+## Vesper Camera
+
+The Launcher's Home has one switch, "Vesper Camera", and one list, "What to show": video-call programs
+on the PC then see a webcam with that picture (no sound). Not in the setup.
+
+- The service keeps the switch and the choice (`camera.json` in the state folder), and asks the
+  site's server for the list with the machine's Launcher key
+  (`GET /api/v1/updates/launchers/{machineId}/pictures`): the running IDN outputs of the screens, by
+  the screens' names, and Transept's program and vertical version while they are sent.
+- The tray app runs the program (the person's session), stops it with the switch or itself, and
+  starts it again after 1, 2, 5, 10, 30, then 60 s when it ends by itself. While the camera is on, the
+  tray stays at sign-in even with "Show the Launcher's icon" off.
+- The site's encryption: the program receives through the PC's IDN Node (`IDN_NODE` names the one
+  the Launcher hosts for the PC's link; otherwise it finds the machine's own).
+- Packages, drivers and the camera's name: `docs/PACKAGING.md`, "Vesper Camera".
 
 ## Deferred (said so in Oriel where it matters)
 

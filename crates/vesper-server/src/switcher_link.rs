@@ -94,6 +94,14 @@ impl SwitcherLink {
         }
     }
 
+    /// Transept's status, also while its program is away.
+    pub fn transept_status(&self) -> TranseptStatus {
+        match self {
+            SwitcherLink::Here(s) => s.transept.status(),
+            SwitcherLink::There(r) => r.status(),
+        }
+    }
+
     /// Runs a capture action of the show (Record / Stream). Blocking.
     pub fn capture(&self, op: &model::CaptureOperation) -> Result<(), ApiError> {
         match self {

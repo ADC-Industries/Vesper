@@ -493,7 +493,7 @@ async fn read_only() -> Failure {
 async fn not_found() -> Failure {
     Failure(ApiError::new(
         ErrorCode::NotFound,
-        "no such call on a Vesper Mosaic Display box",
+        "no such call on a Vesper Mosaic box",
     ))
 }
 

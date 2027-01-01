@@ -8,7 +8,7 @@ import type { MosaicPower } from "./MosaicPower";
 import type { MosaicScreen } from "./MosaicScreen";
 
 /**
- * A display box: a machine of the site running Vesper Mosaic Display, found through its
+ * A display box: a machine of the site running Vesper Mosaic, found through its
  * Launcher's report (`LauncherReport.mosaicDisplay`).
  */
 export type MosaicBox = { 
@@ -52,7 +52,7 @@ problem?: string,
  */
 screens: Array<MosaicScreen>, 
 /**
- * Its Vesper Mosaic Display's version, when known (its `GET box`, else its
+ * Its Vesper Mosaic's version, when known (its `GET box`, else its
  * Launcher's report).
  */
 version?: string, 
@@ -77,7 +77,7 @@ capabilities?: Array<BoxCapability>,
  */
 note?: string, 
 /**
- * Its displays' power: the weekly schedule and what it wants now (a Vesper Mosaic Display
+ * Its displays' power: the weekly schedule and what it wants now (a Vesper Mosaic
  * box; absent: another kind of box).
  */
 power?: MosaicPower, 

@@ -1,5 +1,5 @@
 //! Display power on the site's server (`docs/MOSAIC-DISPLAY-PLAN.md` §9 "Power"): each
-//! Vesper Mosaic Display box keeps a weekly on/off schedule (in the site server's time zone;
+//! Vesper Mosaic box keeps a weekly on/off schedule (in the site server's time zone;
 //! none: always on), set for one box or a group of boxes at once, and manual commands for a
 //! box or one of its screens that hold until the box's next scheduled change. Kept with the
 //! box in `mosaic.json` (`power`); the 5 s poll sends a box what it should be when it differs
@@ -246,7 +246,7 @@ pub fn can_power(info: Option<&BoxInfo>) -> bool {
     info.is_some_and(|i| i.capabilities.contains(&BoxCapability::Power))
 }
 
-/// `MosaicBox.power` (Vesper Mosaic Display boxes).
+/// `MosaicBox.power` (Vesper Mosaic boxes).
 pub(super) fn box_power(sb: &StoredBox, info: Option<&BoxInfo>) -> Option<MosaicPower> {
     let p = sb.power.clone().unwrap_or_default();
     let now = chrono::Local::now();
@@ -510,7 +510,7 @@ impl Mosaic {
     }
 
     /// `PUT /mosaic/power-schedule` (blocking): one weekly schedule for each of `machines`
-    /// (Vesper Mosaic Display boxes). The manual commands on them end: the schedule decides.
+    /// (Vesper Mosaic boxes). The manual commands on them end: the schedule decides.
     pub fn set_power_schedule(
         &self,
         site: &Site,

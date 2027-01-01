@@ -12,7 +12,7 @@
 //! no lock), so a helper's process stays light.
 //!
 //! **Which helpers a program carries** ([`carried`]): the ones something in it starts. The
-//! server carries the plugin host (feature `plugin-host`); Vesper Mosaic Display and the
+//! server carries the plugin host (feature `plugin-host`); Vesper Mosaic and the
 //! Launcher start no helper and don't call this. Not carried anywhere: IDN's `idn` and
 //! `idn-node` programs, the session agent (`idn-session`) and the Node's service programs
 //! (`idn-switcher`, `idn-display`, `idn-aoip`): the Nodes Vesper hosts run no IDN module (none

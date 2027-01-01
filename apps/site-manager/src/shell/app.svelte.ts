@@ -252,7 +252,7 @@ export class AppState implements SiteHost {
     const jobs: Promise<unknown>[] = [s.loadStatus()];
     switch (this.page) {
       case "overview":
-        jobs.push(s.loadDevices(), s.loadPcs(), s.loadJoin(), s.loadEvents(), s.loadBackups(), s.loadCloudBackup(), this.loadDetails(), this.loadServices());
+        jobs.push(s.loadDevices(), s.loadPhones(), s.loadPcs(), s.loadJoin(), s.loadEvents(), s.loadBackups(), s.loadCloudBackup(), this.loadDetails(), this.loadServices());
         if (this.has("updates")) jobs.push(this.updates.load());
         break;
       case "setup":
@@ -261,7 +261,7 @@ export class AppState implements SiteHost {
         break;
       case "devices":
         // (The updates are read by the page, every few seconds while it is shown.)
-        jobs.push(s.loadDevices(), s.loadPcs(), s.loadJoin(), s.loadPairingCodes(), s.loadJoinCode(), s.loadEvents(), this.loadDetails(), this.displays.load());
+        jobs.push(s.loadDevices(), s.loadPhones(), s.loadPcs(), s.loadJoin(), s.loadPairingCodes(), s.loadJoinCode(), s.loadEvents(), this.loadDetails(), this.displays.load());
         break;
       case "users":
         jobs.push(s.loadSecurity());

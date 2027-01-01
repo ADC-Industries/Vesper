@@ -80,6 +80,10 @@ pub const TALK: &str = "talk";
 /// Vesper's own command: the aux buses that are wedges (`{aux: [1, 3]}`).
 pub const WEDGES: &str = "wedges";
 
+/// Vesper's own command (operators): the aux buses that feed in-ear packs (`{aux: [3, 5]}`,
+/// the whole list; [`crate::packs`]).
+pub const PACKS: &str = "packs";
+
 /// Vesper's own command: the talkback microphone's channel (`{n}`, 0: none).
 pub const TALKBACK_CHANNEL: &str = "talkback_channel";
 
@@ -361,11 +365,11 @@ pub fn talk(body: &Value) -> Result<Talk, ApiError> {
     }
     if t.devices
         .as_ref()
-        .is_some_and(|d| d.len() > protocol::CANTOR_VOICE_MAX_DEVICES)
+        .is_some_and(|d| d.len() > protocol::PHONES_MAX)
     {
         return Err(ApiError::invalid(
             "devices",
-            format!("at most {} phones", protocol::CANTOR_VOICE_MAX_DEVICES),
+            format!("at most {} phones", protocol::PHONES_MAX),
         ));
     }
     Ok(t)
@@ -373,12 +377,17 @@ pub fn talk(body: &Value) -> Result<Talk, ApiError> {
 
 /// [`WEDGES`]'s body: the aux buses, sorted, each once.
 pub fn wedges(body: &Value) -> Result<Vec<u16>, ApiError> {
-    let bad = || {
-        ApiError::invalid(
-            "aux",
-            format!("the wedges: aux buses 1 to {CANTOR_AUX_BUSES}"),
-        )
-    };
+    aux_buses(body, "the wedges")
+}
+
+/// [`PACKS`]'s body: the aux buses, sorted, each once.
+pub fn packs(body: &Value) -> Result<Vec<u16>, ApiError> {
+    aux_buses(body, "the in-ear packs")
+}
+
+/// A body's `aux`, sorted, each once; `what` they are, for a refusal.
+fn aux_buses(body: &Value, what: &str) -> Result<Vec<u16>, ApiError> {
+    let bad = || ApiError::invalid("aux", format!("{what}: aux buses 1 to {CANTOR_AUX_BUSES}"));
     let list = body.get("aux").and_then(Value::as_array).ok_or_else(bad)?;
     let mut out = Vec::with_capacity(list.len());
     for v in list {
@@ -527,6 +536,10 @@ pub fn needed(cmd: &str, body: &Value) -> Result<SiteRole, ApiError> {
         WEDGES => {
             wedges(body)?;
             return Ok(SiteRole::Admin);
+        }
+        PACKS => {
+            packs(body)?;
+            return Ok(SiteRole::Operator);
         }
         TALKBACK_CHANNEL => {
             talkback_channel(body)?;
@@ -824,6 +837,9 @@ mod tests {
         assert!(needed(TALK, &json!({"loud": true})).is_err());
         assert!(needed(WEDGES, &json!({"aux": [17]})).is_err());
         assert!(needed(WEDGES, &json!({})).is_err());
+        let r = needed(PACKS, &json!({"aux": [5, 3]}));
+        assert_eq!(r.unwrap(), SiteRole::Operator);
+        assert!(needed(PACKS, &json!({"aux": [0]})).is_err());
         assert!(needed(TALKBACK_CHANNEL, &json!({"n": 33})).is_err());
         assert_eq!(wedges(&json!({"aux": [3, 1, 3]})).unwrap(), vec![1, 3]);
         // Cantor Live: recording and the virtual soundcheck are the operators'.

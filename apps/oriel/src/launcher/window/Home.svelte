@@ -1,10 +1,11 @@
 <script lang="ts">
   // Home: every app as a tile with one button (Install, Open, Running), what is wrong or waits
-  // for someone (`Alerts`), the one line about updates, and the programs in the background.
+  // for someone (`Alerts`), the one line about updates, Vesper Camera, and the programs in the background.
   import AppIcon from "../AppIcon.svelte";
   import { home, INSTALL_ASK, updateLine, type HomeItem } from "../home";
   import type { LauncherState } from "../state.svelte";
   import Alerts from "./Alerts.svelte";
+  import CameraCard from "./CameraCard.svelte";
 
   let { st }: { st: LauncherState } = $props();
   let ov = $derived(st.ov!);
@@ -69,6 +70,9 @@
     <button type="button" class="btn sm" onclick={() => (st.cardUi[p.product] = { ...st.cardUi[p.product], dismissed: true })}>OK</button>
   </div>
 {/each}
+
+<!-- (Nobody makes video calls on a box behind a TV.) -->
+{#if st.machine?.role && st.machine.role !== "display"}<CameraCard {st} />{/if}
 
 {#if h.background.length}
   <h2 class="bg">Runs in the background</h2>

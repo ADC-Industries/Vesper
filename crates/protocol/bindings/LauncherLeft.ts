@@ -20,7 +20,7 @@ serverTold: boolean,
  */
 problem?: string, 
 /**
- * What was stopped because it needs a site (product names: Vesper Mosaic Display on a
+ * What was stopped because it needs a site (product names: Vesper Mosaic on a
  * display box); joining a site again sets it up again.
  */
 stopped: Array<string>, };

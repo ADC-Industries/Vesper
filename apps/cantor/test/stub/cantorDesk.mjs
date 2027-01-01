@@ -10,7 +10,7 @@ const CH = [
   ["Tracks L", "#6b6f7a"], ["Tracks R", "#6b6f7a"], ["Click", "#6b6f7a"], ["Talkback", "#b8456b"], ["Ch 27", ""], ["Ch 28", ""],
   ["Ch 29", ""], ["Ch 30", ""], ["Vesper", "#6b6f7a"], ["Vesper", "#6b6f7a"],
 ];
-const AUX = ["Wedge DS", "Wedge SR", "Choir fold", "Lobby feed", "Kids room", "Hearing"];
+const AUX = ["Wedge DS", "Wedge SR", "Choir fold", "Lobby feed", "Kids room", "Hearing", "Bass pack", "Keys pack"];
 /** The FX buses as a new desk has them (Vesper Cantor's plan), with the engine's effect fields. */
 const FX = [
   ["Vocal reverb", { kind: "reverb", size: 0.62, damping: 0.45, predelay: 28, width: 1 }],
@@ -190,7 +190,8 @@ function strips(s) {
 function lanes(s) {
   return [["STAGE-A (Stage box)", 4], ["STAGE-B (Stage box)", 5], ["BOOTH (Voice 1)", 11]].map(([tx, needs]) => {
     const ms = s.net_wait === "fixed" ? s.net_wait_ms : s.net_wait === "ceiling" ? Math.min(needs, s.net_wait_ms) : needs;
-    return { tx, net_ms: ms, net_learned_ms: needs, ...(ms < needs ? { wait_set_ms: ms, wait_needs_ms: needs } : {}) };
+    const booth = tx.startsWith("BOOTH");
+    return { tx, net_ms: ms, net_learned_ms: needs, missing_samples: booth ? 1968 : 0, dead_moments: booth ? 2 : 0, longest_dead_ms: booth ? 240 : 0, ...(ms < needs ? { wait_set_ms: ms, wait_needs_ms: needs } : {}) };
   });
 }
 
@@ -244,7 +245,7 @@ export function deskState(c) {
     plugins: { strips: pluginStrips(s) },
     plugins_load_pct: pluginStrips(s).length ? (pluginStrips(s).flatMap((x) => x.plugins).reduce((t, p) => t + p.block_us, 0) / (((c.runningBlock ?? 64) / 48000) * 1e6)) * 100 : null,
     latency_ms: 1.33,
-    latency: { total_ms: 6.7, measured: null },
+    latency: { total_ms: 6.7, measured: null, to_card_ms: 14.3, card_out: { delay_ms: 7.6, wanted_ms: 7.6, faults: 0, stalls: 0, falls_at_once: 0, rises: 1, missing_samples: 0 } },
     block: c.runningBlock ?? 64,
     rate: 48000,
     input_sources: inputs,
@@ -254,6 +255,7 @@ export function deskState(c) {
     iem: {
       channels: s.channels.filter((ch) => ch.iem).map((_, i) => i),
       phones: [{}, {}, {}],
+      late_frames: 4,
       // Who listens (the phones' site names: Phones' synthetic devices).
       mixes: [
         { id: "drums", who: [{ name: "phone:p1", user: "phone:p1" }, { name: "phone:p3", user: "phone:p3" }] },
@@ -384,6 +386,11 @@ export function applyCommands(c, commands) {
         break;
       case "wedges":
         c.wedges = b.aux;
+        c.configVersion = (c.configVersion ?? 0) + 1;
+        break;
+      case "packs":
+        c.packs = b.aux;
+        for (const d of c.voice.devices) d.packs = d.packs.filter((n) => b.aux.includes(n));
         c.configVersion = (c.configVersion ?? 0) + 1;
         break;
       case "talkback_channel":

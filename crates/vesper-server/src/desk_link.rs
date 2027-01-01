@@ -9,11 +9,14 @@
 use crate::cantor::client::Client;
 use crate::cantor::markers::ShowCue;
 use crate::cantor::serve::DeskStatus;
+use crate::cantor::voice::PhoneOnDesk;
 use crate::cantor::{Cantor, SETTINGS_FILE, alerts};
 use crate::programs::told::{DESK_EVENTS, DeskTold};
 use crate::programs::{self, remote::wait};
 use crate::{Shared, lock};
-use protocol::{CantorStatus, NoticeLevel, ProgramRole, ServerMessage};
+use protocol::{
+    ApiError, CantorStatus, ErrorCode, NoticeLevel, PhoneDesk, ProgramRole, ServerMessage,
+};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
@@ -63,6 +66,33 @@ impl DeskLink {
             DeskLink::Here(c) => c.soundcheck(),
             DeskLink::There(d) => (lock(&d.known).told.as_ref())?.desk.soundcheck.clone(),
         }
+    }
+
+    /// The site's phones the desk gives a mix or hears now (`None`: the desk doesn't run).
+    pub fn phones(&self) -> Option<Vec<PhoneOnDesk>> {
+        match self {
+            DeskLink::Here(c) => c.voice_phones(),
+            DeskLink::There(d) => d.told()?.desk.phones,
+        }
+    }
+
+    /// What the desk gives phone `id` of the site now, which reached this server at `host`:
+    /// nothing while it doesn't run or can't be asked.
+    pub async fn phone(&self, id: &str, host: &str) -> PhoneDesk {
+        let r = match self {
+            DeskLink::Here(c) => {
+                let (c, id, host) = (c.clone(), id.to_owned(), host.to_owned());
+                tokio::task::spawn_blocking(move || c.voice_phone(&id, &host))
+                    .await
+                    .unwrap_or_else(|e| Err(ApiError::new(ErrorCode::Internal, e.to_string())))
+            }
+            DeskLink::There(d) if !d.is_there() => return PhoneDesk::default(),
+            DeskLink::There(d) => d.client.phone(id, host).await,
+        };
+        r.unwrap_or_else(|e| {
+            tracing::warn!(phone = %id, "the desk gave a phone nothing: {}", e.message);
+            PhoneDesk::default()
+        })
     }
 
     /// The show's cue, which happened at `at`.

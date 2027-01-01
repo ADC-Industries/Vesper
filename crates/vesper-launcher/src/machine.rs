@@ -1,6 +1,6 @@
 //! What this PC does (`docs/LAUNCHER-PLAN.md`, "Roles and products"): a **role** (Both on this
 //! PC, Operator station, Server, Display box) ticks the **products** it needs by default (Oriel,
-//! the Vesper server, Codex, Vesper Mosaic Display), and the person may tick or untick any of
+//! the Vesper server, Codex, Vesper Mosaic), and the person may tick or untick any of
 //! them. The Launcher installs what is ticked and missing, removes what is unticked and
 //! installed, and starts, stops and joins as the role needs ([`crate::roles`] runs the steps).
 //!
@@ -74,7 +74,7 @@ pub const PRODUCTS: &[ProductDef] = &[
     ProductDef {
         key: "display",
         product: crate::mosaic_display::PRODUCT_ID,
-        name: "Mosaic Display",
+        name: "Mosaic",
         what: "Shows the screens your site sends to this box",
     },
 ];
@@ -124,7 +124,7 @@ pub const ROLES: &[RoleDef] = &[
     },
 ];
 
-/// Why the display box role (and Mosaic Display) isn't offered on a platform with no package
+/// Why the display box role (and Mosaic) isn't offered on a platform with no package
 /// of it (Linux and Windows have one).
 pub const DISPLAY_LATER: &str = "Not available on this kind of PC yet.";
 
@@ -246,7 +246,7 @@ pub struct Wanted {
     pub server: bool,
     /// Codex (the library) on this PC: a server's setting.
     pub codex: bool,
-    /// Vesper Mosaic Display.
+    /// Vesper Mosaic.
     pub display: bool,
 }
 
@@ -327,8 +327,8 @@ pub fn defaults(role: &str, site: &SiteChoice, desktop: bool) -> Wanted {
 /// What `c` wants on a machine where the display box can (`display_ok`) or can't be set up,
 /// with or without a `desktop`:
 /// the role's defaults with the person's ticks. Refused: an unknown role or product, a role
-/// that comes later, a display box (or Mosaic Display) where it can't be set up, the server
-/// and Mosaic Display together (a display box runs no Vesper server), Codex without the server.
+/// that comes later, a display box (or Mosaic) where it can't be set up, the server
+/// and Mosaic together (a display box runs no Vesper server), Codex without the server.
 pub fn wanted(c: &Choice, display_ok: bool, desktop: bool) -> Result<Wanted, String> {
     let Some(_) = role_def(&c.role) else {
         return Err(format!("{:?} isn't a role", c.role));
@@ -350,12 +350,11 @@ pub fn wanted(c: &Choice, display_ok: bool, desktop: bool) -> Result<Wanted, Str
         }
     }
     if w.display && !display_ok {
-        return Err(format!("Mosaic Display: {DISPLAY_LATER}"));
+        return Err(format!("Mosaic: {DISPLAY_LATER}"));
     }
     if w.display && w.server {
         return Err(
-            "a display box runs no Vesper server: untick the Vesper server or Mosaic Display"
-                .into(),
+            "a display box runs no Vesper server: untick the Vesper server or Mosaic".into(),
         );
     }
     if w.codex && !w.server {
@@ -417,7 +416,7 @@ pub struct Have {
     pub server: bool,
     /// Codex is on this PC (a server with its library here).
     pub codex: bool,
-    /// Vesper Mosaic Display is installed.
+    /// Vesper Mosaic is installed.
     pub display: bool,
 }
 

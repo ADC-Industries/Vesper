@@ -19,7 +19,7 @@
 //! - [`class`]: the IDN stream class each proxied request is sent in (realtime for the live
 //!   sockets, bulk for file transfers, normal otherwise).
 //! - [`local`]: the machine's Node's link through its local API, where another Vesper
-//!   program (a Vesper server, Vesper Mosaic Display) hosts the machine's one Node
+//!   program (a Vesper server, Vesper Mosaic) hosts the machine's one Node
 //!   ([`node::LinkNode::machine`]): the Launcher starts no Node of its own there.
 
 pub mod class;

@@ -36,3 +36,26 @@ describe("SiteClient.setName", () => {
     expect(calls).toEqual([{ url: "http://show:5555/api/v1/site/name", method: "PUT", body: { name: "Grace Fellowship" }, headers: {} }]);
   });
 });
+
+describe("SiteClient, the phones", () => {
+  it("adds one with its name, or without a body to say", async () => {
+    const calls: Call[] = [];
+    const fakeFetch = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined, headers: {} });
+      return new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch;
+    const s = new SiteClient(new RestClient({ baseUrl: "http://show:5555", token: () => null, fetch: fakeFetch }));
+    await s.addPhone(" Drums ");
+    await s.addPhone("  ");
+    await s.addPhone("Bass", "browser");
+    await s.patchPhone("a b", { expiresMs: null });
+    await s.newPhoneCode("a");
+    expect(calls.map((c) => [c.method, c.url.replace("http://show:5555/api/v1", ""), c.body])).toEqual([
+      ["POST", "/phones", { name: "Drums" }],
+      ["POST", "/phones", {}],
+      ["POST", "/phones", { name: "Bass", kind: "browser" }],
+      ["PATCH", "/phones/a%20b", { expiresMs: null }],
+      ["POST", "/phones/a/code", undefined],
+    ]);
+  });
+});

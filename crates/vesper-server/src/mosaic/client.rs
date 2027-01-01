@@ -1,4 +1,4 @@
-//! The client for one display box, Vesper Mosaic Display (its API under `/api/v1/`,
+//! The client for one display box, Vesper Mosaic (its API under `/api/v1/`,
 //! [`protocol::mosaic_box`]; `docs/MOSAIC-DISPLAY-PLAN.md` §6), behind [`BoxApi`].
 //!
 //! Mosaic keeps and compares a screen's settings as JSON in one shape ([`settings_body`]: `fit`,
@@ -307,7 +307,7 @@ fn refused(status: u16, body: &[u8]) -> String {
     }
 }
 
-/// One Vesper Mosaic Display box ([`protocol::mosaic_box`]).
+/// One Vesper Mosaic box ([`protocol::mosaic_box`]).
 pub struct VesperClient<'a> {
     /// The box over the site's link: every call but [`VesperClient::link`].
     pub over: &'a dyn BoxLink,
@@ -552,14 +552,14 @@ impl VesperClient<'_> {
         serde_json::from_slice(&answer).map_err(|e| format!("the box's link: {e}"))
     }
 
-    /// `GET box`: what the box says it is (Vesper Mosaic Display, or an error).
+    /// `GET box`: what the box says it is (Vesper Mosaic, or an error).
     pub fn info(&self) -> Result<BoxInfo, ReadError> {
         let info: BoxInfo = self.get_json("box")?;
         if info.product != mosaic_box::PRODUCT {
             return Err(ReadError {
                 token_refused: false,
                 not_on_link: false,
-                message: format!("not Vesper Mosaic Display there ({})", info.product),
+                message: format!("not Vesper Mosaic there ({})", info.product),
             });
         }
         Ok(info)
@@ -617,7 +617,7 @@ impl BoxApi for VesperClient<'_> {
             "power" => Err(update_needed(self.info, &["display power"]).unwrap_or_default()),
             "tv" if self.can(BoxCapability::Tv) => self.post_json("tv", body),
             "tv" => Err(update_needed(self.info, &["TV control"]).unwrap_or_default()),
-            other => Err(format!("Vesper Mosaic Display has no {other}")),
+            other => Err(format!("Vesper Mosaic has no {other}")),
         }
     }
 
@@ -653,7 +653,7 @@ pub fn update_needed(info: Option<&BoxInfo>, missing: &[&str]) -> Option<String>
     }
     let version = info.map_or_else(|| "this version".to_string(), |i| i.version.clone());
     Some(format!(
-        "update this box: Vesper Mosaic Display {version} can't do {} (not sent)",
+        "update this box: Vesper Mosaic {version} can't do {} (not sent)",
         missing.join(" or ")
     ))
 }

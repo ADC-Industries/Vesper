@@ -377,16 +377,41 @@ async fn keep_package(l: &Arc<Launcher>, product: &str, version: &str) {
     }
 }
 
+/// Nothing answered at the channel's address (not: it answered with an error).
+fn unreachable(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<vesper_client::ClientError>()
+        .is_some_and(|e| matches!(e, vesper_client::ClientError::Unreachable(_)))
+}
+
 /// One report to the channel `c`, then its package list, each on its own: a report the
 /// server refuses (one of an earlier release that doesn't know a value in it) is noted as the
 /// report's problem, and the channel's newer versions are still offered. A Launcher key the
 /// server refuses (`401`: the PC was removed) forgets the app keys held
-/// ([`Launcher::launcher_key_refused`]). The actions queued for this machine, or why the report
-/// failed.
+/// ([`Launcher::launcher_key_refused`]). While the site's server doesn't answer at its address,
+/// both go over the PC's link to it ([`Launcher::channel_over_link`]), and the address it has now
+/// is taken from that answer ([`Launcher::server_moved`]). The actions queued for this machine, or
+/// why the report failed.
 pub fn report_once(c: &Channel, l: &Launcher) -> anyhow::Result<Vec<LauncherAction>> {
-    let r = c.report(&l.report()).map(|a| {
+    let mut r = c.report(&l.report());
+    let mut over_link = None;
+    if r.as_ref().is_err_and(unreachable)
+        && let Some(via) = l.channel_over_link()
+        && let Ok(a) = via.report(&l.report())
+    {
+        l.server_moved(&c.url, &a.server_addresses);
+        r = Ok(a);
+        over_link = Some(via);
+    }
+    // (The site's server as kept now: its address may just have changed.)
+    let asked = match &over_link {
+        Some(_) => l.site().map(|s| s.server).unwrap_or_default(),
+        None => c.url.clone(),
+    };
+    let asked = asked.trim_end_matches('/').to_string();
+    let r = r.map(|a| {
         l.note_site_github(a.github);
-        l.note_local_control(&c.url, a.local_control);
+        l.note_local_control(&asked, a.local_control);
+        l.note_site_name(&asked, a.site_name.as_deref());
         a.actions
     });
     // The key refused: the PC was removed from the site (or the site reset).
@@ -396,7 +421,12 @@ pub fn report_once(c: &Channel, l: &Launcher) -> anyhow::Result<Vec<LauncherActi
     {
         l.launcher_key_refused();
     }
-    let newer = c.packages().ok().map(|p| l.newer(&p));
+    let newer = over_link
+        .as_ref()
+        .unwrap_or(c)
+        .packages()
+        .ok()
+        .map(|p| l.newer(&p));
     let found = newer.is_some();
     l.reported(r.as_ref().err().map(|e| e.to_string()), newer);
     if found {

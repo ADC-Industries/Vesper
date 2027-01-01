@@ -1,4 +1,4 @@
-; Steps the server's and Vesper Mosaic Display's installers share to replace a running program
+; Steps the server's and Vesper Mosaic's installers share to replace a running program
 ; (included by vesper-server.nsi and vesper-mosaic-display.nsi, after LogicLib, FileFunc,
 ; TextFunc and WordFunc). An upgrade:
 ;  1. stops the program with THIS installer's task script (from its temporary folder, -Stop

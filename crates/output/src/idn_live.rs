@@ -207,9 +207,10 @@ pub struct LiveInputConfig {
 }
 
 /// Receives one source for showing on screens (opened on the caller's thread; read it from
-/// a thread of its own).
+/// a thread of its own). Opened anew by itself when the machine's site membership is there
+/// ([`crate::idn::use_node`]).
 pub struct LiveInput {
-    input: Input,
+    input: Mutex<Opened>,
     /// Interlaced sources: the first field of a frame, waiting for the second.
     fields: Mutex<Fields<Picture>>,
     sound: bool,
@@ -285,10 +286,46 @@ impl AacSound {
     }
 }
 
-impl LiveInput {
-    /// Opens the input; connecting happens in the background.
-    pub fn open(cfg: &LiveInputConfig) -> Result<Self> {
-        let mut c = InputConfig::new(&cfg.source);
+/// The library's input as it is now.
+struct Opened {
+    input: Arc<Input>,
+    cfg: LiveInputConfig,
+    /// The [`crate::idn::site_turn`] it was opened in.
+    turn: u64,
+    /// Where the source was found on the local network: it is received from there, not by name.
+    at: Option<String>,
+    /// Without a connection, and when the local network was last looked at for it.
+    lost: Option<Instant>,
+}
+
+/// How often the local network is looked at for a source that isn't there.
+const LOOK: Duration = Duration::from_secs(1);
+
+/// Where the local network announces source `name` now. On a site, the library looks names up at
+/// the site's Discovery Server only, which doesn't know NDI cameras and others that announce
+/// themselves on the local network.
+fn on_local_network(name: &str) -> Option<String> {
+    static LOCAL: Mutex<Option<Browser>> = Mutex::new(None);
+    let mut b = LOCAL.lock().unwrap_or_else(|e| e.into_inner());
+    if b.is_none() {
+        *b = Browser::start(BrowserConfig::default())
+            .inspect_err(|e| log::warn!("IDN input: no list of the local network's sources: {e}"))
+            .ok();
+    }
+    let b = b.as_ref()?;
+    // (Its events aren't read by anybody else.)
+    while b.recv(Duration::ZERO).is_some() {}
+    (b.sources().into_iter())
+        .find(|s| s.name == name)?
+        .socket_addr()
+        .map(|a| a.to_string())
+}
+
+impl Opened {
+    /// `at`: where it is, for one that isn't looked up by its name.
+    fn new(cfg: LiveInputConfig, at: Option<String>) -> Result<Self> {
+        let turn = crate::idn::site_turn();
+        let mut c = InputConfig::new(at.as_deref().unwrap_or(&cfg.source));
         c.receiver_name = "Vesper".into();
         c.max_size = cfg.max_size;
         if cfg.proxy {
@@ -302,9 +339,23 @@ impl LiveInput {
             .as_ref()
             .map(|d| CodecInput::new(d.0.clone(), CodecUse::Allow));
         c.sync = cfg.sync.clone();
+        c.secure = crate::idn::site();
         let input = Input::open(c).with_context(|| format!("IDN input for {:?}", cfg.source))?;
+        Ok(Opened {
+            input: Arc::new(input),
+            cfg,
+            turn,
+            at,
+            lost: None,
+        })
+    }
+}
+
+impl LiveInput {
+    /// Opens the input; connecting happens in the background.
+    pub fn open(cfg: &LiveInputConfig) -> Result<Self> {
         Ok(LiveInput {
-            input,
+            input: Mutex::new(Opened::new(cfg.clone(), None)?),
             fields: Mutex::new(Fields::default()),
             sound: cfg.sound,
             aac: cfg
@@ -315,15 +366,53 @@ impl LiveInput {
         })
     }
 
+    fn input(&self) -> Arc<Input> {
+        let mut now = self.input.lock().unwrap_or_else(|e| e.into_inner());
+        let turn = crate::idn::site_turn();
+        if now.turn != turn {
+            match Opened::new(now.cfg.clone(), None) {
+                Ok(new) => *now = new,
+                Err(e) => {
+                    log::warn!("{e:#}: it goes on without the site's identity");
+                    now.turn = turn;
+                }
+            }
+        }
+        // (Without a site the library looks there itself.)
+        if turn != 0 && now.lost.is_some_and(|t| t.elapsed() >= LOOK) {
+            now.lost = Some(Instant::now());
+            let at = on_local_network(&now.cfg.source);
+            if at != now.at
+                && let Ok(new) = Opened::new(now.cfg.clone(), at)
+            {
+                *now = Opened {
+                    lost: now.lost,
+                    ..new
+                };
+            }
+        }
+        now.input.clone()
+    }
+
+    /// Whether `input`, if it is still the one in use, has a connection.
+    fn connected(&self, input: &Arc<Input>, yes: bool) {
+        let mut now = self.input.lock().unwrap_or_else(|e| e.into_inner());
+        if Arc::ptr_eq(&now.input, input) {
+            now.lost = (!yes).then(|| now.lost.unwrap_or_else(Instant::now));
+        }
+    }
+
     /// The input's sync figures (mode, group, delay, late pictures), when sync is on
     /// (IDN's `InputStats::sync`).
     pub fn sync_stats(&self) -> Option<SyncStats> {
-        self.input.stats().sync
+        self.input().stats().sync
     }
 
     /// Asks for pictures no larger than `size` from now on.
     pub fn set_max_size(&self, size: Option<(u32, u32)>) {
-        self.input.set_max_size(size);
+        let mut now = self.input.lock().unwrap_or_else(|e| e.into_inner());
+        now.cfg.max_size = size;
+        now.input.set_max_size(size);
     }
 
     /// The next event, waiting up to `timeout` in all (`None`: nothing to report arrived).
@@ -333,12 +422,22 @@ impl LiveInput {
     /// caller must get control back to see that it should stop).
     pub fn next(&self, timeout: Duration) -> Option<LiveEvent> {
         let deadline = Instant::now() + timeout;
+        let input = self.input();
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return None;
             }
-            let ev = self.input.recv(left)?;
+            let ev = input.recv(left)?;
+            match &ev {
+                InputEvent::State(
+                    ConnectionState::Connected(_) | ConnectionState::Routed { .. },
+                ) => {
+                    self.connected(&input, true);
+                }
+                InputEvent::State(ConnectionState::Lost(_)) => self.connected(&input, false),
+                _ => {}
+            }
             return Some(match ev {
                 InputEvent::State(ConnectionState::Connecting) => LiveEvent::Connecting,
                 InputEvent::State(ConnectionState::Connected(a)) => {

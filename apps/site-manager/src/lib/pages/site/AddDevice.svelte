@@ -1,8 +1,9 @@
 <script lang="ts">
   // Devices ▸ Add a device (opened by its button): the code for the next computer or display box,
-  // a one-time code with a role, and, closed until asked for, the other ways (off site,
-  // equipment without a Vesper Launcher).
+  // a one-time code with a role, a phone or a tablet's browser (`AddPhone`), and, closed until
+  // asked for, the other ways (off site, equipment without a Vesper Launcher).
   import { useSite } from "../../site/host";
+  import AddPhone from "./AddPhone.svelte";
   import OffSiteJoins from "./OffSiteJoins.svelte";
   import OtherEquipment from "./OtherEquipment.svelte";
   import PairingCodes from "./PairingCodes.svelte";
@@ -27,6 +28,7 @@
     oncancel={(c) => void site.cancelCode(c)}
     onexpired={() => void site.loadPairingCodes()}
   />
+  {#if site.status && site.status.you.role !== "viewer"}<AddPhone kind="phone" /><AddPhone kind="browser" />{/if}
   <details data-testid="add-other">
     <summary>Other ways to add a device</summary>
     {#if canAdmin}<OffSiteJoins />{/if}

@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use vesper_idn_host::{Backend, Hosting, MachineNode, Mode, Options, SiteStatus};
 
 /// The name this program shows in the Node's list of programs.
-pub const APP_NAME: &str = "Vesper Mosaic Display";
+pub const APP_NAME: &str = "Vesper Mosaic";
 
 /// This program as the carrier of the Node it hosts: its release product
 /// (`vesper-mosaic-display`), version and Vesper's release key (`vesper_idn_host::Carrier`).

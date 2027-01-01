@@ -1343,6 +1343,8 @@ pub enum SitePart {
     Signage,
     /// `GET /api/v1/site/pcs`: the site's PCs.
     Pcs,
+    /// `GET /api/v1/phones`: the site's phones, and what the sound desk gives them.
+    Phones,
     /// `GET /api/v1/site/pairing-code` and `…/pairing-codes`: the rolling code rotated, or a
     /// minted code was made, used, taken back or ended.
     PairingCodes,

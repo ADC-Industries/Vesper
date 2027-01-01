@@ -67,13 +67,16 @@ uninstall key after it: renaming it would break updates), identifier `org.vesper
   the snapshot's kept fade); admins add, copy, update and delete (with a confirmation).
 - **Routing** and **Config**: empty pages in this build ("coming in this build").
 - **Phones** (`src/lib/devices/`): the musicians' phones over IDN Voice (`/api/v1/cantor/voice…`,
-  protocol README "Cantor ▸ Phones"). Operators add a device (its QR code and pairing code),
-  name it, mute it, hold Talk per phone or Talk to all (this computer's talkback microphone into
-  the in-ear mixes), tick the mixes each phone may use, set a date it stops (archived or deleted
-  then), archive, bring back (a new code) and remove; send the phones' talkback to aux buses, or
-  to the main mix or the stream after a warning; solo it for the headphones; change any in-ear
-  mix's levels and see who listens. Admins also set the talkback channel up (name, latency
-  mode, desk channel). The page reads the phones every 2 s while open.
+  protocol README "Cantor ▸ Phones"). The phones are the site's (`/api/v1/phones…`, "The site's
+  phones"): paired once, named, archived and dated in Vesper Site Manager ▸ Devices. Operators
+  add a device here too (its name, then its QR code and pairing code), mute it, hold Talk per
+  phone or Talk to all (this computer's talkback microphone into the in-ear mixes), tick the
+  mixes each phone may use; mark the aux buses that feed in-ear packs and tick which of them a
+  tablet's browser may set (its page is `/mix/` on the server); send the phones' talkback to aux buses, or to the main mix or the
+  stream after a warning; solo it for the headphones; change any in-ear mix's levels and see who
+  listens. Admins also remove a phone (from the whole site) and set the talkback channel up
+  (name, latency mode, desk channel). The page reads the phones again on the desk's events, and
+  every 10 s while open.
 
 The shell's decisions are pure functions in `src/lib/logic.ts` (unit tested). It reads
 `GET /api/v1/cantor` (`CantorState`: Vesper's `CantorStatus` and the desk's state) on every

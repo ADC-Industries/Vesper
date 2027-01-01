@@ -114,32 +114,6 @@
     font-size: 11px;
     color: var(--meta);
   }
-  .switch {
-    position: relative;
-    display: block;
-    width: 38px;
-    height: 22px;
-    padding: 0;
-    border: 0;
-    border-radius: 11px;
-    background: var(--line-2);
-    cursor: pointer;
-  }
-  .switch[aria-checked="true"] {
-    background: var(--ok);
-  }
-  .knob {
-    position: absolute;
-    top: 3px;
-    left: 3px;
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    background: #fff;
-  }
-  .switch[aria-checked="true"] .knob {
-    left: 19px;
-  }
   /* A narrow window: the switch and Restart beside the name, the rest under it. */
   .locked {
     grid-column: 1 / -1;

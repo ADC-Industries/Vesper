@@ -21,4 +21,15 @@ github?: ChannelGithub,
  * person at the PC can't start updates from its Launcher (its window, its own automatic
  * updates, its local API), and updates are started from Oriel only. Absent: on.
  */
-localControl?: boolean, };
+localControl?: boolean, 
+/**
+ * The site's name as it is now, for the Launcher's window and the apps (absent: this
+ * server runs no site).
+ */
+siteName?: string, 
+/**
+ * The server's addresses on its network now (IPv4, the one of its default route first). A
+ * Launcher whose server no longer answers where it was (the router gave it another address)
+ * takes the new one from here, and only when this answer came over the site's link.
+ */
+serverAddresses?: Array<string>, };

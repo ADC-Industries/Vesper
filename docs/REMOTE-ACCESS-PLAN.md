@@ -194,10 +194,10 @@ to the server, so the page knows only installed or not.
 ### L3 Machines on the link (part done: one Node per machine, pruned PCs)
 
 - **One IDN Node per machine.** A Node a Vesper program hosts (`crates/vesper-idn-host`: the
-  Vesper server, Vesper Mosaic Display) now runs IDN's link (`MachineNode::link`, in-process)
+  Vesper server, Vesper Mosaic) now runs IDN's link (`MachineNode::link`, in-process)
   and the Node's local API on `127.0.0.1:29208` (`vesper_idn_host::LINK_API`; its bearer
   token in `<data>/idn-node/api.token`, readable by administrators and the service only).
-  On a machine with a Vesper server or Mosaic Display installed, the Launcher starts no Node
+  On a machine with a Vesper server or Mosaic installed, the Launcher starts no Node
   of its own (that would be a second site clock and a second listener): it joins with the
   pairing's token through that Node's local API (`POST /join`) and its proxy opens
   `vesper.api` there (`GET /streams/vesper.api`, a WebSocket made a byte stream:
@@ -228,7 +228,7 @@ Not yet (later lanes):
 
 - Machines' Vesper traffic onto the link: Codex sync and Send to / Open from (today IDN's
   `channel/1` on the site's LAN trust, `crates/vesper-codex/src/link.rs`), the server's calls
-  to Mosaic Display boxes (HTTPS to the box's site certificate,
+  to Mosaic boxes (HTTPS to the box's site certificate,
   `crates/vesper-server/src/mosaic/client.rs`) and the slideshow/logo files it puts there.
   The plan (IDN's link is a star, idn-link.md §L.9.3: a machine's link goes only to its
   Site Manager, never machine to machine):
@@ -256,7 +256,7 @@ Not yet (later lanes):
 #### L3b (wave 4): boxes on the link, their traffic moved (part done: join and services)
 
 Owner: all machine traffic goes on the link, so every machine that joins the site (a Vesper
-server joining another server's site, a Mosaic Display box) is enrolled on the link by token
+server joining another server's site, a Mosaic box) is enrolled on the link by token
 at join, like a Launcher's PC at pairing.
 
 - **Join flow.** A box's machine Node joins on the LAN as today (code or approval:

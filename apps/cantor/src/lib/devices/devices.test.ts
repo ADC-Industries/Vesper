@@ -2,20 +2,19 @@ import { describe, expect, it, vi } from "vitest";
 import type { CantorVoice, CantorVoiceDevice } from "$protocol";
 import {
   coalesce,
-  dateValue,
   dbText,
   deviceLists,
-  comeBack,
   deviceStatus,
-  expiryOf,
   iemMixes,
   listeningName,
   mixChannelCmd,
+  packChoices,
   sendsNeedConfirm,
   sendsWarning,
   talkMicChannel,
   toggleAux,
   toggleMix,
+  unmarkWarning,
   type IemMix,
 } from "./devices";
 
@@ -23,11 +22,12 @@ const dev = (id: string, name: string, more: Partial<CantorVoiceDevice> = {}): C
   id,
   name,
   user: `phone:${id}`,
+  kind: "phone",
   state: "active",
-  createdMs: 1,
-  onExpiry: "archive",
   muted: false,
   mixes: [],
+  packs: [],
+  mixing: false,
   talking: false,
   ...more,
 });
@@ -46,34 +46,32 @@ describe("device lists", () => {
     const v = voice([dev("b", "Keys"), dev("a", "Drums"), dev("c", "Bass", { state: "archived" }), dev("d", "Alto", { state: "pending" })]);
     const l = deviceLists(v);
     expect(l.live.map((d) => d.name)).toEqual(["Alto", "Drums", "Keys"]);
-    expect(l.archived.map((d) => d.name)).toEqual(["Bass"]);
+    expect(l.archived).toEqual(["Bass"]);
     expect(deviceLists(null)).toEqual({ live: [], archived: [] });
   });
 
   it("says each state in words", () => {
-    expect(deviceStatus(dev("a", "A", { state: "pending", codeExpiresMs: 100 }), 50)).toMatch(/Waiting/);
-    expect(deviceStatus(dev("a", "A", { state: "pending", codeExpiresMs: 100 }), 200)).toMatch(/ran out/);
-    expect(deviceStatus(dev("a", "A", { state: "archived" }))).toMatch(/Archived/);
-    // Back on with its sign-in when it had paired; a new code when it never did.
-    expect(comeBack(dev("a", "A", { state: "archived", pairedMs: 1 }))).toBe("reactivate");
-    expect(comeBack(dev("a", "A", { state: "archived", pairedMs: undefined }))).toBe("code");
+    expect(deviceStatus(dev("a", "A", { state: "pending" }))).toMatch(/Waiting/);
     expect(deviceStatus(dev("a", "A", { muted: true, talking: true }))).toMatch(/Muted/);
     expect(deviceStatus(dev("a", "A", { talking: true }))).toBe("Talking");
     expect(deviceStatus(dev("a", "A"))).toBe("Paired");
+    expect(deviceStatus(dev("a", "A", { kind: "browser" }))).toBe("Paired");
+    expect(deviceStatus(dev("a", "A", { kind: "browser", mixing: true }))).toBe("Its mix page is open");
   });
 });
 
-describe("expiry dates", () => {
-  it("round-trips a local date, the end of that day", () => {
-    const ms = expiryOf("2027-03-14")!;
-    const d = new Date(ms);
-    expect([d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes()]).toEqual([2027, 2, 14, 23, 59]);
-    expect(dateValue(ms)).toBe("2027-03-14");
+describe("in-ear packs", () => {
+  it("are the marked aux buses with the desk's names", () => {
+    expect(packChoices([1, 3], ["Bass pack", "Wedge"])).toEqual([
+      { bus: 1, name: "Bass pack" },
+      { bus: 3, name: "Aux 3" },
+    ]);
   });
-  it("takes none and refuses what isn't a date", () => {
-    expect(expiryOf("")).toBeNull();
-    expect(expiryOf("14/03/2027")).toBeUndefined();
-    expect(dateValue(undefined)).toBe("");
+  it("ask before one somebody sets is unmarked", () => {
+    const v = voice([dev("b", "Tablet B", { kind: "browser", packs: [1, 2] }), dev("a", "Tablet A", { kind: "browser", packs: [1] })]);
+    expect(unmarkWarning(v, 1, "Bass pack")).toBe("Tablet A, Tablet B can't set Bass pack any more. The mix itself stays as it is.");
+    expect(unmarkWarning(v, 3, "Wedge")).toBeNull();
+    expect(unmarkWarning(null, 1, "Bass pack")).toBeNull();
   });
 });
 

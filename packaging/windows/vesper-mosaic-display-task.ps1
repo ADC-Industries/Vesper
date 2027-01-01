@@ -265,7 +265,7 @@ if ($Install) {
             -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
             -DontStopOnIdleEnd -MultipleInstances IgnoreNew -Priority 4
         Register-ScheduledTask -TaskName $name `
-            -Description "Vesper Mosaic Display: shows the site's sources on this PC's screens (in $User's session, which Windows must sign in to automatically)" `
+            -Description "Vesper Mosaic: shows the site's sources on this PC's screens (in $User's session, which Windows must sign in to automatically)" `
             -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
     } catch {
         # Nothing new registered: the previous task comes back as it was (enabled, unless this

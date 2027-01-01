@@ -28,7 +28,7 @@ more (no display box was ever set up with them, so there is no migration), and o
 UI of its own: a release's assets are components for the installers of the applications that
 carry IDN (`idn-{linux,windows}-x64-VER-TAG.zip`, laid out as IDN's `docs/LINUX-COMPONENTS.md`
 and `docs/WINDOWS-COMPONENTS.md` say). Vesper ships none of them: the server and Vesper Mosaic
-Display compile in the Node (`idn_node::host`) and the server the Site Manager
+compile in the Node (`idn_node::host`) and the server the Site Manager
 (`idn-site-manager`), captions, OMT and FFmpeg's adapter, so only a few of IDN's helper programs
 run beside them (below).
 What the zips would add isn't used: `idn-session` (a desktop session's helper: its services,
@@ -39,7 +39,8 @@ Site Manager delivers; Vesper delivers its own). Nothing new in `Depends:`: the 
 needs `libodbc2` for its SQL module, but Vesper builds the Node without IDN's `odbc` feature on
 Linux (Windows' `odbc32.dll` is part of the system). The exceptions are a few of IDN's helper
 programs, built or fetched by Vesper's own scripts ([IDN's helper programs](#idns-helper-programs-idn-codec-ffmpeg-ffprobe)):
-`idn-codec`, FFmpeg's `ffmpeg` and `ffprobe`, and rclone. The helpers IDN starts by name (the
+`idn-codec`, FFmpeg's `ffmpeg` and `ffprobe`, and rclone with the server, and `idn-display` with
+the Launcher ([Vesper Camera](#vesper-camera)). The helpers IDN starts by name (the
 desk's plugin host) are no programs of their own: `vesper` carries them
 ([IDN's helpers in vesper](#idns-helpers-in-vesper-itself)). A Node hosted by Vesper is carried by it
 (`host::Config::product`: `vesper`, `vesper-mosaic-display`, with the program's version and the
@@ -87,6 +88,7 @@ What it installs:
 | `/usr/share/vesper/ui/` | Oriel's web build, served to browsers at `http://<box>:5555/` |
 | `/usr/share/vesper/scripture/` | the bundled Bible translations (`*.vbible`, [below](#bible-translations)); sources in `/usr/share/doc/vesper/SCRIPTURE-SOURCES.txt` |
 | `/usr/lib/systemd/system/vesper.service` | the service (below), enabled and started on install |
+| `/usr/lib/systemd/system/vesper-prepare-gpu.service` | the shaders for the next start ([below](#the-first-start-vesper-prepare-gpu)); only the package's postinst starts it |
 | `/usr/lib/sysusers.d/vesper.conf` | the `vesper` system user, in the `render`, `video` and `audio` groups |
 | `/etc/default/vesper` | extra options (`VESPER_ARGS`, `RUST_LOG`); a conffile, kept on upgrades |
 | `/var/lib/vesper/` | the data folder (libraries, media, settings), the `vesper` user's home |
@@ -240,6 +242,37 @@ service starts by itself (Mesa's software renderer, no GPU there), serves the UI
 `/run/idn-node`), the Launcher installs signed packages from its local API and has no IDN Node
 product, and `apt purge` keeps `/var/lib/vesper`.
 
+### The first start: `vesper prepare-gpu`
+
+A graphics driver compiles a program's shaders the first time it meets them and keeps them in a
+cache on disk. With that cache empty (a new install, an update with other shaders, a new driver)
+Vesper Transept's engine was ready 5.3 s after the start instead of 0.5 s, and its program took
+1.5 GB of memory for a moment instead of 0.2 GB (a Radeon 680M, 2027-01-01, medians of 5 starts).
+The rest doesn't wait for it: the server answered and the first picture was there after 0.4 s
+either way.
+
+So the package has them compiled before the new server starts: `vesper prepare-gpu` makes every
+pipeline of the renderer (`render::prepare_gpu`), of the windows on monitors and of Transept's
+engine (`idn_switcher::prepare_gpu_on`) on the device the server would use, says in one line what
+came of it, and ends; the memory goes with it. After it the engine was ready 0.3 s after the
+start. It took 9 s and 1.4 GB there, more than that start: it also makes what Transept needs only
+later. With nothing new to compile it takes 0.2 s.
+
+The package's postinst starts it as `vesper-prepare-gpu.service` on every install and
+upgrade, before it starts or restarts the server: on an upgrade the old server runs on meanwhile,
+so the installation takes those seconds longer and the server is away no longer. (Short of
+memory, the kernel ends the preparing first, never the old server for it.) The unit has the
+server's user, groups, `HOME`, `XDG_CACHE_HOME` and `VESPER_ARGS`, or the server wouldn't find
+the cache: change them in both. It ends after 60 s at the latest, and nothing it does fails the
+installation (no GPU: nothing to prepare). `journalctl -u vesper-prepare-gpu` has its line.
+
+**A graphics driver updated later** empties the cache in effect, and nothing prepares it again: the
+next start of Transept compiles once more, as above, and the screens, the sound and the apps don't
+wait for it. Compiling at the driver's update instead (a dpkg trigger, a timer) would take that
+memory and processor time at a moment nobody chose, perhaps during a service (Ubuntu updates
+drivers by itself), beside a server that goes on with the old driver. Who wants it ready before the
+restart runs `sudo systemctl start vesper-prepare-gpu`.
+
 ## Turning services off: `vesper services`
 
 One package has everything; what a server isn't meant for can be turned off, in Vesper Site
@@ -299,7 +332,7 @@ the pins in `idn_cloud::PINNED`). The server packages ship it unchanged:
   "Test my backup" reads every copy back from the remote without restoring it, every byte at the
   speed cap, so on a large library it takes as long as a download (some storage providers charge
   for what is read back). Its report lists files missing, different or unreadable.
-- The Launcher's and Mosaic Display's packages don't carry it: a PC's or display box's Node
+- The Launcher's and Mosaic's packages don't carry it: a PC's or display box's Node
   usually holds nothing to copy, and one that does says "backup program not installed".
 
 ## IDN's helper programs: idn-codec, ffmpeg, ffprobe
@@ -393,7 +426,7 @@ GPU), and every helper it starts in turn is `vesper` too.
 |---|---|---|
 | `idn-plugin-host` | Vesper Cantor's desk (its CLAP/VST3 plugins: a crashing plugin takes only that process down; the desk plays that sound dry and starts it again) | `vesper` (`vesper-idn-host`'s feature `plugin-host`) |
 
-Nothing else is carried: Vesper Mosaic Display and the Launcher start no helper, and the Nodes
+Nothing else is carried: Vesper Mosaic and the Launcher start no helper, and the Nodes
 Vesper hosts run no IDN module and are no machine service, so IDN's `idn`, `idn-node`,
 `idn-session`, `idn-switcher`, `idn-display` and `idn-aoip` are never started (`vesper
 --idn-helper` with one of those names, or any other, says so and exits 2). `idn-codec` stays a
@@ -603,7 +636,7 @@ and the CPU encoders are unaffected.
   previous task as it was, enabled, so the old server still starts.
 
 **Upgrades: stop, wait, check, log** (`packaging/windows/upgrade-steps.nsh`, shared with Vesper
-Mosaic Display's installer). Over an installed `vesper.exe` the installer:
+Mosaic's installer). Over an installed `vesper.exe` the installer:
 
 1. stops the server with **its own** `vesper-task.ps1` (extracted to its temporary folder, `-Stop
    -Dir <install folder>`), never the installed one: it disables and ends the task, ends every
@@ -621,6 +654,17 @@ Mosaic Display's installer). Over an installed `vesper.exe` the installer:
    place, and a later failure can put them back);
 3. writes every file with its result checked (one `File` per program file, listed by
    `build-server.sh` in the stage's `program-files.nsh`).
+
+Before step 1, while the old server still runs, the installer has the PC's graphics driver compile
+the new version's shaders ([why](#the-first-start-vesper-prepare-gpu)): it writes the new
+`vesper.exe` and its DLLs to the install folder's `next\`, runs `vesper.exe prepare-gpu` there as
+the account the task runs as (`vesper-task.ps1 -PrepareGpu`: a task "Vesper GPU" of its own with
+the same principal, removed again; at most 60 s) and deletes `next\`. One line in the install log
+says how it went (`GPU: prepared in 9 s (exit 0)`); nothing there fails the installation. After a
+first install (`-Install` without a task before) the same runs once the server is started.
+**Not tried on Windows yet**, and one thing can only be seen there: whether the driver finds its
+cache again when `vesper.exe` runs from another folder than the one it was compiled from. If not,
+the first start is as slow as without it.
 
 Any step that fails writes which file and why to the install log, shows it (a silent install:
 only in the log) and aborts with exit code 2; `.onInstFailed` first puts `previous\` back (what the new version
@@ -712,7 +756,7 @@ Manager" product, ticked by default for the roles with the server on a PC with a
 **In a browser (`/admin/`):** the server's packages carry the same frontend. `build-deb.sh` and
 `build-server.sh` run `npm run build -w site-manager` and copy `apps/site-manager/dist` into the
 UI folder as `admin/` (`/usr/share/vesper/ui/admin`, `ui\admin`); the server serves that folder at
-`/admin/` (`/admin` redirects there). A server started from the repository without a UI folder uses
+`/admin/` (`/admin` redirects there) and its page for musicians, `mix.html`, at `/mix/`. A server started from the repository without a UI folder uses
 `apps/site-manager/dist` as it is. So the page a browser gets always matches the server's release;
 the desktop app has its own version and updates.
 
@@ -861,6 +905,13 @@ PowerPoint import (any real deck with a chart or a table in it):
     Manager (Details, the "Command line" column) shows a second `vesper.exe` with
     `--idn-helper idn-plugin-host`; no console window opens, headless or with screens on this
     PC's monitors. Ending that process: the channel plays on dry and the plugin is back shortly.
+21. Shaders before the start: upgrade a running server. `%ProgramData%\Vesper\logs\install.log`
+    has a line `GPU: prepared in … s (exit 0)` before `stopped the running vesper.exe`; Task
+    Scheduler has no "Vesper GPU" and the install folder no `next` afterwards. Then, whether the
+    driver finds them from another folder: copy `C:\Program Files\Vesper` to `D:\Try`, and in a
+    terminal run `vesper.exe prepare-gpu` in the first folder twice (the second time is much
+    quicker) and once in `D:\Try`: as quick as the second time, the upgrade's preparing helps; as
+    slow as the first, it doesn't (tell us).
 
 Oriel (`Vesper Oriel_<version>_x64-setup.exe`):
 
@@ -928,7 +979,7 @@ the installed package), the Windows installer leaves an existing `idn-node\` fol
 firewall rules as they are on upgrade (the uninstaller removes both), and Vesper Site Manager ▸ Devices no
 longer brings in or offers the package. The Launcher no longer drives such a Node either (no
 display box was set up with one: owner, 2026-11-29): the display box role always sets up Vesper
-Mosaic Display.
+Mosaic.
 
 **A server installed with apt.** The Launcher takes the version dpkg has installed as the
 server's (also after an `apt install` by hand), and never offers or runs an update to the same
@@ -951,7 +1002,7 @@ vesper-launcher join                 # the only server on the network; waits for
 
 The code is the pairing code the site's server shows (Vesper Site Manager); without it the join waits
 for an admin's approval in Vesper Site Manager (the pairing is named `Vesper Launcher – <machine>`).
-`--role display` makes the box a display box: no Vesper server, Vesper Mosaic Display installed
+`--role display` makes the box a display box: no Vesper server, Vesper Mosaic installed
 and started, and joined to the site with a code the site's server makes for it (Linux;
 `docs/MOSAIC-DISPLAY-PLAN.md` §7). The same over the local API: `POST /launcher/v1/setup/join`
 `{"server", "code"}`, `PUT /launcher/v1/setup` `{"roles": ["display"]}`.
@@ -965,7 +1016,7 @@ sudo vesper-launcher leave           # asks first; --yes in a script
 ```
 
 `leave` has the site's server remove the PC (with the machine's own Launcher key) and forgets the
-machine's keys; a display box's Vesper Mosaic Display stops until the machine joins a site again.
+machine's keys; a display box's Vesper Mosaic stops until the machine joins a site again.
 
 **Diagnostics:** the window's "Diagnostics" (and the tray's) runs IDN's network checks (its
 doctor library, in the Launcher's own process; no IDN program needed) and explains them, with the Launcher's status and "Copy report" (keys and tokens redacted);
@@ -997,7 +1048,8 @@ window and the flyout: `node apps/launcher-tray/shots.mjs <folder>` after `npm r
 `vesper-launcher-<version>-setup.exe` (NSIS, administrator) installs `vesper-launcher.exe`, its
 window (`ui\`), the tray `vesper-launcher-tray.exe` (with `WebView2Loader.dll`) and
 `launcher-task.ps1` into
-`C:\Program Files\Vesper Launcher` (no IDN programs since 0.2.0); registers the
+`C:\Program Files\Vesper Launcher` (no IDN Node since 0.2.0) and [Vesper Camera](#vesper-camera) into
+its `camera\`; registers the
 scheduled task **"Vesper Launcher"** (SYSTEM, at startup, started again every minute, `--config
 %ProgramData%\Vesper Launcher\launcher.json`); writes that configuration if missing (the Launcher
 itself, `"install": {"kind": "nsis", "task": "Vesper Launcher"}`); makes `%ProgramData%\Vesper
@@ -1009,7 +1061,7 @@ adds the firewall rule "Vesper Launcher" (inbound, the program `vesper-launcher.
 profile): on a PC without a Vesper server the Launcher hosts the IDN Node of the PC's link in its
 own process, and the apps' IDN media, discovery and the site's time come in through it (its
 window, local API and the apps' proxy listen on 127.0.0.1 only). An upgrade ends
-the Launcher, the trays and any program running from an `idn-node\` folder an earlier version
+the Launcher, the trays, Vesper Camera's program and any program running from an `idn-node\` folder an earlier version
 installed (left in place, with its "Vesper IDN Node" firewall rules), waiting up to 30 s for them
 to exit (the installer fails, exit code 2, and starts the old Launcher again when one doesn't), and starts the Launcher and
 the trays again, the trays in the sessions of the users who ran them (a one-time task as that
@@ -1019,7 +1071,7 @@ create folders under ProgramData before the Launcher is installed) is renamed `<
 and never loaded, and everything is given to Administrators. The server's installer makes
 `launcher.d` SYSTEM- and Administrators-only too. The server's installer adds the server as a
 product (`launcher.d\vesper.json`, its task "Vesper"). A display box on Windows runs Vesper Mosaic
-Display in a signed-in session (its installer's logon task, below): set the PC to sign in
+in a signed-in session (its installer's logon task, below): set the PC to sign in
 automatically. Uninstalling removes an earlier version's leftover `idn-node\` folder and its
 firewall rules, the task, the `Run` value,
 and keeps `%ProgramData%\Vesper Launcher`. The Launcher's self-update on Windows runs the new setup
@@ -1037,7 +1089,7 @@ Windows checklist (Launcher):
    fix, fine groups collapsed); "Copy report" copies text. `net localgroup idn` lists the
    user signed in at the PC (also after a silent install). Windows Defender Firewall ▸ Inbound
    rules has "Vesper Launcher" for `vesper-launcher.exe`.
-4. Choose "Display box": it installs Vesper Mosaic Display and enables its logon task
+4. Choose "Display box": it installs Vesper Mosaic and enables its logon task
    (`docs/MOSAIC-WINDOWS-TEST.md`, part 3); the role's note asks for the automatic sign-in.
 5. Upload a newer signed Launcher setup to Vesper Site Manager ▸ Devices and update it from Oriel: the Launcher
    restarts on the new version (its window shows it); with a broken one, it goes back.
@@ -1045,7 +1097,34 @@ Windows checklist (Launcher):
    earlier version's "Vesper IDN Node") and the program folder (with an earlier version's
    `idn-node\`) are gone; `%ProgramData%\Vesper Launcher` stays.
 
-## Vesper Mosaic Display for Windows
+### Vesper Camera
+
+The switch "Vesper Camera" on the Launcher's Home makes the PC show one of the site's pictures as a
+webcam in Zoom, Teams and web browsers: picture only, no sound (`crates/vesper-launcher/src/camera.rs`
+is the service's part, `apps/launcher-tray/src-tauri/src/camera.rs` the tray's, which runs the
+program in the signed-in person's session). The camera is IDN's program `idn-display SOURCE
+--virtual-camera`.
+
+- `packaging/vesper-camera.sh linux-x64|windows-x64 [--no-build]` builds it from the **pinned IDN
+  release** (as `packaging/idn-helpers.sh` builds `idn-codec`, in the same build folder), and for
+  Windows the camera's media source `idn_camera.dll` (IDN's `idn-camera-source`). Neither links
+  FFmpeg: the script stops if a release does. Both package builds call it.
+- The camera's name and class id are in **`packaging/vesper-camera.env`** only; the script gives them
+  to IDN's build (`IDN_CAMERA_NAME`, `IDN_CAMERA_CLSID`), so Vesper's camera stands beside another
+  product's on the same PC. On Linux the name is the kernel module's `card_label`.
+- **Windows 11** (build 22000 and later): `camera\idn-display.exe` and `camera\idn_camera.dll` in the
+  Launcher's folder. The installer registers the DLL (`regsvr32 /s`, elevated) and the uninstaller
+  unregisters it. One that Windows' camera service still holds is moved aside and deleted at the
+  next restart. On an older Windows the Launcher says that the camera needs Windows 11.
+- **Linux**: `/usr/lib/vesper-launcher/idn-display`, and the kernel module `v4l2loopback`, which the
+  Launcher's service sets up when the switch is first turned on: it writes
+  `/etc/modprobe.d/vesper-camera.conf` (`video_nr=61 exclusive_caps=1 card_label="Vesper Camera"`) and
+  `/etc/modules-load.d/vesper-camera.conf`, installs `v4l2loopback-dkms` with apt when the running
+  kernel has no such module (with the kernel's headers when they are missing) and loads it. With
+  Secure Boot the PC's owner has to allow the module's key once (`mokutil --import`): the Launcher
+  shows the steps. Removing the package removes the two files; `v4l2loopback-dkms` stays.
+
+## Vesper Mosaic for Windows
 
 The display box program on Windows (`docs/MOSAIC-DISPLAY-PLAN.md` §2, §10; Linux is the
 recommended display box). Built like the server, cross-compiled on Linux:
@@ -1069,7 +1148,7 @@ for SYSTEM, Administrators and the display account only (the rights on the folde
 it inheriting them, checked afterwards); the local group `idn` with the display account in it; the
 scheduled task **"Vesper Mosaic Display"** at the display account's logon, in its session
 (`run --displays window --log-file %ProgramData%\Vesper Mosaic Display\logs\vesper-mosaic-display.log`),
-started again every minute; the Start menu folder "Vesper Mosaic Display" (diagnostics: the box's
+started again every minute; the Start menu folder "Vesper Mosaic" (diagnostics: the box's
 `GET diagnostics` on 127.0.0.1:5558 in the browser; the log folder); and
 `%ProgramData%\Vesper Launcher\launcher.d\vesper-mosaic-display.json` for the Launcher. Windows
 shows no picture from a service, so the PC must **sign in to the display account
@@ -1102,7 +1181,7 @@ per product told apart by the tag's prefix:
 | Vesper Site Manager | `site-manager-v<version>` | `vesper-site-manager_<version>_amd64.deb` (`vesper-site-manager`, `linux-x86_64`), `…_amd64.AppImage` (`linux-x86_64-appimage`, to download by hand), `…_x64-setup.exe` (`windows-x86_64`) |
 | Vesper Transept | `transept-v<version>` | `vesper-transept_<version>_amd64.deb` (`vesper-transept`, `linux-x86_64`), `…_amd64.AppImage` (`linux-x86_64-appimage`, to download by hand), `…_x64-setup.exe` (`windows-x86_64`) |
 | Vesper Cantor | `cantor-v<version>` | `vesper-cantor_<version>_amd64.deb` (`vesper-cantor`, `linux-x86_64`), `…_amd64.AppImage` (`linux-x86_64-appimage`, to download by hand), `…_x64-setup.exe` (`windows-x86_64`) |
-| Vesper Mosaic Display | `mosaic-display-v<version>` | `vesper-mosaic-display_<version>-<rev>_amd64.deb` (`vesper-mosaic-display`, `linux-x86_64`), `vesper-mosaic-display-<version>-setup.exe` (`vesper-mosaic-display`, `windows-x86_64`) |
+| Vesper Mosaic | `mosaic-display-v<version>` | `vesper-mosaic-display_<version>-<rev>_amd64.deb` (`vesper-mosaic-display`, `linux-x86_64`), `vesper-mosaic-display-<version>-setup.exe` (`vesper-mosaic-display`, `windows-x86_64`) |
 
 A normal release is the **stable** channel, a GitHub pre-release the **beta** channel. Every asset
 has its minisign signature beside it (`<file>.minisig`), made with the **automation key**

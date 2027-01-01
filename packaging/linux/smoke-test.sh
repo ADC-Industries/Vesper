@@ -43,7 +43,7 @@
 # The Launcher's package is the newest in the server package's folder.
 #   packaging/linux/smoke-test.sh --mosaic-display [vesper-mosaic-display_<version>_amd64.deb]
 #
-# Vesper Mosaic Display's package (tested after the others when it is in the server package's
+# Vesper Mosaic's package (tested after the others when it is in the server package's
 # folder, or alone with --mosaic-display): apt installs it with its dependencies; nothing in
 # `ldd` is missing; its user is in video, render and idn; systemd accepts its unit, which isn't
 # enabled by the package (the Launcher's display box role does that). Booted (systemd in the
@@ -63,7 +63,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
-# Vesper Mosaic Display's package in a container of its own ($1: the .deb).
+# Vesper Mosaic's package in a container of its own ($1: the .deb).
 mosaic_smoke() {
   local mdeb mname image
   mdeb="$(realpath "$1")"
@@ -271,6 +271,7 @@ podman run --rm "${debs[@]}" "$image" bash -euc '
   echo "unit OK"
   echo "-- display unit"; systemd-analyze verify /usr/lib/systemd/system/vesper-display.service || fail "systemd rejects vesper-display.service"
   echo "display unit OK"
+  systemd-analyze verify /usr/lib/systemd/system/vesper-prepare-gpu.service || fail "systemd rejects vesper-prepare-gpu.service"
   ! grep -q "^RuntimeDirectory=.*idn-node" /usr/lib/systemd/system/vesper.service /usr/lib/systemd/system/vesper-display.service || fail "a server unit declares /run/idn-node its own"
   echo "-- /run/idn-node: $(stat -c "%U:%G %a" /run/idn-node)"
   test "$(stat -c "%U:%G %a" /run/idn-node)" = "root:idn 770" || fail "/run/idn-node is not root:idn 0770"
@@ -449,6 +450,14 @@ podman exec "$name" bash -euc '
   echo "$diag" | grep -q "\"ran\":true"
   for i in $(seq 60); do curl -fsS -o /dev/null http://127.0.0.1:5555/ 2>/dev/null && break; sleep 1; done
   echo "-- service: $(systemctl is-active vesper.service)"; systemctl is-active --quiet vesper.service
+  # The installation had the shaders made (no GPU here: nothing to make, and no failure).
+  gpu="$(journalctl -u vesper-prepare-gpu.service -o cat | grep "^GPU: " | tail -n1 || true)"
+  echo "-- before the start: $gpu"; [ -n "$gpu" ] || fail "vesper-prepare-gpu.service did not run"
+  ! systemctl --quiet is-failed vesper-prepare-gpu.service || fail "vesper-prepare-gpu.service failed"
+  # (Before the server of the same installation was started.)
+  made="$(journalctl -u vesper-prepare-gpu.service -o short-unix | grep "GPU: " | tail -n1 | cut -d. -f1)"
+  began="$(journalctl -u vesper.service -o short-unix | grep "starting its programs" | tail -n1 | cut -d. -f1)"
+  [ "$made" -le "$began" ] || fail "the shaders were made at $made, after the server started at $began"
   echo "-- UI";  curl -fsS http://127.0.0.1:5555/ | grep -o "<title>[^<]*</title>"
   echo "-- API"; curl -fsS http://127.0.0.1:5555/api/v1/server; echo
   # The IDN Node of the machine runs inside the server (no separate Node program in this container

@@ -55,6 +55,7 @@
     removeSourceCmd,
     scopeText,
     shortWaits,
+    soundPlaces,
     shortWaitText,
     sourceRouted,
     stripKeyOf,
@@ -254,6 +255,7 @@
   let limiter = $derived(status?.outputLimiter ?? { on: false, ceilingDb: -1 });
   let netWait = $derived(readNetWait(desk));
   let tooShort = $derived(shortWaitText(shortWaits(desk)));
+  let places = $derived(soundPlaces(desk));
   let loads = $derived(pluginLoads(desk));
   let heavyOnes = $derived(heaviest(loads, session.deskView));
   let allPlugins = $derived(totalLoad(desk));
@@ -685,6 +687,22 @@
             {/if}
           </p>
         </div>
+        <div class="card" data-testid="sound-lost">
+          <h3>Where sound was lost</h3>
+          {#if places.length}
+            <ul class="list compact" aria-label="Where sound was lost">
+              {#each places as p (p.key)}
+                <li class="place">
+                  <span class="top"><span class="nm grow">{p.name}</span><span class="fine">{[p.lost ? "" : "nothing lost", p.wait].filter(Boolean).join(" · ")}</span></span>
+                  {#if p.lost}<span class="lost">{p.lost}</span>{/if}
+                </li>
+              {/each}
+            </ul>
+            <p class="meta">Counted since the desk began to play each one. “Waits” is how long it gives the network before it plays a sound.</p>
+          {:else}
+            <p class="meta">Nothing from the network, and no sound card, on the desk.</p>
+          {/if}
+        </div>
         <div class="card" data-testid="plugins-load">
           <h3>Plugins</h3>
           {#if allPlugins === null && !heavyOnes.length}
@@ -923,6 +941,21 @@
   .err {
     color: var(--danger-text);
     font-size: 12px;
+  }
+  .list.compact li.place {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 1px;
+  }
+  .place .top {
+    display: flex;
+    gap: 8px;
+  }
+  .place .lost {
+    color: var(--warn);
+  }
+  .place .fine {
+    color: var(--text-dim);
   }
   .load {
     font-variant-numeric: tabular-nums;

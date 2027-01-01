@@ -43,6 +43,11 @@ vesperInput: number,
  */
 wedges: Array<number>, 
 /**
+ * The aux buses (from 1) that feed in-ear packs: a device of the site may be given one to
+ * set (operators mark them, `packs`).
+ */
+packs: Array<number>, 
+/**
  * The desk input the PC's talkback microphone is fed on ([`CANTOR_TALKBACK_INPUT`]).
  */
 talkbackInput: number, 

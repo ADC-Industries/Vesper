@@ -156,6 +156,7 @@ fn sound(
     told: &watch::Sender<Option<u16>>,
     stop: &AtomicBool,
 ) {
+    audio::sound_thread();
     let mut said = false;
     let mut warn = |e: &dyn std::fmt::Display| {
         if !std::mem::replace(&mut said, true) {

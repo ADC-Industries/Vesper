@@ -364,6 +364,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "idn-audio",
+ "idn-common",
  "idn-sound",
  "log",
 ]
@@ -7534,7 +7535,6 @@ dependencies = [
  "protocol",
  "serde",
  "serde_json",
- "sha2 0.11.1",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
@@ -7594,7 +7594,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-launcher"
-version = "0.5.22"
+version = "0.5.23"
 dependencies = [
  "anyhow",
  "axum",
@@ -7654,7 +7654,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-mosaic-display"
-version = "0.4.20"
+version = "0.4.21"
 dependencies = [
  "anyhow",
  "audio",
@@ -7762,7 +7762,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-server"
-version = "0.5.28"
+version = "0.5.29"
 dependencies = [
  "anyhow",
  "audio",

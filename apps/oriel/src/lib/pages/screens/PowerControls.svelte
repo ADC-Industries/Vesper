@@ -1,5 +1,5 @@
 <script lang="ts">
-  // A Vesper Mosaic Display box's display power in its screen's panel (lane D10): this screen's
+  // A Vesper Mosaic box's display power in its screen's panel (lane D10): this screen's
   // display (on / standby / unknown, as the box says), Off / On for the screen or the whole box
   // (until the box's next scheduled change), the screen's HDMI-CEC setting (admins: off, auto or
   // one of the box's devices), and what holds the box's power now (the schedule, or a command by

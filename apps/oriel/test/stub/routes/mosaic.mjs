@@ -1,5 +1,5 @@
 // Stub routes of the display boxes, for Screens ▸ Displays and Channels (see server.mjs's header for the interface): Vesper Mosaic on the
-// synthetic site of routes/site.mjs, every box running Vesper Mosaic Display. "Lobby Display"
+// synthetic site of routes/site.mjs, every box running Vesper Mosaic. "Lobby Display"
 // (fp-lobby) is a display box with three screens (two follow the "Lobby" channel, one shows a
 // camera), "Side Screen Node" (fp-side) is offline with its last-known screen (a feed change waiting for it). "Stage Wall Node"
 // (fp-stagewall) drives four screens that make the 2 × 2 "Stage wall" following the "Main"
@@ -199,7 +199,7 @@ function boxDiagnostics(box, withIdn) {
     groups: [
       { id: "shared_network", title: "Shared network", about: "Whether other devices on this network (phones, TVs, smart speakers) could disturb video: many of them can flood it with announcements.", status: "warning", checks: [chk("shared_network.devices", "Other devices", "warning", "14 other devices announce themselves on this network (phones, a smart TV).", "Put the AV equipment on a network of its own (a VLAN) if video stutters.")] },
       { id: "network", title: "Network", about: "Whether this machine has a working network connection IDN can use (a wired one is best) and a route for multicast.", status: "ok", checks: [chk("network.interface", "Network connection", "ok", "Wired, 1 Gbit/s (192.0.2.65).")] },
-      { id: "node", title: "IDN Node", about: "Whether this machine's IDN Node (the service that joins it to the site) runs, and the Discovery Server it uses.", status: "ok", checks: [chk("node.running", "IDN Node", "ok", "Runs inside Vesper Mosaic Display.")] },
+      { id: "node", title: "IDN Node", about: "Whether this machine's IDN Node (the service that joins it to the site) runs, and the Discovery Server it uses.", status: "ok", checks: [chk("node.running", "IDN Node", "ok", "Runs inside Vesper Mosaic.")] },
       { id: "discovery", title: "Sources", about: "Which cameras, screens and senders this machine can see on the network.", status: "ok", checks: [chk("discovery.sources", "Sources found", "ok", "3 sources: STREAM-PC (Program), BOOTH-PC (Cam 1 Wide), SITE-SERVER (Channel Lobby).")] },
     ],
     facts: {},
@@ -441,7 +441,7 @@ export default function mosaicRoutes({ json, svg, apiError, push }) {
     if (parts[1] === "boxes" && (parts[3] === "power" || parts[5] === "power") && m === "POST") {
       const bx = st.boxes.find((x) => x.machine === parts[2]);
       if (!bx) return apiError(res, 404, "notFound", "no such display box"), true;
-      if (!bx.power) return apiError(res, 409, "conflict", "displays are switched off and on by Vesper Mosaic Display boxes"), true;
+      if (!bx.power) return apiError(res, 409, "conflict", "displays are switched off and on by Vesper Mosaic boxes"), true;
       readBody(req, (b) => {
         const one = parts[5] === "power" ? Number(parts[4]) : null;
         for (const s of bx.screens) {
@@ -517,7 +517,7 @@ export default function mosaicRoutes({ json, svg, apiError, push }) {
         }
         else if (what === "test-pattern") s.testPattern = !!b.on;
         else if (what === "slideshow") {
-          if (!s.slideshow) return apiError(res, 409, "conflict", "fallback slideshows are kept by Vesper Mosaic Display boxes");
+          if (!s.slideshow) return apiError(res, 409, "conflict", "fallback slideshows are kept by Vesper Mosaic boxes");
           // O1: `mark` absent keeps the "offline" mark as it was.
           const mark = typeof b.mark === "boolean" ? b.mark : s.slideshow.mark;
           s.slideshow = b.on

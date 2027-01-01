@@ -1,0 +1,46 @@
+# Has the GPU's driver compile the Vesper server's shaders into its cache on disk, and ends
+# (`vesper prepare-gpu`). The package's postinst starts it on every install and upgrade before the
+# server is started or restarted: the first start then finds them, and on an upgrade the old
+# server runs on meanwhile. Nothing else starts it.
+#
+# The cache is found again only by the same account, HOME and XDG_CACHE_HOME: keep them, the
+# groups and the devices as in vesper.service.
+[Unit]
+Description=Vesper: GPU shaders for the next start
+Documentation=file:///usr/share/doc/vesper/PACKAGING.md
+
+[Service]
+Type=oneshot
+User=vesper
+Group=vesper
+SupplementaryGroups=render video
+EnvironmentFile=-/etc/default/vesper
+Environment=HOME=/var/lib/vesper XDG_CACHE_HOME=/var/cache/vesper
+# (-: without them the server starts all the same, only later.)
+ExecStart=-/usr/bin/vesper prepare-gpu $VESPER_ARGS
+WorkingDirectory=/var/lib/vesper
+CacheDirectory=vesper
+# A driver that hangs doesn't hold the installation up.
+TimeoutStartSec=60
+TimeoutStopSec=5
+# The old server is running, perhaps in a service.
+Nice=10
+# It takes over 1 GB for a moment: short of memory, this ends and not the old server.
+OOMScoreAdjust=1000
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+UMask=0027
+DevicePolicy=closed
+DeviceAllow=char-drm rw

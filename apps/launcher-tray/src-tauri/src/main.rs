@@ -38,6 +38,9 @@
 //! while). Once updated, the service lists the app in `reopen` and the tray opens it again
 //! ([`launch_product`]).
 //!
+//! **Vesper Camera** ([`camera`]): while its switch in the window is on, the tray runs the webcam's
+//! program in the person's session, and ends it with the switch or with itself.
+//!
 //! It talks only to the local Launcher service (loopback), as a program on the machine: it
 //! asks `GET /launcher/v1/overview` every two seconds. The page in the window is the
 //! service's, same-origin with its API; it gets no Tauri commands.
@@ -46,7 +49,8 @@
 //! once, showing "Waiting for the Vesper Launcher service" until the service answers; started
 //! at sign-in (`--autostart`) it stays an icon unless the machine isn't set up yet, and it quits
 //! at once when the Launcher's setting "Show the Launcher's icon when someone signs in" is off
-//! (`settings.trayAtLogin`; the autostart entry itself stays installed). One per
+//! (`settings.trayAtLogin`; the autostart entry itself stays installed) and Vesper Camera isn't on
+//! (the camera needs the tray). One per
 //! user: starting it again opens the running one's window. What goes wrong is written to
 //! `tray.log` (Windows: `%LOCALAPPDATA%\Vesper Launcher\`; elsewhere `$XDG_STATE_HOME` or
 //! `~/.local/state/vesper-launcher/`), since a windowed program has no console.
@@ -60,6 +64,8 @@ use std::time::Duration;
 
 use std::sync::Mutex;
 use std::time::Instant;
+
+mod camera;
 
 use tauri::image::Image;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -122,14 +128,19 @@ fn api_addr() -> SocketAddr {
         .unwrap_or_else(|| "127.0.0.1:5556".parse().expect("an address"))
 }
 
-/// `GET /launcher/v1/overview` from the service, as a program on this machine (no browser
-/// headers). `None`: it isn't answering.
+/// `GET /launcher/v1/overview` from the service. `None`: it isn't answering.
 fn overview(addr: SocketAddr) -> Option<serde_json::Value> {
+    get_json(addr, "/launcher/v1/overview")
+}
+
+/// `GET path` from the service, as a program on this machine (no browser headers). `None`: it
+/// isn't answering, or not with `200` and JSON.
+fn get_json(addr: SocketAddr, path: &str) -> Option<serde_json::Value> {
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
     write!(
         s,
-        "GET /launcher/v1/overview HTTP/1.0\r\nHost: {addr}\r\nUser-Agent: vesper-launcher-tray\r\n\r\n"
+        "GET {path} HTTP/1.0\r\nHost: {addr}\r\nUser-Agent: vesper-launcher-tray\r\n\r\n"
     )
     .ok()?;
     let mut b = Vec::new();
@@ -559,9 +570,14 @@ fn close_app(action: &Url) {
 }
 
 /// Whether the tray stays when started at sign-in, from the service's overview: not when its
-/// setting `trayAtLogin` is off; when the service doesn't answer, it stays (and shows grey).
-fn wanted_at_sign_in(overview: Option<&serde_json::Value>) -> bool {
+/// setting `trayAtLogin` is off, unless Vesper Camera is on (`camera`: the service's answer), which
+/// runs from here; when the service doesn't answer, it stays (and shows grey).
+fn wanted_at_sign_in(
+    overview: Option<&serde_json::Value>,
+    camera: Option<&serde_json::Value>,
+) -> bool {
     overview.is_none_or(|o| o["settings"]["trayAtLogin"].as_bool() != Some(false))
+        || camera.is_some_and(|c| c["on"].as_bool() == Some(true))
 }
 
 /// [`wanted_at_sign_in`], asking the service for up to 10 s (it may be starting too).
@@ -570,7 +586,10 @@ fn wanted_now(addr: SocketAddr) -> bool {
     loop {
         let o = overview(addr);
         if o.is_some() || Instant::now() >= until {
-            return wanted_at_sign_in(o.as_ref());
+            let camera = o
+                .as_ref()
+                .and_then(|_| get_json(addr, "/launcher/v1/camera"));
+            return wanted_at_sign_in(o.as_ref(), camera.as_ref());
         }
         std::thread::sleep(Duration::from_secs(1));
     }
@@ -1107,6 +1126,7 @@ fn main() {
             tray.build(app)?;
             let handle = app.handle().clone();
             std::thread::spawn(move || watch(handle));
+            std::thread::spawn(camera::watch);
             if !autostart {
                 show(app.handle());
             }
@@ -1153,13 +1173,17 @@ mod tests {
 
     #[test]
     fn the_tray_stays_at_sign_in_unless_the_setting_is_off() {
-        assert!(wanted_at_sign_in(None));
+        assert!(wanted_at_sign_in(None, None));
         let on = serde_json::json!({"settings": {"trayAtLogin": true}});
         let off = serde_json::json!({"settings": {"trayAtLogin": false}});
         let older = serde_json::json!({"light": "ok"});
-        assert!(wanted_at_sign_in(Some(&on)));
-        assert!(!wanted_at_sign_in(Some(&off)));
-        assert!(wanted_at_sign_in(Some(&older)));
+        assert!(wanted_at_sign_in(Some(&on), None));
+        assert!(!wanted_at_sign_in(Some(&off), None));
+        assert!(wanted_at_sign_in(Some(&older), None));
+        // Vesper Camera needs it.
+        let camera = |on: bool| serde_json::json!({ "on": on });
+        assert!(wanted_at_sign_in(Some(&off), Some(&camera(true))));
+        assert!(!wanted_at_sign_in(Some(&off), Some(&camera(false))));
     }
 
     #[test]

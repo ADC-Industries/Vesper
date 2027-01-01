@@ -9,12 +9,12 @@
 //! | `DELETE /mosaic/boxes/{machine}` | (admins) forget what is kept for it → `204` |
 //! | `PUT  /mosaic/boxes/{machine}/screens/{n}/feed` | `MosaicFeed` (operators) → `MosaicState`; `503` kept but the box didn't take it |
 //! | `PUT  /mosaic/boxes/{machine}/screens/{n}/settings` | `MosaicScreenSettings` (admins) → `MosaicState` |
-//! | `PUT  /mosaic/boxes/{machine}/screens/{n}/mode` | `PutMosaicMode` (admins): a Vesper Mosaic Display screen's display mode → `MosaicState`; `400` a mode its display doesn't offer |
-//! | `PUT  /mosaic/boxes/{machine}/screens/{n}/slideshow` | `PutMosaicSlideshow` (admins): a Vesper Mosaic Display screen's fallback slideshow on or off (the signage its feed shows, as stills on the box) and its "offline" mark (`mark`, absent: as it was) → `MosaicState` |
+//! | `PUT  /mosaic/boxes/{machine}/screens/{n}/mode` | `PutMosaicMode` (admins): a Vesper Mosaic screen's display mode → `MosaicState`; `400` a mode its display doesn't offer |
+//! | `PUT  /mosaic/boxes/{machine}/screens/{n}/slideshow` | `PutMosaicSlideshow` (admins): a Vesper Mosaic screen's fallback slideshow on or off (the signage its feed shows, as stills on the box) and its "offline" mark (`mark`, absent: as it was) → `MosaicState` |
 //! | `POST /mosaic/boxes/{machine}/screens/{n}/identify`, `…/test-pattern` | `MosaicIdentify`, `MosaicTestPattern` (operators) → `204` |
 //! | `POST /mosaic/boxes/{machine}/identify`, `…/test-pattern` | the same on every screen of one box (operators) → `204` |
 //! | `GET  /mosaic/boxes/{machine}/screens/{n}/thumbnail?w=480` | JPEG of what it shows; `404` nothing |
-//! | `GET  /mosaic/boxes/{machine}/diagnostics` | `DiagReport` (operators): a Vesper Mosaic Display box's diagnostics, fetched from it now ("Display box" section, IDN's network checks on the box; `idnPending`: ask again in a few seconds); `409` a display-service box, `503` the box didn't answer |
+//! | `GET  /mosaic/boxes/{machine}/diagnostics` | `DiagReport` (operators): a Vesper Mosaic box's diagnostics, fetched from it now ("Display box" section, IDN's network checks on the box; `idnPending`: ask again in a few seconds); `409` a display-service box, `503` the box didn't answer |
 //! | `POST /mosaic/identify`, `/mosaic/test-pattern` | every screen of every box (operators) → `204`; `503` names the boxes that didn't |
 //! | `GET/POST /mosaic/channels` | `MosaicChannel[]`; `PutMosaicChannel` with a name (admins) → `201 MosaicChannel` |
 //! | `PUT/DELETE /mosaic/channels/{id}` | `PutMosaicChannel` (a new name: admins; the source: operators) → `MosaicState`; delete (admins) `204`, `409` while screens or a wall follow it |

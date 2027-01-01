@@ -9,7 +9,7 @@
 #                                                   its libraries recommended). Until 0.2.0 the
 #                                                   tray had its own vesper-launcher-tray
 #                                                   package, which this one replaces.
-#   vesper-mosaic-display_<version>-<rev>_amd64.deb Vesper Mosaic Display, the program on a
+#   vesper-mosaic-display_<version>-<rev>_amd64.deb Vesper Mosaic, the program on a
 #                                                   Mosaic display box (its own release line)
 #
 # The server's package carries IDN's helper programs in /usr/lib/vesper/idn/ (idn-codec, built
@@ -93,6 +93,8 @@ if [[ -z $only ]]; then
   helpers_args=(linux-x64)
   [[ $build == 1 ]] || helpers_args+=(--no-build)
   helpers="$("$root/packaging/idn-helpers.sh" "${helpers_args[@]}")"
+  # Vesper Camera's program, for the Launcher's package.
+  camera="$("$root/packaging/vesper-camera.sh" "${helpers_args[@]}" | tail -n1)"
 fi
 bin="$target_dir/release/vesper"
 launcher="$target_dir/release/vesper-launcher"
@@ -188,7 +190,7 @@ Depends: ${deps}, libvulkan1, mesa-vulkan-drivers, mesa-va-drivers, fonts-dejavu
 Recommends: intel-media-va-driver, vesper-launcher
 Section: video
 Priority: optional
-Description: Vesper Mosaic Display (the program on a Mosaic display box)
+Description: Vesper Mosaic (the program on a Mosaic display box)
  Shows the site's sources (IDN Open Protocol, compatible with NDI®) full screen
  on this box's displays with kernel mode setting, without a desktop, and keeps
  showing them while the site's server is away. The site's Vesper server manages
@@ -227,6 +229,7 @@ for p in idn-codec ffmpeg ffprobe; do
 done
 install -D -m 0644 "$here/vesper.service" "$pkg/usr/lib/systemd/system/vesper.service"
 install -D -m 0644 "$here/vesper-display.service" "$pkg/usr/lib/systemd/system/vesper-display.service"
+install -D -m 0644 "$here/vesper-prepare-gpu.service" "$pkg/usr/lib/systemd/system/vesper-prepare-gpu.service"
 install -D -m 0644 "$here/vesper.sysusers" "$pkg/usr/lib/sysusers.d/vesper.conf"
 install -D -m 0644 "$here/idn-node.tmpfiles" "$pkg/usr/lib/tmpfiles.d/vesper.conf"
 install -D -m 0644 "$here/vesper.default" "$pkg/etc/default/vesper"
@@ -333,20 +336,24 @@ install -D -m 0644 "$root/apps/launcher-tray/src-tauri/icons/32x32.png" "$pkg/us
 # could only satisfy that by removing the package, and the Launcher's apt never removes one.
 install -D -m 0644 "$root/COPYRIGHT" "$pkg/usr/share/doc/vesper-launcher-tray/copyright"
 install -m 0644 "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$pkg/usr/share/doc/vesper-launcher-tray/"
+# Vesper Camera's program, started by the tray (the Launcher itself sets the camera's driver up
+# when it is first turned on).
+install -D -m 0755 "$camera/idn-display" "$pkg/usr/lib/vesper-launcher/idn-display"
 for s in postinst prerm postrm; do install -m 0755 "$here/debian/vesper-launcher.$s" "$pkg/DEBIAN/$s"; done
 printf '%s\n' /etc/vesper/launcher.json /etc/xdg/autostart/vesper-launcher-tray.desktop > "$pkg/DEBIAN/conffiles"
 # The Launcher's libraries in Depends; the tray's GUI libraries (WebKitGTK, GTK, ...: what the
-# tray needs beyond the Launcher's) in Recommends, so a headless server or display box
+# tray and Vesper Camera's program need beyond the Launcher's) in Recommends, so a headless server or display box
 # installed with --no-install-recommends gets no desktop stack (the Launcher's own updates
 # never install Recommends), and the tray isn't started there (autostart is a desktop
-# session's). One dpkg-shlibdeps run over both: a library both use gets the higher minimum.
+# session's). One dpkg-shlibdeps run over all: a library more than one uses gets
+# the highest minimum.
 own="$(shlibs "$pkg/usr/bin/vesper-launcher" | tr ',' '\n' | sed 's/^ *//; s/[ (].*//' | sort -u)"
 deps=""
 recs=""
 while IFS= read -r d || [[ -n $d ]]; do
   d="${d# }"
   if grep -qxF -- "${d%%[ (]*}" <<< "$own"; then deps+="${deps:+, }$d"; else recs+="${recs:+, }$d"; fi
-done < <(shlibs "$pkg/usr/bin/vesper-launcher" "$pkg/usr/bin/vesper-launcher-tray" | tr ',' '\n')
+done < <(shlibs "$pkg/usr/bin/vesper-launcher" "$pkg/usr/bin/vesper-launcher-tray" "$pkg/usr/lib/vesper-launcher/idn-display" | tr ',' '\n')
 [[ -n $deps && -n $recs ]] || { echo "no Launcher or no tray libraries (Depends: $deps; Recommends: $recs)" >&2; exit 1; }
 # The tray icon's library is loaded at run time (libayatana-appindicator).
 finish "$pkg" "$out/vesper-launcher_${launcher_version}-${revision}_${arch}.deb" <<EOF

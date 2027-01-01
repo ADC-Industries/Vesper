@@ -1,4 +1,4 @@
-//! The API of a Vesper Mosaic Display box (`docs/MOSAIC-DISPLAY-PLAN.md`, "Management
+//! The API of a Vesper Mosaic box (`docs/MOSAIC-DISPLAY-PLAN.md`, "Management
 //! protocol"): what the site's server asks and tells a display box running Vesper's own
 //! display program, shared by the box and the server so the two can't drift.
 //!

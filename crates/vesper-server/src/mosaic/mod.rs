@@ -1,5 +1,5 @@
 //! Vesper Mosaic on the site's server (`docs/MOSAIC-DISPLAY-PLAN.md`): the site's display boxes
-//! (machines running Vesper Mosaic Display), their screens' feeds and settings, and the
+//! (machines running Vesper Mosaic), their screens' feeds and settings, and the
 //! site-wide channels. Routes: [`crate::api`]'s `mosaic` area.
 //!
 //! - **Display boxes** are found through their machine's Launcher report (`mosaicDisplay
@@ -98,7 +98,7 @@ struct StoredScreen {
     /// and the box hasn't taken it yet: the poll sends it until it does.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     unsent: bool,
-    /// The display mode Vesper set (Vesper Mosaic Display; `None` with `mode_set`: the
+    /// The display mode Vesper set (Vesper Mosaic; `None` with `mode_set`: the
     /// display's preferred one).
     #[serde(skip_serializing_if = "Option::is_none")]
     mode: Option<DisplayMode>,
@@ -135,7 +135,7 @@ struct StoredBox {
     power: Option<power::StoredPower>,
 }
 
-/// Vesper Mosaic Display on a Launcher's machine, as its Launcher last reported it.
+/// Vesper Mosaic on a Launcher's machine, as its Launcher last reported it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct StoredLauncher {
@@ -246,7 +246,7 @@ impl StoredWall {
 }
 
 /// `mosaic.json`'s format: 1 since a screen's feed can be "never set" (absent); 2 since boxes
-/// carry their Launcher's machine ID (`machineId`) and the Launchers' Vesper Mosaic Display
+/// carry their Launcher's machine ID (`machineId`) and the Launchers' Vesper Mosaic
 /// boxes are kept (`launchers`). Both only add fields: the release before reads a format 2 file
 /// (it ignores what it doesn't know), the server's one-release rule for data formats.
 const STORE_VERSION: u32 = 2;
@@ -264,7 +264,7 @@ struct Store {
     /// a running box reports again within [`crate::codex::site_presence::REPORT_EVERY`].)
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     vesper_boxes: BTreeMap<String, VesperNode>,
-    /// The Vesper Mosaic Display boxes the site's Launchers report, by machine ID (format 2).
+    /// The Vesper Mosaic boxes the site's Launchers report, by machine ID (format 2).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     launchers: BTreeMap<String, StoredLauncher>,
 }
@@ -406,7 +406,7 @@ impl Store {
         moved
     }
 
-    /// The Launchers' Vesper Mosaic Display boxes, by fingerprint. Per box, a confirmed claim
+    /// The Launchers' Vesper Mosaic boxes, by fingerprint. Per box, a confirmed claim
     /// (the box is bound to that machine) first, then one the box hasn't `refused` lately, then
     /// the latest (R9 A2-2). What counts:
     /// - each machine's latest report (kept in the file), heard from within [`VESPER_GONE`];
@@ -617,7 +617,7 @@ struct Candidate {
     device: SiteDevice,
     /// The address the Site Manager sees its IDN Node at (its trust connection).
     reported: Option<String>,
-    /// Its Launcher's report of Vesper Mosaic Display (machine ID and what it said).
+    /// Its Launcher's report of Vesper Mosaic (machine ID and what it said).
     launcher: (String, StoredLauncher),
     /// Another box claimed for the same machine ID (R10 B4-4).
     twin: Option<String>,
@@ -1357,7 +1357,7 @@ impl Mosaic {
     }
 
     /// A Launcher reported (`from`: the address the report came from): its machine's roles,
-    /// and its Vesper Mosaic Display box ([`Mosaic::note_mosaic_display`]). A machine whose
+    /// and its Vesper Mosaic box ([`Mosaic::note_mosaic_display`]). A machine whose
     /// display box role is gone and whose report carries no box (the Launcher's `mosaicOff`)
     /// is no longer claiming one: its claim goes ([`Mosaic::drop_claim`]). A report that has the
     /// role but no box (the box didn't answer the Launcher in time) changes nothing.
@@ -1374,7 +1374,7 @@ impl Mosaic {
         }
     }
 
-    /// Machine `machine_id` no longer claims a Vesper Mosaic Display box: its Launcher's claims
+    /// Machine `machine_id` no longer claims a Vesper Mosaic box: its Launcher's claims
     /// go (the kept one and this run's), so its box is no longer listed through them. What is
     /// kept for the box itself (its screens, walls, the machine it was bound to) stays, as for
     /// any box that went offline: the box is found again with all of it if the role comes back.
@@ -1389,7 +1389,7 @@ impl Mosaic {
         }
     }
 
-    /// Machine `machine_id`'s Launcher reported its Vesper Mosaic Display box (`from`: where
+    /// Machine `machine_id`'s Launcher reported its Vesper Mosaic box (`from`: where
     /// the report came from). Only a claim: the Launcher's key proves the machine, not the
     /// box's fingerprint (R9 A2-2). The claim is kept, and the box is reached through it only
     /// where that can't take another machine's box ([`Mosaic::refresh`]); its screens and walls
@@ -1654,7 +1654,7 @@ impl Mosaic {
                 .boxes
                 .get(&d.fingerprint)
                 .is_some_and(|b| b.machine_id.is_some());
-            // A machine whose Launcher reports Vesper Mosaic Display is a display box (its
+            // A machine whose Launcher reports Vesper Mosaic is a display box (its
             // Launcher's role keeps the Vesper server off there). A claim the box hasn't
             // confirmed yet counts only for a machine that is nothing else: not bound to
             // another machine, no Vesper server (R9 A2-2: one machine's Launcher can't take
@@ -1715,7 +1715,7 @@ impl Mosaic {
     }
 
     /// A box's token, issued or renewed through the Site Manager (blocking): for Vesper Mosaic
-    /// Display ([`mosaic_box::AUDIENCE`]), for that box's fingerprint alone.
+    /// ([`mosaic_box::AUDIENCE`]), for that box's fingerprint alone.
     /// A token kept from another site (this server's site made again, or restored from a
     /// backup) is never sent: its `site` ([`token_is_for_site`]) must be this site's.
     fn token(&self, site: &Site, machine: &str) -> Result<String, String> {
@@ -2793,7 +2793,7 @@ impl Mosaic {
         r
     }
 
-    /// `PUT …/screens/{n}/mode` (blocking): a Vesper Mosaic Display screen's display mode,
+    /// `PUT …/screens/{n}/mode` (blocking): a Vesper Mosaic screen's display mode,
     /// one of the modes its display offers (`None`: the preferred one).
     pub fn set_mode(
         &self,
@@ -2902,7 +2902,7 @@ impl Mosaic {
             .ok_or_else(|| api(ErrorCode::NotFound, "the screen shows nothing"))
     }
 
-    /// `GET /mosaic/boxes/{machine}/diagnostics` (blocking): a Vesper Mosaic Display box's
+    /// `GET /mosaic/boxes/{machine}/diagnostics` (blocking): a Vesper Mosaic box's
     /// diagnostics, fetched from the box now (plan §8). `503` the box didn't answer.
     pub fn box_diagnostics(
         &self,
@@ -2924,7 +2924,7 @@ impl Mosaic {
         })
     }
 
-    /// `GET /mosaic/boxes/{machine}/sound/devices` (blocking): a Vesper Mosaic Display box's
+    /// `GET /mosaic/boxes/{machine}/sound/devices` (blocking): a Vesper Mosaic box's
     /// sound cards, fetched from the box now, for a screen's sound. `409` for a box whose
     /// version can't play sound (no `audio`), `503` the box didn't answer.
     pub fn box_sound_devices(

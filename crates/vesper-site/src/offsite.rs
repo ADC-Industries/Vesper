@@ -131,7 +131,7 @@ impl Site {
     /// site only at such an address.
     fn has_public_link_url(&self, urls: &[String]) -> bool {
         let lan = crate::remote::lan_link_urls(
-            &self.cfg.lan_hosts,
+            &crate::lock(&self.lan_hosts),
             self.cfg.link_http.port(),
             self.cfg.link_quic.port(),
         );
@@ -485,7 +485,8 @@ mod tests {
             ("GET", "/api/v1/site/pairings"),
             ("POST", "/api/v1/site/pairings/p1/approve"),
             ("GET", "/api/v1/site/pairing-code"),
-            ("POST", "/api/v1/cantor/voice/enrol"),
+            ("POST", "/api/v1/phones/enrol"),
+            ("POST", "/api/v1/phones/session"),
             ("GET", "/api/v1/updates/packages"),
             ("POST", "/api/v1/pair/upgrade"),
             ("GET", "/api/v1/pair/upgrade"),

@@ -5,14 +5,13 @@
 use crate::Shared;
 use crate::cantor::markers::ShowCue;
 use crate::cantor::{
-    Discovery, Host, LibraryItem, MEMBER_DIR, MEMBER_NAME, PhoneSite, ProgramSound, SiteToken,
+    Discovery, Host, LibraryItem, MEMBER_DIR, MEMBER_NAME, ProgramSound, SitePhone, SiteToken,
     VoiceAdmin, alerts,
 };
 use idn_library::server::LibraryServer;
 use idn_open_protocol::trust::Enrollment;
 use idn_site_manager::typed::TokenAud;
-use protocol::{ApiError, CantorStatus, ErrorCode, NoticeLevel, ServerMessage};
-use serde_json::json;
+use protocol::{ApiError, CantorStatus, ErrorCode, NoticeLevel, Phone, ServerMessage};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
@@ -113,14 +112,15 @@ impl Host for DeskHost {
         Some(VoiceAdmin { base, key })
     }
 
-    fn phone_site(&self) -> Option<PhoneSite> {
-        let h = self.server.upgrade()?.site.handle()?;
-        let a = h.authority();
-        Some(PhoneSite {
-            voice: h.voice_info().unwrap_or(json!({"enabled": false})),
-            ca_pem: a.ca_pem(),
-            ca_fingerprint: a.ca_fingerprint(),
-        })
+    fn phones(&self) -> Option<Vec<SitePhone>> {
+        let all = self.server.upgrade()?.site.phones();
+        let phone = |p: Phone| SitePhone {
+            id: p.id,
+            name: p.name,
+            kind: p.kind,
+            state: p.state,
+        };
+        Some(all.into_iter().map(phone).collect())
     }
 
     fn issue_token(

@@ -116,7 +116,7 @@ pub fn redact(text: &str) -> String {
     out
 }
 
-/// Whether this machine has an IDN Node: one the server or Vesper Mosaic Display hosts, or one
+/// Whether this machine has an IDN Node: one the server or Vesper Mosaic hosts, or one
 /// installed by hand (its endpoint exists, [`crate::config::SystemConfig::idn_node_endpoint`]).
 fn node_use(l: &Launcher) -> NodeUse {
     let sys = &l.config().system;
@@ -141,7 +141,7 @@ fn endpoint_exists(ep: &str) -> bool {
 }
 
 /// Why the IDN Node a Vesper program on this machine should host isn't running, as the
-/// program itself says on loopback (blocking): Vesper Mosaic Display's `GET state` warning
+/// program itself says on loopback (blocking): Vesper Mosaic's `GET state` warning
 /// (`no IDN Node: …`), the Vesper server's `GET site` (`idnNode`: none, though hosting is
 /// allowed). Without its Node there is no endpoint, which alone would read as "no IDN Node
 /// used here" (R10 B6-1). Programs that don't answer say nothing here (their own rows do).
@@ -150,7 +150,7 @@ fn hosting_failures(l: &Launcher) -> Vec<String> {
     if let Some(w) = crate::mosaic_display::warning_at(l.config().system.mosaic_display_addr)
         && let Some(r) = crate::mosaic_display::hosting_failed(&w)
     {
-        why.push(format!("Vesper Mosaic Display has none ({r})"));
+        why.push(format!("Vesper Mosaic has none ({r})"));
     }
     if let Some(url) = server_site_url(l)
         && let Ok(r) = crate::http::request("GET", &url, &[], None, Duration::from_secs(1))
@@ -336,15 +336,13 @@ pub async fn run(l: &std::sync::Arc<Launcher>) -> Diagnostics {
         }
         let (site, bad) = match &o.setup.join {
             crate::setup::JoinState::Joined {
-                server_name,
-                server,
-                ..
+                site_name, server, ..
             } => match &o.channel.problem {
                 Some(p) => (
-                    format!("in the site ({server_name}, {server}), but reports fail: {p}"),
+                    format!("in the site ({site_name}, {server}), but reports fail: {p}"),
                     true,
                 ),
-                None => (format!("in the site ({server_name}, {server})"), false),
+                None => (format!("in the site ({site_name}, {server})"), false),
             },
             crate::setup::JoinState::Waiting { asking: true, .. } => (
                 "asking off site to join: waiting for an admin's approval".into(),

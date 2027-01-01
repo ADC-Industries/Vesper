@@ -1,5 +1,5 @@
 <script lang="ts">
-  // A Vesper Mosaic Display box's diagnostics under Devices, fetched
+  // A Vesper Mosaic box's diagnostics under Devices, fetched
   // from the box through the site's server: the "Display box" section (membership and LAN
   // certificate, the site's server's last contact, each screen, the logo), problems first,
   // each with its fix, in the Diagnostics dialog's look; then IDN's network checks run on the
@@ -65,7 +65,7 @@
         <span class="glyph {level}" aria-hidden="true">{GLYPH[level]}</span>
         <div>
           <div class="t">{report.headline}</div>
-          <div class="meta">Vesper Mosaic Display {report.version} · {report.problems === 1 ? "1 problem" : `${report.problems} problems`}, {report.warnings} worth checking</div>
+          <div class="meta">Vesper Mosaic {report.version} · {report.problems === 1 ? "1 problem" : `${report.problems} problems`}, {report.warnings} worth checking</div>
         </div>
       </div>
       {#each report.sections as s (s.id)}

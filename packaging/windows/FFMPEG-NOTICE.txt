@@ -4,7 +4,7 @@ FFmpeg in Vesper for Windows
 Vesper for Windows uses FFmpeg (https://ffmpeg.org/) to decode video and sound. FFmpeg's
 libraries are shipped unmodified, as separate DLLs next to the program that uses them, and
 the program links to them dynamically: the Vesper server (vesper.exe: avcodec, avformat,
-avutil, swresample, swscale, avdevice, avfilter) and Vesper Mosaic Display
+avutil, swresample, swscale, avdevice, avfilter) and Vesper Mosaic
 (vesper-mosaic-display.exe: only the libraries it decodes with). You may replace them with
 your own compatible build of the same FFmpeg major version.
 

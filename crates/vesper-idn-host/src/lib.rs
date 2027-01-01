@@ -1,7 +1,7 @@
 //! The machine's IDN Node for a Vesper program (`docs/MOSAIC-DISPLAY-PLAN.md` §6a).
 //!
 //! No machine installs the IDN Node as a separate program: the Vesper server (and later Vesper
-//! Mosaic Display) hosts it in its own process through IDN's hosting API (`idn_node::host`,
+//! Mosaic) hosts it in its own process through IDN's hosting API (`idn_node::host`,
 //! [`Config::hosted`]). One machine has one Node, so [`MachineNode::open`] decides:
 //!
 //! 1. `IDN_NODE=off`: none ([`Mode::Unavailable`]); IDN programs here run without a Node.
@@ -46,7 +46,7 @@
 //! link to the Site Manager ([`MachineNode::link`], in-process) and the Node's local API on
 //! [`LINK_API`] (loopback only, its bearer token in the Node's state folder,
 //! [`api_token_path`]), so the machine's other programs use this one Node's link instead of
-//! starting their own: the Vesper Launcher on a machine with a Vesper server or Mosaic Display
+//! starting their own: the Vesper Launcher on a machine with a Vesper server or Mosaic
 //! joins the site with its pairing's enrolment token there (`POST /join`) and carries its
 //! apps over that link (`GET /streams/{service}`). One Node, one site clock, one listener.
 //!
@@ -555,7 +555,7 @@ pub struct Options {
     pub data_dir: PathBuf,
     /// The hosting setting.
     pub hosting: Hosting,
-    /// The program's name for people (`Vesper`, `Vesper Mosaic Display`): what a client's own
+    /// The program's name for people (`Vesper`, `Vesper Mosaic`): what a client's own
     /// connection to a Node another program runs calls itself (`None`: `Vesper`).
     pub product: Option<String>,
     /// The program as the carrier of a Node hosted here ([`Carrier`]; `None`: none).

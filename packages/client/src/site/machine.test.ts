@@ -26,7 +26,7 @@ function server(opts: { forbidden?: boolean } = {}) {
     if (opts.forbidden) return json(403, { error: { code: "forbidden", message: "admins only" } });
     if (path === "/server-machine") return json(200, status);
     if (path === "/updates/launchers") return json(200, [entry]);
-    if (path === "/updates/catalogue") return json(200, { products: [{ product: "vesper-mosaic-display", name: "Mosaic Display", stable: "0.5.0", platforms: [], sources: ["channel"] }] });
+    if (path === "/updates/catalogue") return json(200, { products: [{ product: "vesper-mosaic-display", name: "Mosaic", stable: "0.5.0", platforms: [], sources: ["channel"] }] });
     if (path === "/server-machine/actions") return json(409, { error: { code: "conflict", message: "not installed" } });
     return json(404, { error: { code: "notFound", message: "no" } });
   });

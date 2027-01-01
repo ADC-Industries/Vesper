@@ -1,5 +1,5 @@
 //! Vesper Mosaic on the site's server (`docs/MOSAIC-DISPLAY-PLAN.md`) against fake Vesper Mosaic
-//! Display boxes: small HTTP servers on loopback answering the box's API
+//! boxes: small HTTP servers on loopback answering the box's API
 //! ([`protocol::mosaic_box`]: `GET /api/v1/box`, `state`, `thumbnail`, `media`; `POST feed`,
 //! `settings`, `identify`, `test_pattern`; `PUT media/{name}`; every request a bearer token;
 //! errors `{"error"}`).
@@ -2089,12 +2089,12 @@ async fn routers_keep_the_current_source_across_a_restart() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// D3: Vesper Mosaic Display boxes (`docs/MOSAIC-DISPLAY-PLAN.md` §6): found through their
+// D3: Vesper Mosaic boxes (`docs/MOSAIC-DISPLAY-PLAN.md` §6): found through their
 // machine's Launcher report, driven through the box API (`protocol::mosaic_box`) with tokens
 // for `app:vesper-mosaic-display` pinned to the box, settings sent only per capability, kept by
 // the Launcher's machine ID; and the site's server approving its own hosted IDN Node.
 
-/// A fake Vesper Mosaic Display box (plain HTTP on loopback): it checks every token as the
+/// A fake Vesper Mosaic box (plain HTTP on loopback): it checks every token as the
 /// real box does (`TokenCheck::builder(AUDIENCE).membership(its enrollment).pinned().build()`).
 struct FakeBox {
     check: Arc<idn_web::TokenCheck>,
@@ -2507,7 +2507,7 @@ async fn fake_box(
     (f, addr)
 }
 
-/// A Launcher's report for machine `id` with Vesper Mosaic Display `fp` on `port`.
+/// A Launcher's report for machine `id` with Vesper Mosaic `fp` on `port`.
 async fn launcher_reports(addr: SocketAddr, id: &str, fp: &str, port: u16) {
     launcher_reports_as(addr, "LOBBY", id, fp, port).await;
 }
@@ -4102,7 +4102,7 @@ async fn the_site_server_stops_opening_windows_for_a_node_that_never_asks() {
     drop(server);
 }
 
-/// Oriel's box panel shows a Vesper Mosaic Display box's diagnostics: the site's server fetches
+/// Oriel's box panel shows a Vesper Mosaic box's diagnostics: the site's server fetches
 /// them from the box on demand with a token the box takes (plan §8, D8); a box it doesn't know
 /// is `404`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -4562,7 +4562,7 @@ fn fake_box_posts_of(f: &FakeBox, cmd: &str) -> usize {
     f.posts.iter().filter(|(c, _)| c == cmd).count()
 }
 
-// D5: a wall across two Vesper Mosaic Display boxes: each box's screen gets its tile (the
+// D5: a wall across two Vesper Mosaic boxes: each box's screen gets its tile (the
 // wall's geometry, its own row and column, the wall's sync group) and the wall's feed, only
 // once the box says it can do walls; the boxes' sync figures make the wall's state.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

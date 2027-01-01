@@ -133,6 +133,8 @@ pub enum JoinState {
         server: String,
         /// Its name.
         server_name: String,
+        /// The site's name (the server's while it isn't known).
+        site_name: String,
         /// The key's ID.
         key_id: String,
         /// Since when.

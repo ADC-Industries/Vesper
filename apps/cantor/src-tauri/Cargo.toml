@@ -3,7 +3,7 @@
 # ../README.md, "Desktop app").
 [package]
 name = "cantor"
-version = "0.1.14"
+version = "0.1.15"
 description = "Cantor Live (Vesper Cantor), the live sound desk's control app (desktop shell)"
 edition = "2021"
 license = "MIT OR Apache-2.0"

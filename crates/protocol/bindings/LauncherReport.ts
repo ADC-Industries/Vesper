@@ -43,7 +43,7 @@ failedInstalls?: Array<FailedInstall>,
  */
 health: MachineHealth, 
 /**
- * Vesper Mosaic Display on this machine, as it answers on loopback (`GET box`; absent:
+ * Vesper Mosaic on this machine, as it answers on loopback (`GET box`; absent:
  * not installed, or not answering): the site's server reaches the box with it.
  */
 mosaicDisplay?: LauncherMosaicDisplay, };

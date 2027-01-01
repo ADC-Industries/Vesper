@@ -580,13 +580,18 @@ export const card = (ov: CardOv, p: Pick<LauncherProduct, "product" | "state" | 
 export const sitesFound = (list: FoundSite[] | null | undefined): FoundSite[] =>
   (list ?? []).filter((s) => !s.here).map((s) => ({ ...s, name: s.site || s.host || s.name }));
 
-type OvJoin = { setup?: { join?: { state: string; serverName?: string | null; server?: string } } } | null | undefined;
+type OvJoin = { setup?: { join?: { state: string; siteName?: string | null; serverName?: string | null; server?: string } } } | null | undefined;
 
 /** The site's name, as the screens show it. */
 export const siteName = (ov: OvJoin): string => {
   const j = ov?.setup?.join;
-  return j && j.state !== "notJoined" ? j.serverName || j.server || "" : "";
+  return j && j.state !== "notJoined" ? j.siteName || j.serverName || j.server || "" : "";
 };
+
+/** What to say while nothing answers where the site's server was (this PC keeps looking for it on
+ *  the network it is on); null when it answers, if only with an error. */
+export const unanswered = (ov: OvJoin & { channel?: { problem?: string | null } | null }): string | null =>
+  /can't be reached/.test(ov?.channel?.problem ?? "") ? `No response from ${siteName(ov)} - Searching` : null;
 
 /** This PC's Leaving card: offered while it is in a site, but not where it can't work. */
 export type LeaveCard = { kind: "leave" | "here"; title: string; text: string } | null;
@@ -742,7 +747,8 @@ export const status = (ov: Overview | null | undefined): StatusView => {
     return { level: "bad", text: "Setting up this PC didn't finish", alert: { title: "Setting up this PC didn't finish", text: "It tries again by itself every minute. Open the Launcher to see why." } };
   }
   if (ov.channel?.problem && j.state === "joined") {
-    return { level: "bad", text: `Can't reach ${site}'s server`, alert: { title: "Can't reach the server", text: "Check the server PC is on, or open the Launcher for help." } };
+    const title = unanswered(ov) ?? `Can't reach ${site}'s server`;
+    return { level: "bad", text: title, alert: { title, text: "Check the server PC is on, or open the Launcher for help." } };
   }
   if (j.state === "notJoined" && j.problem) {
     return { level: "bad", text: "Not in a site", alert: { title: "This PC isn't in a site", text: j.problem + " Open the Launcher to ask to join again." } };

@@ -24,6 +24,8 @@ import type {
   JoinRequestInfo,
   PairingRequest,
   PcRole,
+  Phone,
+  PhonePairing,
   PutPc,
   SitePairingCode,
   SitePc,
@@ -81,6 +83,8 @@ export class SitePageState extends SiteAdmin {
   settings = $state.raw<SiteSettings | null>(null);
   /** The site's PCs, one row each. */
   pcs = $state.raw<SitePc[]>([]);
+  /** The site's phones, archived ones too. */
+  phones = $state.raw<Phone[]>([]);
   /** The server's rolling pairing code (admins), and the one-time codes waiting. */
   pairingCode = $state.raw<SitePairingCode | null>(null);
   mintedCodes = $state.raw<SitePairingCode[]>([]);
@@ -120,6 +124,7 @@ export class SitePageState extends SiteAdmin {
     this.audit = [];
     this.settings = null;
     this.pcs = [];
+    this.phones = [];
     this.pairingCode = null;
     this.mintedCodes = [];
     this.codesAt = 0;
@@ -154,6 +159,7 @@ export class SitePageState extends SiteAdmin {
       this.loadPcs(),
       this.loadPairingCodes(),
       this.loadDevices(),
+      this.loadPhones(),
       this.loadJoin(),
       this.loadJoinCode(),
       this.loadEvents(),
@@ -191,6 +197,7 @@ export class SitePageState extends SiteAdmin {
     await super.lock();
   }
   loadPcs = () => this.read("pcs", this.client()?.pcs(), (v) => (this.pcs = v));
+  loadPhones = () => this.read("phones", this.client()?.phones(), (v) => (this.phones = v));
   /** The rolling code and the one-time codes (admins; a refusal is kept in `problems.codes`). */
   async loadPairingCodes() {
     const s = this.client();
@@ -432,6 +439,7 @@ export class SitePageState extends SiteAdmin {
     if (parts.includes("pcs")) void this.loadPcs();
     if (parts.includes("pairingCodes")) void this.loadPairingCodes();
     if (parts.includes("devices")) void this.loadDevices();
+    if (parts.includes("phones")) void this.loadPhones();
     if (parts.includes("joinRequests") || parts.includes("pairings")) void this.loadJoin();
     if (parts.includes("pairings")) void this.loadPcs();
     if (parts.includes("joinCodes")) {
@@ -522,6 +530,16 @@ export class SitePageState extends SiteAdmin {
 
   /** Takes a one-time code back. */
   cancelCode = (c: SitePairingCode) => (c.id === undefined ? Promise.resolve(false) : this.act("Taking the code back", (s) => s.cancelPairingCode(c.id as number), () => this.loadPairingCodes()));
+
+  /** A new phone (operators too) or a phone's new code: its pairing code, shown this once.
+   *  Null when refused. */
+  async phoneCode(what: string, run: (s: SiteClient) => Promise<PhonePairing>): Promise<PhonePairing | null> {
+    const s = this.client();
+    if (!s) return null;
+    const made = await this.admin(what, () => run(s));
+    await this.loadPhones();
+    return made ?? null;
+  }
 
   /** Renames a PC (its keys with it) or changes its role. A key the server couldn't rename
    *  keeps its old name: a warning says so (the PC is renamed anyway). */

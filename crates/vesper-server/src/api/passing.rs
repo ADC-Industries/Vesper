@@ -68,11 +68,6 @@ pub(super) trait Behind: Clone + Send + Sync + 'static {
     /// What a request needs of whoever asks (`Err`: one that can't be, told before who asks
     /// is checked).
     fn needs(&self, asked: Asked<'_>) -> Result<Needs, ApiError>;
-
-    /// The credential of a request on `route` is the program's to check: it is passed on.
-    fn checks_key(&self, _route: &str) -> bool {
-        false
-    }
 }
 
 /// `table`'s routes, passed on to `to`.
@@ -102,22 +97,6 @@ pub(super) fn routes<B: Behind>(table: Table, to: &B) -> Router<AppState> {
         }
     }
     all
-}
-
-/// The address the caller reached this server by (`Host`), for the pairing QR code.
-fn server_address(headers: &HeaderMap, app: &AppState) -> String {
-    headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|h| !h.is_empty() && h.len() <= 255 && !h.contains(['/', '&', '?', '#', ' ']))
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            app.shared
-                .listening
-                .get()
-                .map_or_else(String::new, |a| a.to_string())
-        })
 }
 
 /// Checks a request and passes it on, naming who asks.
@@ -195,16 +174,12 @@ async fn pass<B: Behind>(
             .map(|a| a.user.clone().unwrap_or_else(|| a.client.clone()))
             .unwrap_or_default(),
         client: actor.map(|a| a.client).unwrap_or_default(),
-        address: peer.ip(),
-        server: server_address(&headers, &app),
         socket: socket.then(|| uuid::Uuid::new_v4().to_string()),
         new_id,
         titles_only,
     };
     // The caller's key stays here.
-    if !to.checks_key(route) {
-        headers.remove(header::AUTHORIZATION);
-    }
+    headers.remove(header::AUTHORIZATION);
     headers.insert(CALLER_HEADER, caller.header());
     // Made anew: what this server's routes left on the request is theirs.
     let mut on = Request::new(Body::from(body));

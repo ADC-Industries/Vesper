@@ -1,4 +1,4 @@
-//! Vesper Mosaic Display on this machine, for the Launcher's report
+//! Vesper Mosaic on this machine, for the Launcher's report
 //! (`LauncherReport.mosaicDisplay`): its `GET box` on loopback (plain HTTP on
 //! `127.0.0.1:5558`), so the site's server knows the box's fingerprint, port and
 //! version (`docs/MOSAIC-DISPLAY-PLAN.md`, "Finding a box"); and what the display box role
@@ -47,7 +47,7 @@ pub fn write_machine_id_copy(state_dir: &std::path::Path, id: &str) -> std::io::
             Error::new(
                 e.kind(),
                 format!(
-                    "{}: {e} (Vesper Mosaic Display's installer makes it: update Vesper Mosaic                      Display or run its installer again)",
+                    "{}: {e} (Vesper Mosaic's installer makes it: update Vesper Mosaic or run its installer again)",
                     d.display()
                 ),
             )
@@ -56,7 +56,7 @@ pub fn write_machine_id_copy(state_dir: &std::path::Path, id: &str) -> std::io::
             return Err(Error::new(
                 ErrorKind::InvalidInput,
                 format!(
-                    "{} isn't a plain folder (a link?): nothing is written through it; run                      Vesper Mosaic Display's installer again",
+                    "{} isn't a plain folder (a link?): nothing is written through it; run Vesper Mosaic's installer again",
                     d.display()
                 ),
             ));

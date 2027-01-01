@@ -10,5 +10,7 @@ anyhow = "1.0.104"
 log = "0.4.34"
 # IDN's sound cards (WASAPI / ALSA / CoreAudio), without its ASIO host.
 idn-audio = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94", default-features = false, features = ["cards"] }
+# The system's class for sound threads (`rt`).
+idn-common = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
 # Its sound engine: what numbers the sound handed to a card.
 idn-sound = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }

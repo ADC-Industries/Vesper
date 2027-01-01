@@ -581,6 +581,6 @@ pub fn identify_lines(
 pub fn not_yet(what: &str) -> ApiError {
     ApiError::new(
         ErrorCode::NotImplemented,
-        format!("{what}: not in this version of Vesper Mosaic Display (update the box)"),
+        format!("{what}: not in this version of Vesper Mosaic (update the box)"),
     )
 }

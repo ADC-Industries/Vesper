@@ -892,13 +892,7 @@ async fn nobody_reaches_the_desk_program_without_a_key() {
         let path = route.replace("{name}", "Sunday").replace("{id}", "1");
         for m in *methods {
             let r = http(v.addr, m.as_str(), &format!("/api/v1{path}"), &[], None).await;
-            // (A phone's own routes check its code or credential themselves.)
-            let phones = path.ends_with("/voice/enrol") || path.ends_with("/voice/session");
-            assert!(
-                r.status == 401 || (phones && (400..500).contains(&r.status)),
-                "{m} {path}: {}",
-                r.status
-            );
+            assert_eq!(r.status, 401, "{m} {path}");
         }
     }
 }

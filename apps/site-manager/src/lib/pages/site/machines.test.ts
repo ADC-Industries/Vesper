@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { LauncherEntry, SiteDevice, SitePc } from "$protocol";
+import type { LauncherEntry, Phone, SiteDevice, SitePc } from "$protocol";
 import { groupFilters, launcherProblem, isServer, machineGroup, machineKind, machineStatus, machines, machinesSummary, ownServer, readyUpdates } from "./machines";
 
 const NOW = Date.parse("2026-12-29T12:00:00Z");
@@ -115,5 +115,14 @@ describe("the filters above the list", () => {
     ]);
     expect(groupFilters(machines([server], [], []), null, NOW)).toEqual([]);
     expect(groupFilters([], null, NOW)).toEqual([]);
+  });
+  it("has the phones as a kind of their own, never taken for a computer of the same name", () => {
+    const phone = { id: "x1", name: "Booth PC", user: "phone:x1", kind: "phone", state: "active", createdMs: 1, onExpiry: "archive", connected: true, mixes: [], packs: [] } as Phone;
+    const list = machines([], [pc({ lastSeen: new Date(NOW).toISOString() })], [], [phone]);
+    expect(list.map((m) => [m.key, machineGroup(m), machineKind(m), machineStatus(m, NOW).text])).toEqual([
+      ["m-p1", "computers", "Computer", "Online"],
+      ["p-x1", "phones", "Phone", "Connected"],
+    ]);
+    expect(groupFilters(list, null, NOW).map((f) => f.label)).toEqual(["All 2", "Computers 1", "Phones & tablets 1"]);
   });
 });
