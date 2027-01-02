@@ -144,6 +144,11 @@
   --shadow-menu: 0 12px 32px rgba(0, 0, 0, 0.55);
   --shadow-toast: 0 8px 24px rgba(0, 0, 0, 0.45);
   --shadow-dialog: 0 20px 50px rgba(0, 0, 0, 0.6);
+  /* A card lifted off the page: a lit top edge and a soft shadow, on the card's gradient. */
+  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 24px -8px rgba(0, 0, 0, 0.55);
+  --surface-card: linear-gradient(180deg, #252830 0%, #1c1e24 100%);
+  /* A field or well pressed into a card. */
+  --shadow-well: inset 0 1px 3px rgba(0, 0, 0, 0.55);
 
   /* Type: 13 px base, 11 px uppercase section labels. */
   --font: "Inter", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
@@ -260,6 +265,8 @@ input[type="text"],
 input[type="search"],
 input[type="number"],
 input[type="password"],
+input[type="time"],
+input[type="date"],
 input:not([type]),
 select,
 textarea {

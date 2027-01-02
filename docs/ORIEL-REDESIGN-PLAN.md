@@ -177,8 +177,8 @@ layer" for `null`), **?** (shortcut list), **connection pill** (dot plus "Connec
   file… (both go to the Site page's export and import), Import ▸ Lyrics from Text… and Media
   Files…. Items for later features are shown disabled with "coming later", never as a mock toast.
 - **Page toolbar** (second row on every page but Show): the page or document name, page
-  controls, then **Done** (Edit, Reflow, Screens) or **Close** (Bible, Stage, Timers, Site,
-  Library). Both go back to where the operator came from.
+  controls, then **Done**, the same on every page: it goes to the Show page, whichever pages
+  were opened before (owner, 2027-01-01).
 - **Routing**: pages are full screens replacing the workspace; `shell.page` plus `shell.mode`,
   mirrored in the URL hash so browser Back works and a page can be bookmarked.
 - **Status bar** (Show page bottom): one dot per screen from `state.screens` (name, role, "off"

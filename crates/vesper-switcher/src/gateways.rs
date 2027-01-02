@@ -27,7 +27,7 @@ mod feed;
 use crate::again::{Again, Screens, WentOn};
 use crate::host::{Host, ScreenInfo};
 use feed::{Feed, HOLD};
-use idn_ffmpeg::gateway::{Container, Destination, Gateway, State, StreamSettings};
+use idn_ffmpeg::gateway::{Bits, Container, Destination, Gateway, State, StreamSettings};
 use idn_open_protocol::codec::Codec;
 use media::sending::{
     encoder_for, file_safe, name_of, redact_srt, server_of, srt_has_hidden_value, stamp,
@@ -185,6 +185,15 @@ fn stream_codec(c: Codec) -> StreamCodec {
         Codec::H264 => StreamCodec::H264,
         Codec::Hevc => StreamCodec::Hevc,
         Codec::Av1 => StreamCodec::Av1,
+    }
+}
+
+/// H.264 was chosen because what plays it takes H.264: it stays that, 8 bits, where the library
+/// would make HEVC of a program with more. The others keep the program's depth.
+fn bits_of(c: Codec) -> Bits {
+    match c {
+        Codec::H264 => Bits::Eight,
+        Codec::Hevc | Codec::Av1 => Bits::Auto,
     }
 }
 
@@ -698,6 +707,7 @@ impl Gateways {
             codec,
             video_mbps: r.video_mbps,
             audio_kbps: r.audio_kbps,
+            bits: bits_of(codec),
             ..StreamSettings::default()
         };
         let dest = gw
@@ -885,6 +895,7 @@ impl Gateways {
                 codec,
                 video_mbps: t.video_mbps,
                 audio_kbps: t.audio_kbps,
+                bits: bits_of(codec),
                 ..StreamSettings::default()
             };
             let dest = gw

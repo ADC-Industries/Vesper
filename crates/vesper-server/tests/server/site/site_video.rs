@@ -200,7 +200,11 @@ async fn screens_and_live_video_carry_the_sites_identity() {
     let name = outside.name().to_string();
     let live = tokio::task::spawn_blocking(move || live_picture(name, 8));
     let why = live.await.unwrap().expect_err("outside the site");
-    assert!(why.contains("not a member"), "found: {why}");
+    assert!(
+        why.contains("found on the local network")
+            && why.contains("only with the site's certificates"),
+        "found, and refused: {why}"
+    );
     drop(outside);
 
     server.shutdown().await.unwrap();

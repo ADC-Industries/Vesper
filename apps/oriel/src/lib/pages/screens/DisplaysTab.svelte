@@ -1,7 +1,7 @@
 <script lang="ts">
   // The Displays tab of the Screens page: every screen the operator has in one grid, with a
   // picture, what it shows and its state: the displays plugged into this server (Vesper's own
-  // outputs; displayGrid.ts) and the display boxes' screens (Vesper Mosaic,
+  // outputs; displayGrid.ts) and the display boxes' screens (Vesper Mosaic, and Android displays,
   // docs/MOSAIC-DISPLAY-PLAN.md). Click one for its side panel (OwnDisplayPanel,
   // BoxScreenPanel). Identify all / test pattern on all go to every one of them. Under the grid,
   // for the display boxes: the video walls and their designer (WallsSection: the grid's screens
@@ -15,7 +15,7 @@
   import { session } from "../../state/session.svelte";
   import { siteState } from "../../state/site.svelte";
   import { useLive } from "../../live";
-  import { boxesWithoutScreens, displaySources, displayTiles, feedLabel, logoNote, SCREEN_DRAG, screenStatus, wallPlace } from "./mosaic";
+  import { boxesWithoutScreens, displaySources, displayTiles, feedLabel, logoNote, SCREEN_DRAG, screenStatus, wallPlace, wallTiles } from "./mosaic";
   import { gridSummary, gridTiles, notReachedLine, ownPlace, ownScreens, ownShows, ownStatus, ownTiles } from "./displayGrid";
   import { powerBoxes } from "./power";
   import BoxScreenPanel from "./BoxScreenPanel.svelte";
@@ -117,14 +117,14 @@
               ? (pictures[first.screen] ?? null)
               : null}
           {@const inWall = isBox ? wallPlace(t, walls) : null}
-          {@const shows = isBox ? feedLabel(t.screen.feed, channels) : ownShows(t)}
+          {@const shows = isBox ? feedLabel(t.screen.feed, channels, t.box.viaSite) : ownShows(t)}
           <button
             type="button"
             class="tile"
             class:cur={selKey === t.key}
             aria-pressed={selKey === t.key}
             onclick={() => (selKey = selKey === t.key ? null : t.key)}
-            draggable={isBox}
+            draggable={isBox && !t.box.viaSite}
             ondragstart={(e) => {
               e.dataTransfer?.setData(SCREEN_DRAG, t.key);
               e.dataTransfer?.setData("text/plain", t.key);
@@ -158,7 +158,7 @@
     {/if}
 
     {#if st?.managed}
-      <WallsSection tiles={boxScreens} {channels} {sources} {walls} />
+      <WallsSection tiles={wallTiles(boxScreens)} {channels} {sources} {walls} />
       <PowerSchedule boxes={powerBoxes(st)} />
       <h2 class="st-section">Site logo</h2>
       <div class="st-card" data-testid="mosaic-logo"><div class="logo">

@@ -44,6 +44,7 @@
 
 #![warn(missing_docs)]
 
+pub mod compress;
 pub mod convert;
 pub mod ffmpeg;
 pub mod idn;

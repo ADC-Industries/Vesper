@@ -1,8 +1,9 @@
 // Updates (G10): the words and numbers the tab shows for each machine's Launcher and the
 // update channel's packages. Pure functions (tested in updates.test.ts).
 
+import { NONE_ACKED, installKey, isOpen, stoppedKey, updateKey, type Acked, type Alert } from "./alerts";
 import type { Tone } from "./words";
-import type { CatalogueProduct, GithubReleases, LauncherAction, LauncherEntry, LauncherProduct, MachineHealth, ProductState, UpdateOutcome, UpdatePackage } from "$protocol";
+import type { CatalogueProduct, FailedInstall, GithubReleases, LauncherAction, LauncherEntry, LauncherProduct, MachineHealth, ProductState, UpdateOutcome, UpdatePackage } from "$protocol";
 
 const STATE: Record<ProductState, string> = {
   running: "Running",
@@ -107,10 +108,33 @@ export function platformLabel(p: string): string {
   return arch ? `${o} (${arch})` : o;
 }
 
-/** Machines needing attention: offline, a product not running or whose update failed, or an
- * "Add app" that failed. */
-export function attentionCount(entries: LauncherEntry[]): number {
-  return entries.filter((e) => !e.online || e.report.products.some((p) => p.state === "failed" || p.lastUpdate?.result === "failed") || failedAdds(e).length > 0).length;
+/** Something wrong with a machine's programs. */
+export interface LauncherAlert extends Alert {
+  /** The same after "Needs attention:". */
+  brief: string;
+  program: string;
+  since?: string;
+}
+
+/** What is wrong with a machine's programs, by its Launcher's last report: one that stopped, an
+ * update that failed, an app that couldn't be installed. */
+export function launcherAlerts(e: LauncherEntry): LauncherAlert[] {
+  const id = e.report.machineId;
+  const stopped = e.report.products
+    .filter((p) => p.state === "failed")
+    .map((p) => ({ key: stoppedKey(id, p.product), text: `${p.name} has stopped.`, brief: `${p.name} stopped`, program: p.name }));
+  const updates = e.report.products.flatMap((p) => {
+    const u = p.lastUpdate;
+    if (u?.result !== "failed") return [];
+    return [{ key: updateKey(id, p.product, u.at), text: `The update to ${outcomeText(u)}`, brief: `an update of ${p.name} failed`, program: p.name, since: u.at }];
+  });
+  const installs = openInstalls(e).map((f) => ({ key: installKey(id, f.product, f.outcome.at), text: failedAddText(f), brief: "an app couldn't be installed", program: f.name || productName(f.product), since: f.outcome.at }));
+  return [...stopped, ...updates, ...installs];
+}
+
+/** Machines needing attention: offline, or with something wrong that nobody acknowledged. */
+export function attentionCount(entries: LauncherEntry[], acked: Acked = NONE_ACKED): number {
+  return entries.filter((e) => !e.online || launcherAlerts(e).some((a) => isOpen(a, acked))).length;
 }
 
 /** Packages grouped by product, newest first within each (as the server lists them). */
@@ -164,17 +188,17 @@ export function queuedAdds(e: LauncherEntry): string[] {
   return e.pending.flatMap((a) => (a.type === "install" ? [`Adding ${productName(a.product)} ${a.version} (queued)`] : []));
 }
 
-/** "Add app" installs that failed on a machine, with the Launcher's reason ("Adding Vesper
- * Oriel 0.2.0 failed: …"); not one queued again or installed since. */
-export function failedAdds(e: LauncherEntry): { text: string; at: string }[] {
+/** "Add app" installs that failed on a machine, with the Launcher's reason; not one queued
+ * again or installed since. */
+function openInstalls(e: LauncherEntry): FailedInstall[] {
   return (e.report.failedInstalls ?? [])
     .filter((f) => !e.pending.some((a) => a.type === "install" && a.product === f.product))
-    .filter((f) => !e.report.products.some((p) => p.product === f.product && p.version))
-    .map((f) => {
-      const o = f.outcome;
-      const why = o.result === "rolledBack" ? "it didn't come up healthy and was taken out again" : o.message || "the Launcher gave no reason";
-      return { text: `Adding ${f.name || productName(f.product)} ${o.to} failed: ${why}`, at: o.at };
-    });
+    .filter((f) => !e.report.products.some((p) => p.product === f.product && p.version));
+}
+
+function failedAddText({ product, name, outcome: o }: FailedInstall): string {
+  const why = o.result === "rolledBack" ? "it didn't come up healthy and was taken out again" : o.message || "the Launcher gave no reason";
+  return `Adding ${name || productName(product)} ${o.to} failed: ${why}`;
 }
 
 /** A "Brought in lately" line from GitHub (`<product> <version> for <platform>`) with the

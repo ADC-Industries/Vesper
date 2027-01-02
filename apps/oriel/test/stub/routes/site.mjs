@@ -79,6 +79,8 @@ function initial() {
     access: "open",
     setup: { setUp: true, youHold: false },
     local: false,
+    // The alerts somebody acknowledged: one of Chapel Box's (routes/faults.mjs).
+    acknowledged: [{ key: "fault:fp-chapel:IDN connection:warning:clock_unlocked", text: "The clock isn't in step with the site", machine: "Chapel Box", by: "Booth PC", at: at(9) }],
     // Unlocked sessions (their tokens), and the admin password.
     sessions: new Set(),
     sessionSeq: 0,
@@ -157,7 +159,7 @@ function initial() {
         admin: false,
         health: "needsAttention",
         reason: "Running at 1280×720; the source is 1920×1080",
-        problems: [{ problem: "resolution_mismatch", level: "warning", text: "Running at 1280×720; the source is 1920×1080", fields: {} }],
+        problems: [{ key: "resolution_mismatch:warning", problem: "resolution_mismatch", level: "warning", text: "Running at 1280×720; the source is 1920×1080", fields: {} }],
         version: "0.4.0-Beta39",
         connections: ["lan"],
         idnCompat: "ok",
@@ -293,7 +295,7 @@ function linkPreset() {
       admin: false,
       health: "needsAttention",
       reason: "Its link to the site counts as slow",
-      problems: [{ problem: "site_link_slow", level: "warning", text: "Its link to the site counts as slow", fields: {} }],
+      problems: [{ key: "site_link_slow:warning", problem: "site_link_slow", level: "warning", text: "Its link to the site counts as slow", fields: {} }],
       version: "0.4.32-Beta67",
       connections: ["link"],
       idnCompat: "ok",
@@ -396,7 +398,7 @@ function importPreview(id) {
   };
 }
 
-const ADMIN_WRITES = /^\/site\/(name|settings|join-requests|pairing|join-code|join-codes|devices|pairings|pcs|pairing-codes|admin-password|api-keys|users|password|join|leave|remote-access|cloud-backup|cloud-library|storage|link-need|off-site-joins)|^\/codex\/(backups\/.+\/restore|backups\/restores|backups\/snapshots$|export)/;
+const ADMIN_WRITES = /^\/site\/(name|settings|join-requests|pairing|join-code|join-codes|devices|pairings|pcs|pairing-codes|admin-password|api-keys|users|password|join|leave|remote-access|cloud-backup|cloud-library|storage|link-need|off-site-joins|alerts)|^\/codex\/(backups\/.+\/restore|backups\/restores|backups\/snapshots$|export)/;
 /** Reads only an admin may make. */
 const ADMIN_READS = /^\/site\/(settings|pairing-code|pairing-codes|cloud-backup|cloud-library|storage|off-site-joins)$/;
 
@@ -684,7 +686,33 @@ export default function siteRoutes(ctx) {
       });
       return true;
     }
-    if (path === "/site/devices" && m === "GET") return json(res, 200, site.devices.map((d) => ({ ...d, faults: d.health === "offline" ? undefined : countsOf(d.fingerprint) }))), true;
+    if (path === "/site/devices" && m === "GET") {
+      const acked = new Set(site.acknowledged.map((a) => a.key));
+      return json(res, 200, site.devices.map((d) => ({ ...d, faults: d.health === "offline" ? undefined : countsOf(d.fingerprint, acked) }))), true;
+    }
+    if (path === "/site/alerts/acknowledged" && m === "GET") return json(res, 200, site.acknowledged), true;
+    if ((path === "/site/alerts/acknowledged" || path === "/site/alerts/acknowledged/undo") && m === "POST") {
+      readBody(req, (b) => {
+        const by = you(req).pc?.name ?? "The server's own PC";
+        const now = new Date().toISOString();
+        const was = site.acknowledged.find((a) => a.key === b.key);
+        const say = (name, text, a) => {
+          site.events = [{ name, level: "info", text: `${by} ${text}: ${a.text}${a.machine ? ` (${a.machine})` : ""}`, at: now, ...(a.machine ? { machine: a.machine } : {}), detail: { key: a.key } }, ...site.events];
+          ctx.push({ type: "siteEvent", event: site.events[0] });
+          ctx.push({ type: "siteChanged", parts: ["alerts", "devices"] });
+        };
+        if (path.endsWith("/undo")) {
+          site.acknowledged = site.acknowledged.filter((a) => a.key !== b.key);
+          if (was) say("alert_acknowledge_undone", "put back as open", was);
+        } else if (!was) {
+          const a = { key: b.key, text: b.text, ...(b.machine ? { machine: b.machine } : {}), by, at: now };
+          site.acknowledged = [a, ...site.acknowledged];
+          say("alert_acknowledged", "acknowledged", a);
+        }
+        json(res, 200, site.acknowledged);
+      });
+      return true;
+    }
     if (path === "/site/off-site-joins" && m === "GET") return json(res, 200, site.offSiteJoins), true;
     if (path === "/site/off-site-joins" && m === "POST") {
       readBody(req, (b) => {

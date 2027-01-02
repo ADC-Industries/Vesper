@@ -3,7 +3,8 @@
 // grid of every screen; one of this server's displays picked (its output, its test pattern, the
 // way to its settings on Screens); a display box's screen picked (feed, box Identify and test
 // pattern, settings that wait for Save, kept in step, a change waiting for a box that is away,
-// display mode, sound, fallback slideshow and its offline mark); test pattern on all; the video
+// display mode, sound, fallback slideshow and its offline mark); an Android display picked (only
+// what it can do); test pattern on all; the video
 // walls and their designer (two screens dragged in, Delete asking first, a wall whose box left
 // the site); display power, the TV by HDMI-CEC and the power schedule; the site logo; a box never
 // reached (one line); a change not applied on Screens, named on the other tabs. Channels: the
@@ -78,6 +79,24 @@ export default async function ({ page, openPage, settle, shot, step, stub }) {
       await settle(300);
       await shot("displays-waiting");
       await page.getByTestId("mosaic-tile").filter({ hasText: "Side Screen Node" }).first().click();
+      await settle(200);
+    });
+    await step("displays: an Android display", async () => {
+      // Nursery TV, driven through the site: what it shows, Identify and Test pattern, and
+      // nothing it doesn't have.
+      const tile = page.getByTestId("mosaic-tile").filter({ hasText: "Nursery TV" });
+      await tile.scrollIntoViewIfNeeded();
+      await tile.click();
+      const panel = page.getByTestId("display-panel");
+      await panel.getByTestId("mosaic-feed").selectOption({ label: "Channel: Lobby" });
+      await tile.getByText("Channel Lobby").waitFor({ timeout: 5000 });
+      await panel.getByRole("button", { name: "Identify" }).click();
+      for (const id of ["mosaic-settings", "mosaic-screen-mode", "mosaic-power", "mosaic-box-logo", "mosaic-update-needed"]) {
+        if (await panel.getByTestId(id).count()) throw new Error(`an Android display shows ${id}`);
+      }
+      await settle(600);
+      await shot("displays-android");
+      await tile.click();
       await settle(200);
     });
     await step("displays: test pattern on all", async () => {

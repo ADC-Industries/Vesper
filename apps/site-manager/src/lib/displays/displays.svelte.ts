@@ -48,6 +48,13 @@ export class DisplaysState {
     return !!s;
   }
 
+  /** A display driven through the site shows its name: IDN's own "identify" isn't for it. */
+  identify(machine: string, name: string, seconds = 10): Promise<boolean> {
+    const rest = this.host.rest();
+    if (!rest) return Promise.resolve(false);
+    return this.site.act(`Identifying ${name}`, () => displaysApi.identify(rest, machine, seconds));
+  }
+
   diagnostics(machine: string): Promise<DiagReport> {
     const rest = this.host.rest();
     if (!rest) return Promise.reject(new Error("Not connected to a server."));

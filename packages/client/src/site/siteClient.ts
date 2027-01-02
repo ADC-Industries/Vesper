@@ -5,6 +5,8 @@
 // server's membership of another site. Plain TypeScript over a RestClient; errors stay `ApiRequestError`s.
 
 import type {
+  AcknowledgeAlert,
+  AcknowledgedAlert,
   AddPhone,
   OffSiteJoin,
   OffSiteJoinMade,
@@ -68,6 +70,7 @@ import type {
   SiteSignIn,
   SiteStatus,
   SiteUser,
+  UndoAcknowledge,
 } from "$protocol";
 import type { RestClient } from "../rest";
 import { SERVICE_CHANGE_MS } from "../services";
@@ -115,6 +118,11 @@ export class SiteClient {
   restart = (fp: string, body: RestartDevice) => this.rest.request<void>("POST", `/site/devices/${enc(fp)}/restart`, body);
   /** What is wrong on a Vesper server's machine now (null: on the server asked). */
   faults = (fp: string | null) => this.rest.get<MachineFaults>(fp ? `/site/devices/${enc(fp)}/faults` : "/server/faults");
+  /** The alerts somebody acknowledged, the newest first. */
+  acknowledged = () => this.rest.get<AcknowledgedAlert[]>("/site/alerts/acknowledged");
+  /** Acknowledges one, or takes that back (admins): the list after it. */
+  acknowledge = (body: AcknowledgeAlert) => this.rest.request<AcknowledgedAlert[]>("POST", "/site/alerts/acknowledged", body);
+  undoAcknowledge = (key: string) => this.rest.request<AcknowledgedAlert[]>("POST", "/site/alerts/acknowledged/undo", { key } satisfies UndoAcknowledge);
   /** The services of a Vesper server of the site (null: of the server asked, one without an IDN
    *  Node). Out of reach: what it last said, `reachable: false`. */
   services = (fp: string | null) => this.rest.get<ServerServices>(servicesPath(fp));

@@ -107,7 +107,7 @@ export default async function ({ page, stub, settle, shot, step }) {
       });
     }
   } finally {
-    await page.getByRole("toolbar", { name: "Settings" }).getByRole("button", { name: "Close" }).click();
+    await page.getByRole("toolbar", { name: "Settings" }).getByRole("button", { name: "Done" }).click();
     await settle(200);
   }
 }

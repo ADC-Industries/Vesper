@@ -450,6 +450,8 @@ pub struct OutputRuntime {
     pending: Mutex<Option<Box<dyn FrameSink>>>,
     /// The groups it joined (it leaves on [`OutputRuntime::shutdown`]).
     joined: Mutex<Option<Arc<StepGroups>>>,
+    /// An IDN output's receivers that can't play its chosen video format.
+    instead: Option<Arc<output::compress::Instead>>,
 }
 
 impl OutputRuntime {
@@ -518,6 +520,7 @@ impl OutputRuntime {
             step,
             pending: Mutex::new(pending),
             joined: Mutex::new(None),
+            instead: None,
         }
     }
 
@@ -673,6 +676,7 @@ impl OutputRuntime {
                 .is_some()
                 .then(|| self.step.clone())
                 .flatten(),
+            video_note: self.instead.as_ref().and_then(|i| i.note()),
         }
     }
 }
@@ -985,6 +989,7 @@ pub fn build_binding(
 ) -> OutputRuntime {
     let (name, kind) = binding_label(b);
     let mut audio_sender: Option<Box<dyn output::AudioSink>> = None;
+    let mut instead = None;
     let problem = Delivery::problem(b, screen);
     let sink: anyhow::Result<Box<dyn FrameSink>> = match &b.transport {
         // Nothing to open: the slot waits for hardware.
@@ -993,7 +998,10 @@ pub fn build_binding(
         OutputTransport::Idn {
             source_name,
             groups,
-        } => idn_sink(screen, b, source_name, groups, &mut audio_sender),
+        } => idn_sink(screen, b, source_name, groups, &mut audio_sender).map(|s| {
+            instead = s.instead();
+            Box::new(s) as Box<dyn FrameSink>
+        }),
         OutputTransport::Omt { name } => omt_sink(b, name, &mut audio_sender),
         OutputTransport::Display { .. } => match displays {
             Some(d) => d.open(b),
@@ -1004,6 +1012,7 @@ pub fn build_binding(
     };
     let mut rt = OutputRuntime::new(name, kind, "binding", Some(b), sink, screen);
     rt.problem = problem;
+    rt.instead = instead;
     rt.display_signature = displays.and_then(|d| d.signature(b));
     if let (Some(sender), Some(hub), true) = (audio_sender, sound, rt.active) {
         let level = hub.output(b.id);
@@ -1035,11 +1044,12 @@ fn idn_sink(
     source_name: &str,
     groups: &[String],
     audio_sender: &mut Option<Box<dyn output::AudioSink>>,
-) -> anyhow::Result<Box<dyn FrameSink>> {
+) -> anyhow::Result<IdnSink> {
     let delivery = Delivery::of(b);
     let alpha = delivery.alpha.unwrap_or(screen.alpha);
     let mut cfg = IdnSenderConfig::new(source_name);
     cfg.groups = groups.to_vec();
+    cfg.format = b.video_format;
     // The halves of a Fill/Key pair are opaque pictures.
     let half = matches!(delivery.target, OutputTarget::Fill | OutputTarget::Key);
     cfg.alpha = !half && matches!(alpha, AlphaMode::Straight | AlphaMode::Premultiplied);
@@ -1048,7 +1058,7 @@ fn idn_sink(
     if b.embed_audio {
         *audio_sender = Some(Box::new(s.audio_sender()));
     }
-    Ok(Box::new(s))
+    Ok(s)
 }
 
 /// An OMT sink for a binding (the halves of a Fill/Key pair are opaque frames already: the

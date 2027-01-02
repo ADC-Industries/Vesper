@@ -488,7 +488,7 @@
     align-content: start;
     outline: none;
   }
-  .grid > :global(.empty-state),
+  .grid > :global(.ui-empty),
   .grid > :global(div:not(.cell)) {
     grid-column: 1 / -1;
   }

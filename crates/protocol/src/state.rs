@@ -822,6 +822,11 @@ pub struct OutputState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub step_group: Option<String>,
+    /// A display that gets another video format than the one chosen for the output
+    /// (its binding's `videoFormat`), or a format this computer can't encode: for the operator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub video_note: Option<String>,
 }
 
 /// Health of an output.

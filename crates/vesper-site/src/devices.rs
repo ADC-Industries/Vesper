@@ -221,11 +221,12 @@ impl Site {
             .map(|d| {
                 let hh = health.iter().find(|x| x.fingerprint == d.fingerprint);
                 let online = !d.revoked && hh.map_or(d.online, |x| x.online);
-                let problems: Vec<DeviceProblem> = hh
+                let mut problems: Vec<DeviceProblem> = hh
                     .map(|x| {
                         x.attention
                             .iter()
                             .map(|p| DeviceProblem {
+                                key: String::new(),
                                 problem: p.problem.clone(),
                                 level: events::level(&p.level),
                                 text: p.text.clone(),
@@ -234,6 +235,7 @@ impl Site {
                             .collect()
                     })
                     .unwrap_or_default();
+                protocol::name_problems(&mut problems);
                 let restarting: Vec<String> = hh.map(|x| x.restarting.clone()).unwrap_or_default();
                 let asked = st
                     .restarting
@@ -373,6 +375,7 @@ impl Site {
             },
         )?;
         self.revoke_machine_link(fingerprint);
+        self.forget_alerts_of(fingerprint);
         self.changed([SitePart::Devices]);
         Ok(())
     }

@@ -17,7 +17,10 @@ the `triggerVideoInput` command (answered "not implemented" until now).
 - One `discovery::Browser` per server, started on first use (the first `GET /sources`, a
   trigger, or the bin opening) and kept running. It uses mDNS; when the box is a member of
   a site, the site's discovery server (`BrowserConfig.discovery_server`, the address the box
-  joined), restarted when the membership changes (checked every few seconds).
+  joined), restarted when the membership changes (checked every few seconds). What the
+  site's list doesn't have and only announces itself on the local network (an NDI camera) is
+  listed beside it, marked `outside` (`BrowserConfig::mdns_fallback`); the input looks there by
+  itself too.
 - The registry folds `Added` / `Changed` / `Removed` into a list of `LiveSource { name,
   address, idn, groups, status }`, where `status` is the receive state of a source in use
   (`idle`, `connecting`, `live`, `lost`, plus `width`, `height`, `frameRate` once pictures
@@ -243,6 +246,10 @@ it adds an audio module that the receiver feeds; the video side keeps to its own
    may send compressed video above 1080p. The FFmpeg adapter is the media crate's (one probe
    per process). A source that still arrives `Compressed` (no decoder for its codec on this
    machine) keeps the `unsupported` status. GPU decoding needs the `render` group (as for files).
+   The other way round, a screen's network output offers H.264 and HEVC to receivers that can't
+   take SpeedHQ, such as Android displays (`output::compress`); PCs and NDI receivers get
+   SpeedHQ as before. "Video format" on the output (`videoFormat`) chooses SpeedHQ, H.264 or
+   HEVC instead; a display that can't play it gets one it can, and the output says so.
 
 Owner questions (answered with the recommendation, proceeding):
 - *A fill names a source or a logical input?* Both; the input wins (portable shows).

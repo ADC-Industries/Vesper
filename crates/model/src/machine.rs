@@ -78,6 +78,28 @@ pub struct OutputBinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub step_group: Option<String>,
+    /// The video format an IDN output's receivers get.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<_>", optional))]
+    pub video_format: VideoFormat,
+}
+
+/// The video format of an IDN output. A display that can't play the chosen one gets one it can.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum VideoFormat {
+    /// SpeedHQ: the least delay and load, the most network.
+    SpeedHq,
+    /// H.264 for every receiver that decodes it.
+    H264,
+    /// HEVC (H.265) for every receiver that decodes it.
+    Hevc,
+    /// SpeedHQ for receivers that take it; H.264 or HEVC for those that don't (Android
+    /// displays) or ask for compressed video.
+    #[default]
+    #[serde(other)]
+    Automatic,
 }
 
 /// The longest "Keep in step" group name, bytes (IDN's sync group takes 64 characters; a
@@ -127,6 +149,7 @@ impl Default for OutputBinding {
             target: OutputTarget::Full,
             tile: None,
             step_group: None,
+            video_format: VideoFormat::Automatic,
         }
     }
 }

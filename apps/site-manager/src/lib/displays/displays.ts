@@ -13,6 +13,8 @@ export const displaysApi = {
   state: (rest: RestClient) => rest.get<MosaicState>("/mosaic"),
   /** A machine's address set by hand (`""`: the site's own again; admins). */
   putBox: (rest: RestClient, machine: string, body: PutMosaicBox) => rest.request<MosaicState>("PUT", `/mosaic/boxes/${enc(machine)}`, body),
+  /** Its screens show who they are. */
+  identify: (rest: RestClient, machine: string, seconds: number) => rest.request<void>("POST", `/mosaic/boxes/${enc(machine)}/identify`, { seconds }),
   /** A machine's diagnostics, fetched from it now (operators; `idnPending`: ask again soon). */
   diagnostics: (rest: RestClient, machine: string) => rest.request<DiagReport>("GET", `/mosaic/boxes/${enc(machine)}/diagnostics`, undefined, undefined, { timeoutMs: 20_000 }),
 };
@@ -24,7 +26,8 @@ export function boxSummary(b: Pick<MosaicBox, "reachable" | "problem" | "screens
 }
 
 /** The program a display machine runs, in words. */
-export function boxProduct(b: Pick<MosaicBox, "version">): string {
+export function boxProduct(b: Pick<MosaicBox, "version" | "viaSite">): string {
+  if (b.viaSite) return "Display driven through the site";
   return b.version ? `Vesper Mosaic ${b.version}` : "Vesper Mosaic";
 }
 
@@ -49,9 +52,10 @@ export function addressDraft(b: Pick<MosaicBox, "address" | "addressFrom">): str
   return b.addressFrom === "admin" ? (b.address ?? "") : "";
 }
 
-/** Machines whose screens were never read: no answer at their address, or none known. */
+/** Machines whose screens were never read: no answer at their address, or none known (a display
+ * driven through the site has none to set). */
 export function notReached(state: MosaicState | null): MosaicBox[] {
-  return state ? state.boxes.filter((b) => !b.reachable && b.screens.length === 0) : [];
+  return state ? state.boxes.filter((b) => !b.viaSite && !b.reachable && b.screens.length === 0) : [];
 }
 
 /**

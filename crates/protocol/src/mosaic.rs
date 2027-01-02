@@ -358,7 +358,8 @@ pub enum MosaicAddressFrom {
 }
 
 /// A display box: a machine of the site running Vesper Mosaic, found through its
-/// Launcher's report (`LauncherReport.mosaicDisplay`).
+/// Launcher's report (`LauncherReport.mosaicDisplay`), or a display driven through the site
+/// (`viaSite`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MosaicBox {
@@ -368,6 +369,11 @@ pub struct MosaicBox {
     pub name: String,
     /// Its health in the site.
     pub health: DeviceHealth,
+    /// A display with no Vesper Mosaic on it, driven through the site (an Android display): it
+    /// takes a source, identify and a test pattern, and nothing else.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub via_site: bool,
     /// Where Vesper reaches the box: an address (`192.0.2.40`, its port 5557) or a full URL;
     /// absent until known (one an admin set, else where it was last read, the address its
     /// embedded Node reports to the site, its Launcher's or the Site Manager's for its Node).

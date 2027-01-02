@@ -4,6 +4,7 @@
   // its feed is lost: all at once, as they are clicked. Its settings (sound, picture, rotation,
   // the fallback, "Keep in step") are a draft kept until Save settings, and say so while unsaved.
   // The box as a machine (address, program, diagnostics) is Vesper Site Manager's.
+  // An Android display (`viaSite`) takes a source, identify and a test pattern: only those show.
   import type { MosaicChannel, MosaicFallback, MosaicFit, MosaicScreenSettings, MosaicWall } from "$protocol";
   import { Button, Select, StatusDot, Switch } from "@vesper/ui";
   import { mosaicPage } from "../../state/mosaic.svelte";
@@ -106,7 +107,7 @@
 
 <div class="field">
   <span class="lbl">Shows</span>
-  <Select label="What this screen shows" options={feedChoices(sources, channels, screen.feed)} value={feedValue(screen.feed)} onchange={(v) => mosaicPage.setFeed(box.machine, screen.number, parseFeed(v))} disabled={!!screen.wall} data-testid="mosaic-feed" />
+  <Select label="What this screen shows" options={feedChoices(sources, channels, screen.feed, box.viaSite)} value={feedValue(screen.feed)} onchange={(v) => mosaicPage.setFeed(box.machine, screen.number, parseFeed(v))} disabled={!!screen.wall} data-testid="mosaic-feed" />
   {#if wall}<span class="st-meta">Part of the video wall {wall}: it shows what the wall shows.</span>{/if}
 </div>
 
@@ -121,61 +122,63 @@
   </div>
 {/if}
 
-{#if draft}
-  <section class="st-card" data-testid="mosaic-settings">
-    <div class="st-row">
-      <h2>Settings</h2>
-      <span class="st-grow"></span>
-      {#if unsaved}<span class="unsaved" role="status" data-testid="mosaic-settings-unsaved">Not saved yet</span>{/if}
+{#if !box.viaSite}
+  {#if draft}
+    <section class="st-card" data-testid="mosaic-settings">
+      <div class="st-row">
+        <h2>Settings</h2>
+        <span class="st-grow"></span>
+        {#if unsaved}<span class="unsaved" role="status" data-testid="mosaic-settings-unsaved">Not saved yet</span>{/if}
+      </div>
+      <div class="settings">
+        <label>Picture<Select label="Picture" options={FIT} bind:value={draft.fit} /></label>
+        <label>Rotation<Select label="Rotation" options={ROTATION} value={String(draft.rotation)} onchange={(v) => draft && (draft.rotation = Number(v))} /></label>
+        <label>When the feed goes<Select label="When the feed goes" options={FALLBACK} bind:value={draft.fallback} /></label>
+        <label>After (s)<input type="number" min="0" max="3600" bind:value={draft.fallbackAfterSeconds} /></label>
+        <label>Overscan %<input type="number" min="0" max="20" step="0.5" bind:value={draft.overscan} /></label>
+        <label title="Screens with the same group show their pictures in step (within one refresh), even with different feeds, when the feeds come from one Vesper server whose IDN outputs have the same group (Screens tab). A wall's screens keep their wall's.">Keep in step<input type="text" maxlength="48" placeholder="No group" disabled={!!screen.wall} value={draft.stepGroup ?? ""} onchange={(e) => draft && (draft = withStepGroup(draft, e.currentTarget.value))} data-testid="mosaic-step-group" /></label>
+      </div>
+      {#if hasSound(box)}
+        {#key tile.key}<ScreenSound machine={box.machine} name={screenLabel(tile)} bind:sound={draft.sound} />{/key}
+      {/if}
+      <div class="st-row"><Button size="sm" variant="primary" onclick={save} disabled={!unsaved || saving}>Save settings</Button></div>
+    </section>
+  {/if}
+  {#if step}
+    <div class="field" data-testid="mosaic-step">
+      <span class="lbl">In step</span>
+      <StatusDot status={step.status} label={step.text} />
+      <span class="st-meta">{step.others.length ? `with ${step.others.join(", ")}` : "No other screen in this group yet"}</span>
     </div>
-    <div class="settings">
-      <label>Picture<Select label="Picture" options={FIT} bind:value={draft.fit} /></label>
-      <label>Rotation<Select label="Rotation" options={ROTATION} value={String(draft.rotation)} onchange={(v) => draft && (draft.rotation = Number(v))} /></label>
-      <label>When the feed goes<Select label="When the feed goes" options={FALLBACK} bind:value={draft.fallback} /></label>
-      <label>After (s)<input type="number" min="0" max="3600" bind:value={draft.fallbackAfterSeconds} /></label>
-      <label>Overscan %<input type="number" min="0" max="20" step="0.5" bind:value={draft.overscan} /></label>
-      <label title="Screens with the same group show their pictures in step (within one refresh), even with different feeds, when the feeds come from one Vesper server whose IDN outputs have the same group (Screens tab). A wall's screens keep their wall's.">Keep in step<input type="text" maxlength="48" placeholder="No group" disabled={!!screen.wall} value={draft.stepGroup ?? ""} onchange={(e) => draft && (draft = withStepGroup(draft, e.currentTarget.value))} data-testid="mosaic-step-group" /></label>
-    </div>
-    {#if hasSound(box)}
-      {#key tile.key}<ScreenSound machine={box.machine} name={screenLabel(tile)} bind:sound={draft.sound} />{/key}
-    {/if}
-    <div class="st-row"><Button size="sm" variant="primary" onclick={save} disabled={!unsaved || saving}>Save settings</Button></div>
-  </section>
-{/if}
-{#if step}
-  <div class="field" data-testid="mosaic-step">
-    <span class="lbl">In step</span>
-    <StatusDot status={step.status} label={step.text} />
-    <span class="st-meta">{step.others.length ? `with ${step.others.join(", ")}` : "No other screen in this group yet"}</span>
-  </div>
-{/if}
+  {/if}
 
-<div class="field" data-testid="mosaic-screen-mode">
-  <span class="lbl">Mode</span>
-  <Select label={`${screenLabel(tile)}'s display mode`} options={modeChoices(screen)} value={modeValue(screen.mode)} onchange={(v) => mosaicPage.setMode(box.machine, screen.number, parseMode(v))} disabled={!screen.modes?.length} />
-  {#if screen.connected === false}<span class="st-meta">No display plugged in</span>
-  {:else if screen.currentMode}<span class="st-meta">Shows {screen.currentMode.width}×{screen.currentMode.height} now</span>{/if}
-</div>
-<PowerControls {box} {screen} />
-{#if screen.slideshow}
-  {@const ss = screen.slideshow}
-  {@const note = slideshowNote(ss)}
-  <div class="st-row" data-testid="mosaic-screen-slideshow" title="When the feed is lost beyond the hold, the box plays the signage channel's playlist as stills, then the logo, then black">
-    <span class="lbl">Slideshow when the feed is lost</span>
-    <Switch label={`${screenLabel(tile)}'s fallback slideshow`} checked={ss.on} disabled={!ss.supported} onchange={(v) => mosaicPage.setSlideshow(box.machine, screen.number, v)} />
-    <StatusDot status={note.status} label={note.label} />
+  <div class="field" data-testid="mosaic-screen-mode">
+    <span class="lbl">Mode</span>
+    <Select label={`${screenLabel(tile)}'s display mode`} options={modeChoices(screen)} value={modeValue(screen.mode)} onchange={(v) => mosaicPage.setMode(box.machine, screen.number, parseMode(v))} disabled={!screen.modes?.length} />
+    {#if screen.connected === false}<span class="st-meta">No display plugged in</span>
+    {:else if screen.currentMode}<span class="st-meta">Shows {screen.currentMode.width}×{screen.currentMode.height} now</span>{/if}
   </div>
-  <div class="st-row" data-testid="mosaic-screen-offline-mark" title="A small dim note in the screen's bottom-right corner while the box plays the slideshow, so nobody takes the stills for the live feed">
-    <span class="lbl">Offline mark</span>
-    <Switch label={`${screenLabel(tile)}'s offline mark`} checked={ss.mark} disabled={!ss.supported || !ss.on} onchange={(v) => mosaicPage.setSlideshowMark(box.machine, screen.number, ss.on, v)} />
-    <span class="st-meta">{offlineMarkNote(ss)}</span>
-  </div>
-{/if}
-{#if logo}
-  <div class="st-row" data-testid="mosaic-box-logo">
-    <span class="lbl">Logo</span>
-    <StatusDot status={box.logoState === "onBox" ? "ok" : box.logoState === "failed" ? "error" : "off"} label={boxLogoNote(box)} />
-  </div>
+  <PowerControls {box} {screen} />
+  {#if screen.slideshow}
+    {@const ss = screen.slideshow}
+    {@const note = slideshowNote(ss)}
+    <div class="st-row" data-testid="mosaic-screen-slideshow" title="When the feed is lost beyond the hold, the box plays the signage channel's playlist as stills, then the logo, then black">
+      <span class="lbl">Slideshow when the feed is lost</span>
+      <Switch label={`${screenLabel(tile)}'s fallback slideshow`} checked={ss.on} disabled={!ss.supported} onchange={(v) => mosaicPage.setSlideshow(box.machine, screen.number, v)} />
+      <StatusDot status={note.status} label={note.label} />
+    </div>
+    <div class="st-row" data-testid="mosaic-screen-offline-mark" title="A small dim note in the screen's bottom-right corner while the box plays the slideshow, so nobody takes the stills for the live feed">
+      <span class="lbl">Offline mark</span>
+      <Switch label={`${screenLabel(tile)}'s offline mark`} checked={ss.mark} disabled={!ss.supported || !ss.on} onchange={(v) => mosaicPage.setSlideshowMark(box.machine, screen.number, ss.on, v)} />
+      <span class="st-meta">{offlineMarkNote(ss)}</span>
+    </div>
+  {/if}
+  {#if logo}
+    <div class="st-row" data-testid="mosaic-box-logo">
+      <span class="lbl">Logo</span>
+      <StatusDot status={box.logoState === "onBox" ? "ok" : box.logoState === "failed" ? "error" : "off"} label={boxLogoNote(box)} />
+    </div>
+  {/if}
 {/if}
 
 <style>

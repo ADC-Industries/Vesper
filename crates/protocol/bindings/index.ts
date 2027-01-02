@@ -2,6 +2,8 @@
 //   UPDATE_BINDINGS=1 cargo test -p protocol --test bindings
 export type { AccessSetup } from "./AccessSetup";
 export type { Accidentals } from "./Accidentals";
+export type { AcknowledgeAlert } from "./AcknowledgeAlert";
+export type { AcknowledgedAlert } from "./AcknowledgedAlert";
 export type { ActionId } from "./ActionId";
 export type { ActionKind } from "./ActionKind";
 export type { AddPhone } from "./AddPhone";
@@ -1068,6 +1070,7 @@ export type { TriggerTarget } from "./TriggerTarget";
 export type { TunnelMode } from "./TunnelMode";
 export type { TunnelSettings } from "./TunnelSettings";
 export type { TunnelState } from "./TunnelState";
+export type { UndoAcknowledge } from "./UndoAcknowledge";
 export type { UpdateCollection } from "./UpdateCollection";
 export type { UpdateExportSettings } from "./UpdateExportSettings";
 export type { UpdateGlobalGroup } from "./UpdateGlobalGroup";
@@ -1093,6 +1096,7 @@ export type { VerticalAlign } from "./VerticalAlign";
 export type { VerticalFrame } from "./VerticalFrame";
 export type { VerticalMode } from "./VerticalMode";
 export type { VerticalStatus } from "./VerticalStatus";
+export type { VideoFormat } from "./VideoFormat";
 export type { VideoInputEntry } from "./VideoInputEntry";
 export type { VideoInputId } from "./VideoInputId";
 export type { VideoInputLayerState } from "./VideoInputLayerState";

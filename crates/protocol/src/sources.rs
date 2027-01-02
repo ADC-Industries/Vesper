@@ -41,6 +41,11 @@ pub struct LiveSource {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub omt: bool,
+    /// On a site: it isn't one of the site's, it only announces itself on the local network
+    /// (an NDI camera, say). It is received without the site's encryption.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub outside: bool,
     /// Discovered on the network now (`false`: received by address, or gone from the list
     /// while still in use).
     #[serde(default)]

@@ -21,9 +21,9 @@ output = { path = "../output" }
 displays = { path = "../displays" }
 media = { path = "../media" }
 audio = { path = "../audio" }
-idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.60-Beta95" }
 # Live captions (docs/CAPTIONS-PLAN.md); its `gpu` feature as in vesper-server's Cargo.toml.
-idn-captions = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94", default-features = false }
+idn-captions = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.60-Beta95", default-features = false }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 anyhow = "1.0.104"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -35,7 +35,7 @@ uuid = { version = "1.28.0", features = ["serde", "v4", "v5"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-idn-captions = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94", default-features = false, features = ["gpu"] }
+idn-captions = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.60-Beta95", default-features = false, features = ["gpu"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

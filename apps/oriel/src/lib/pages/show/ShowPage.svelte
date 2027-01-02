@@ -51,12 +51,17 @@
         <BottomBin {conn} />
       </div>
     {:else}
-      <div class="cell folded" style:grid-column="3" style:grid-row="3">
-        <button class="unfold" onclick={() => showView.setMediaVisible(true)} title="Show the bin (Ctrl+M)" aria-label="Show Media Bin">
-          <PanelBottomOpen size={15} />Media Bin
-        </button>
+      <button
+        class="cell folded"
+        style:grid-column="3"
+        style:grid-row="3"
+        onclick={() => showView.setMediaVisible(true)}
+        title="Show the bin (Ctrl+M)"
+        aria-label="Show Media Bin"
+      >
+        <span class="name"><PanelBottomOpen size={15} />Media Bin</span>
         <span class="meta">Hidden · {BIN_NAMES[showView.binTab]}</span>
-      </div>
+      </button>
     {/if}
     <div class="vsplit" style:grid-column="4" style:grid-row="1 / -1">
       <Splitter dir="col" label="Resize the right column" value={showView.layout.right} defaultValue={DEFAULT_LAYOUT.right} scale={-1} onchange={(v) => showView.setLayout({ right: v })} />
@@ -92,24 +97,27 @@
     display: flex;
     align-items: center;
     gap: 8px;
+    width: 100%;
     padding: 2px 8px;
-    background: var(--surface-panel);
+    border: 0;
     border-top: 1px solid var(--line);
+    background: var(--surface-panel);
+    text-align: left;
   }
-  .unfold {
+  .folded:hover {
+    background: var(--surface-raised);
+  }
+  .folded:focus-visible {
+    outline-offset: -2px;
+  }
+  .name {
     display: flex;
     align-items: center;
     gap: 6px;
     padding: 6px 8px;
-    border: 0;
-    border-radius: var(--r);
-    background: none;
     color: var(--text);
     font-size: 12px;
     font-weight: 600;
-  }
-  .unfold:hover {
-    background: var(--surface-raised);
   }
   .meta {
     color: var(--text-meta);
@@ -120,11 +128,5 @@
     display: flex;
     min-width: 0;
     min-height: 0;
-  }
-  .vsplit :global(.splitter) {
-    height: 100%;
-  }
-  .hsplit :global(.splitter) {
-    width: 100%;
   }
 </style>

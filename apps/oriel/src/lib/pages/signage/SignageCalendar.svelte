@@ -87,12 +87,12 @@
       {#each HOURS as h (h)}<span style:top="{pct(h * 60)}%">{hhmm(h * 60)}</span>{/each}
     </div>
     {#each DAYS as d, day (d)}
-      <div class="day">
+      <div class="day" class:today={marker.day === day}>
         <div class="dname" class:today={marker.day === day}>{d}</div>
         <div class="col" style:height="{HEIGHT}px" role="presentation" onpointerdown={(e) => down(day, e)} onpointermove={move} onpointerup={up} data-testid="signage-day">
           {#each HOURS as h (h)}<span class="hl" style:top="{pct(h * 60)}%"></span>{/each}
           {#each blocks.filter((b) => b.day === day) as b (`${b.slot}-${b.from}`)}
-            <button type="button" class="block" class:cur={selSlot === b.slot} style:top="{pct(b.from)}%" style:height="{pct(b.to - b.from)}%" onclick={() => (selSlot = b.slot)} title={`${b.label} · ${hhmm(b.from)}–${hhmm(b.to)} · priority ${b.priority}`} data-testid="signage-block">
+            <button type="button" class="block" class:cur={selSlot === b.slot} style:--c={b.color} style:top="{pct(b.from)}%" style:height="{pct(b.to - b.from)}%" onclick={() => (selSlot = b.slot)} title={`${b.label} · ${hhmm(b.from)}–${hhmm(b.to)} · priority ${b.priority}`} data-testid="signage-block">
               <span class="bl">{b.label}</span>
               <span class="bt">{hhmm(b.from)}–{hhmm(b.to)}{b.priority ? ` · P${b.priority}` : ""}</span>
             </button>
@@ -136,7 +136,7 @@
   }
   .cal {
     display: flex;
-    gap: 4px;
+    gap: 5px;
     user-select: none;
   }
   .hours {
@@ -164,13 +164,20 @@
     color: var(--text-label);
   }
   .dname.today {
-    color: var(--accent);
+    color: var(--text-strong);
     font-weight: 700;
+  }
+  .today .col {
+    background: #20222c;
+    box-shadow:
+      var(--shadow-well),
+      0 0 0 1px var(--line-strong);
   }
   .col {
     position: relative;
-    background: var(--surface-raised);
+    background: var(--surface-app);
     border-radius: var(--r);
+    box-shadow: var(--shadow-well);
     cursor: crosshair;
     touch-action: none;
   }
@@ -183,25 +190,34 @@
   }
   .block {
     position: absolute;
-    left: 2px;
-    right: 2px;
-    min-height: 14px;
+    left: 3px;
+    right: 3px;
+    min-height: 16px;
     display: flex;
     flex-direction: column;
     align-items: flex-start;
     gap: 1px;
-    padding: 2px 4px;
+    padding: 3px 6px 3px 9px;
     overflow: hidden;
-    border: 1px solid var(--accent);
-    border-radius: 4px;
-    background: var(--accent-sel);
+    border: 0;
+    border-radius: 5px;
+    background: linear-gradient(180deg, color-mix(in srgb, var(--c) 78%, #14151a), color-mix(in srgb, var(--c) 56%, #14151a));
+    box-shadow:
+      inset 3px 0 0 color-mix(in srgb, var(--c) 60%, #fff),
+      inset 0 1px 0 rgba(255, 255, 255, 0.16),
+      0 3px 8px rgba(0, 0, 0, 0.45);
     color: var(--text-strong);
-    font-size: 11px;
+    font-size: 11.5px;
     text-align: left;
     cursor: pointer;
   }
+  .block:hover {
+    filter: brightness(1.12);
+  }
   .block.cur {
-    background: var(--accent);
+    outline: 2px solid var(--text-strong);
+    outline-offset: 0;
+    z-index: 1;
   }
   .bl {
     font-weight: 700;
@@ -230,16 +246,29 @@
     right: -2px;
     height: 2px;
     background: var(--live);
+    box-shadow: 0 0 8px var(--live);
     pointer-events: none;
+    z-index: 2;
+  }
+  .now::before {
+    content: "";
+    position: absolute;
+    left: -3px;
+    top: -3px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--live);
   }
   .slot {
     display: flex;
     flex-wrap: wrap;
     align-items: flex-end;
     gap: 8px 12px;
-    padding: 10px;
-    border: 1px solid var(--line);
-    border-radius: var(--r);
+    padding: 12px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-card);
+    background: var(--surface-app);
   }
   .slot label {
     display: flex;

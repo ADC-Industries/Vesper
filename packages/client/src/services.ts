@@ -7,7 +7,7 @@ import type { ServerServices, ServiceStatus } from "$protocol";
 import type { Tone } from "./site/words";
 
 /** Where people turn a server's services on and off. */
-export const SERVICES_PLACE = "Vesper Site Manager ▸ Devices ▸ Services";
+export const SERVICES_PLACE = "Vesper Site Manager ▸ Devices ▸ Details ▸ Services";
 
 /** How often an open list of services is read again (ms). */
 export const SERVICES_POLL_MS = 3000;

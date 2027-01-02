@@ -11,12 +11,15 @@
 //! - **Node settings and reports by fingerprint** ([`Nodes::apply`], [`Nodes::report`]) through
 //!   the Site Manager this server hosts (`SiteCommand::Apply`, run as the server): the
 //!   channels' routers on this server's own Node.
+//! - **The site's displays without a Launcher** ([`Nodes::ask_display`]): Android displays, asked
+//!   and told what to show over their own link.
 //!
 //! Blocking: call from `spawn_blocking` or a thread of its own.
 
 use crate::lock;
 use crate::programs::{NodeState, OwnNode};
 use crate::site::Site;
+use crate::site::remote::{DisplayAsk, MachineAskError};
 use idn_open_protocol::node::Node;
 use idn_open_protocol::node::folders::OwnFolder;
 use idn_open_protocol::xml::Element;
@@ -64,6 +67,17 @@ pub trait Nodes: Send + Sync + std::fmt::Debug {
     /// Machine `machine`'s IDN Node's latest report through the Site Manager (`None`: offline,
     /// not a Node, or not reported yet).
     fn report(&self, site: &Site, machine: &str) -> Option<Element>;
+    /// One request to the display API of `machine`, a display of the site with IDN's display
+    /// library (an Android display), through the Site Manager ([`Site::ask_display`]): its
+    /// answer's status and body. Blocking.
+    fn ask_display(
+        &self,
+        site: &Site,
+        machine: &str,
+        ask: DisplayAsk<'_>,
+    ) -> Result<(u16, Vec<u8>), MachineAskError> {
+        site.ask_display(machine, ask)
+    }
     /// The connection to this machine's Node, for IDN's doctor to ask instead of opening its
     /// own (`doctor::Options::node`; `None`: no Node here, or not reached).
     fn doctor_node(&self) -> Option<Arc<Node>> {

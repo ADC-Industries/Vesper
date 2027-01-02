@@ -17,6 +17,7 @@ import type {
   Screen,
   ScreenEntry,
   TestPattern,
+  VideoFormat,
 } from "$protocol";
 
 export interface RatePreset {
@@ -481,6 +482,23 @@ export const OUTPUT_TARGETS: { value: "full" | "fill" | "key"; label: string; hi
   { value: "key", label: "Key", hint: "The transparency as a grey picture (white = solid) for a keyer's key input. Pair it with a Fill output." },
 ];
 
+/** An IDN output's video format. The screen's receivers say what they can play; "automatic" is left out. */
+export const VIDEO_FORMATS: { value: VideoFormat; label: string; hint: string }[] = [
+  { value: "automatic", label: "Automatic", hint: "Each display gets the best format it can play: SpeedHQ, or H.264 or HEVC where it can't play that (Android displays)." },
+  { value: "speedHq", label: "SpeedHQ", hint: "The least delay and the most network traffic." },
+  { value: "h264", label: "H.264", hint: "Much less network, a little more delay. Encoded by the graphics chip if it can." },
+  { value: "hevc", label: "HEVC (H.265)", hint: "As H.264, with a better picture at the same rate. Older devices can't play it." },
+];
+
+export function videoFormat(o: OutputBinding): VideoFormat {
+  return o.videoFormat ?? "automatic";
+}
+
+export function setVideoFormat(o: OutputBinding, format: string): OutputBinding {
+  const { videoFormat: _old, ...rest } = o;
+  return format === "automatic" ? rest : { ...rest, videoFormat: format as VideoFormat };
+}
+
 /** The output's target as a select value ("full" also for a target this Oriel doesn't know). */
 export function outputTarget(o: OutputBinding): "full" | "fill" | "key" {
   return o.target === "fill" || o.target === "key" ? o.target : "full";
@@ -605,6 +623,7 @@ export function normOutput(o: OutputBinding): Record<string, unknown> {
   if (!x.videoDelay) delete x.videoDelay;
   if (x.target === "full") delete x.target;
   if (x.embedAudio === false) delete x.embedAudio;
+  if (x.videoFormat === "automatic" || !isIdn(o.transport?.type)) delete x.videoFormat;
   if (!x.name) delete x.name;
   const t = o.transport;
   if (t?.type === "idn" && t.groups && !t.groups.length) x.transport = { type: t.type, sourceName: t.sourceName };

@@ -422,6 +422,8 @@ podman exec "$name" bash -euc '
     apt-get install -y -qq --no-install-recommends -o Dpkg::Options::=--force-confold /tmp/vesper.deb /tmp/vesper-launcher.deb >/dev/null
     echo "-- upgraded to $(dpkg-query -W -f="\${Version}" vesper), launcher $(dpkg-query -W -f="\${Version}" vesper-launcher)"
   fi
+  # (From here on the log is this version'"'"'s: a previous one wrote its pairing codes there.)
+  new_since="@$(date +%s)"
   apt-get install -y -qq --no-install-recommends -o Dpkg::Options::=--force-confold /tmp/vesper.deb /tmp/vesper-launcher.deb curl >/dev/null
   launcher_up
   echo "-- launcher: $(systemctl is-active vesper-launcher.service)"; systemctl is-active --quiet vesper-launcher.service
@@ -540,6 +542,7 @@ podman exec "$name" bash -euc '
   echo "-- /run/idn-node not re-owned by the server'"'"'s restart"
   # The programs were killed above, but none may have crashed by itself.
   if journalctl -u vesper --no-pager -o cat --all | grep -A2 "panicked at"; then fail "a program of the server panicked"; fi
+  if journalctl -u vesper --since "$new_since" --no-pager -o cat --all | grep -E "pairing code: [A-Z0-9-]{4,}( |$)"; then fail "the pairing code is in the log"; fi
   echo "-- log"; journalctl -u vesper --no-pager -o cat | grep -E "Started|renderer ready|listening|pairing code|ERROR|Error" | cut -c1-160
   echo "-- data"; ls /var/lib/vesper
   systemd-analyze security vesper.service --no-pager | tail -n 1

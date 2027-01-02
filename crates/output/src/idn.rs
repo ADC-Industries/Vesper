@@ -276,6 +276,8 @@ pub struct IdnSenderConfig {
     pub frame_rate: FrameRate,
     /// Picture quality 1–99 (`None`: the library's default).
     pub quality: Option<u8>,
+    /// The video format chosen for it ([`crate::compress`]).
+    pub format: model::VideoFormat,
     /// The port to be at if it is free (0: any). Receivers of a source that went away try its
     /// last address first.
     pub port: u16,
@@ -292,6 +294,7 @@ impl IdnSenderConfig {
             alpha: false,
             frame_rate: FrameRate::FPS30,
             quality: None,
+            format: model::VideoFormat::Automatic,
             port: 0,
             private: false,
         }
@@ -392,6 +395,8 @@ pub struct IdnSink {
     /// the library's repeat detection skips the comparison and the encode).
     last: Option<Arc<[u8]>>,
     audio: Arc<AudioRoute>,
+    /// The compressed video it offers, the same after a restart.
+    offer: Option<crate::compress::Offer>,
     frames_sent: u64,
     restarts: u64,
     /// Stats of outputs replaced by restarts, so counters run for the sink's life.
@@ -425,6 +430,7 @@ impl IdnSink {
             frames_sent: 0,
             restarts: 0,
             stats_base: OutputStats::default(),
+            offer: None,
             retry_at: None,
             retry_delay: RETRY_MIN,
             #[cfg(test)]
@@ -449,6 +455,13 @@ impl IdnSink {
         cfg.frame_rate = (frame_rate.num, frame_rate.den.max(1));
         if let Some(q) = self.config.quality {
             cfg.quality = q.clamp(1, 99);
+        }
+        // (Programs of this machine take the pictures as they are.)
+        if !self.config.private {
+            if self.offer.is_none() {
+                self.offer = crate::compress::offer(self.config.format);
+            }
+            cfg.codec = self.offer.as_ref().map(|o| o.output());
         }
         let wanted = match self.config.port {
             0 if !self.config.private => port_of(&self.config.name),
@@ -537,6 +550,12 @@ impl IdnSink {
     /// or stopped).
     pub fn audio_dropped(&self) -> u64 {
         self.audio.dropped.load(Ordering::Relaxed)
+    }
+
+    /// Which receivers get another video format than the chosen one (`None`: this process
+    /// has no encoders).
+    pub fn instead(&self) -> Option<Arc<crate::compress::Instead>> {
+        self.offer.as_ref().map(|o| o.instead.clone())
     }
 
     /// The library's counters. Frames submitted, replaced in its mailbox and repeated are

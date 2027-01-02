@@ -412,6 +412,7 @@ fn sample_state() -> ShowState {
                 audio_db: -3.0,
                 audio_muted: false,
                 step_group: Some("Front".into()),
+                video_note: Some("A display here can't play H.264, so it gets HEVC.".into()),
             }],
             signage: None,
         }],
@@ -1900,6 +1901,7 @@ fn site_wire_shapes() {
     );
     let faults = MachineFaults {
         faults: vec![MachineFault {
+            key: "Sound desk:error:card_gone".into(),
             program: "Sound desk".into(),
             level: FaultLevel::Error,
             text: "The sound card is gone.".into(),
@@ -1917,6 +1919,26 @@ fn site_wire_shapes() {
         }],
     };
     agree("MachineFaults", &faults);
+    let key = fault_key(THIS_SERVER, &faults.faults[0]);
+    agree(
+        "AcknowledgeAlert",
+        &AcknowledgeAlert {
+            key: key.clone(),
+            text: "The sound card is gone.".into(),
+            machine: Some("BOX".into()),
+        },
+    );
+    agree(
+        "AcknowledgedAlert",
+        &AcknowledgedAlert {
+            key: key.clone(),
+            text: "The sound card is gone.".into(),
+            machine: Some("BOX".into()),
+            by: "Booth".into(),
+            at: faults.faults[0].since.clone(),
+        },
+    );
+    agree("UndoAcknowledge", &UndoAcknowledge { key });
     let counts = FaultCounts {
         errors: 1,
         warnings: 0,
@@ -1934,6 +1956,7 @@ fn site_wire_shapes() {
             health: DeviceHealth::NeedsAttention,
             reason: Some("clock not locked".into()),
             problems: vec![DeviceProblem {
+                key: "clock_unlocked:warning".into(),
                 problem: "clock_unlocked".into(),
                 level: SiteEventLevel::Warning,
                 text: "clock not locked".into(),

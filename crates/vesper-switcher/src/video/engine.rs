@@ -219,7 +219,7 @@ fn from_tap(f: &TappedFrame, generation: u64) -> Option<VideoFrame> {
         width: f.width,
         height: f.height,
         layout: f.layout,
-        planes: f.planes.clone(),
+        planes: f.planes.made().clone(),
         frame_rate: f.frame_rate,
         time_us: (f.timestamp.max(0) / 10) as u64,
         source_generation: generation,

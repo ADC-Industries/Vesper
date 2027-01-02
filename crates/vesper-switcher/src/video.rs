@@ -844,6 +844,7 @@ fn open_h264(f: &VideoFrame) -> Result<(Box<dyn VideoEncoder>, &'static str), St
         frame_rate: f.frame_rate,
         bitrate: bitrate(f.width, f.height, fps),
         keyframe_interval: ((GOP.as_secs_f64() * fps).round() as u32).max(1),
+        ..Default::default()
     };
     let ff = media::machine_ffmpeg();
     match ff.h264(&cfg) {

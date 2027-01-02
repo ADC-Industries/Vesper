@@ -37,6 +37,27 @@ describe("SiteClient.setName", () => {
   });
 });
 
+describe("SiteClient, acknowledged alerts", () => {
+  it("sends the key in the body: it may hold anything", async () => {
+    const calls: Call[] = [];
+    const fakeFetch = (async (url: string, init: RequestInit = {}) => {
+      calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined, headers: {} });
+      return new Response("[]", { status: 200 });
+    }) as unknown as typeof fetch;
+    const s = new SiteClient(new RestClient({ baseUrl: "http://show:5555", token: () => null, fetch: fakeFetch }));
+    const alert = { key: "cloud:self/library:late", text: "It is late.", machine: "Booth A" };
+    await s.acknowledged();
+    await s.acknowledge(alert);
+    await s.undoAcknowledge(alert.key);
+    const url = "http://show:5555/api/v1/site/alerts/acknowledged";
+    expect(calls).toEqual([
+      { url, method: "GET", body: undefined, headers: {} },
+      { url, method: "POST", body: alert, headers: {} },
+      { url: `${url}/undo`, method: "POST", body: { key: alert.key }, headers: {} },
+    ]);
+  });
+});
+
 describe("SiteClient, the phones", () => {
   it("adds one with its name, or without a body to say", async () => {
     const calls: Call[] = [];

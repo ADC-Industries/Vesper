@@ -453,6 +453,7 @@ impl Display {
         // while another thread renders through the Vulkan loader can crash it (see the `render`
         // crate docs, "One GPU device per process"; M-4).
         media::warm_up();
+        output::compress::use_encoders(media::network_encoder);
         let engine = Engine::start(side.clone(), renderer, wake, cmds)?;
         side.status_changed.bind(inbox.clone(), || In::Status);
         side.captions.changed.bind(inbox.clone(), || In::Captions);

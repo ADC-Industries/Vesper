@@ -27,6 +27,7 @@
 //! | `GET/POST /site/off-site-joins`, `DELETE …/{id}` | admins: `OffSiteJoin[]` (never the token); make one, `OffSiteJoinMake {name?, hours?}` → `201 OffSiteJoinMade {join, token}` (the `IDNJ1-…` token this once, always one that waits: the machine only asks, in `/site/pairings` as `j<n>`; `409` without a public address for remote access); take an unused one back, or refuse the machine asking with it ([`super::offsite`]) |
 //! | `GET/PUT /site/link-need` | `SiteLinkNeed` (what the site needs of a link; `503` while the link doesn't run here); `PUT` (admins) `SiteLinkNeedPut`, those given change |
 //! | `GET /site/devices/{fp}/logs`, `…/logs/{snapshot}/{file}` | `LogSnapshot[]`; a file (text) |
+//! | `GET/POST /site/alerts/acknowledged`, `POST …/acknowledged/undo` | `AcknowledgedAlert[]`, newest first; `AcknowledgeAlert {key, text, machine?}` and `UndoAcknowledge {key}` (admins) → the list ([`super::acknowledged`]) |
 //! | `GET /site/users`, `PUT/DELETE /site/users/{name}` | `SiteUser[]`; add / change (`If-Match`); remove |
 //! | `PUT /site/password` | `{password}`: the site password (admins) |
 //! | `POST /site/tokens`, `DELETE /site/tokens/{user}` | `IssuedToken`; withdraw a user's or a client's (`vesper:<client id>`) tokens |
@@ -124,6 +125,11 @@ where
             get(log_snapshots).post(collect_logs),
         )
         .route("/site/devices/{fp}/logs/{snapshot}/{file}", get(log_file))
+        .route(
+            "/site/alerts/acknowledged",
+            get(acknowledged).post(acknowledge),
+        )
+        .route("/site/alerts/acknowledged/undo", post(undo_acknowledge))
         .route("/site/users", get(users))
         .route(
             "/site/users/{name}",
@@ -543,6 +549,28 @@ async fn devices(State(app): State<AppState>) -> ApiResult<Vec<protocol::SiteDev
         all
     })
     .await?)
+}
+
+async fn acknowledged(State(app): State<AppState>) -> ApiResult<Vec<protocol::AcknowledgedAlert>> {
+    ok(blocking(&app, |s| s.acknowledged()).await?)
+}
+
+async fn acknowledge(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    body: Bytes,
+) -> ApiResult<Vec<protocol::AcknowledgedAlert>> {
+    let want: protocol::AcknowledgeAlert = parse_body(&body)?;
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.acknowledge(&a, want)).await??)
+}
+
+async fn undo_acknowledge(
+    (State(app), axum::Extension(access), axum::Extension(peer)): Who,
+    body: Bytes,
+) -> ApiResult<Vec<protocol::AcknowledgedAlert>> {
+    let want: protocol::UndoAcknowledge = parse_body(&body)?;
+    let a = actor(&app, access, peer);
+    ok(blocking(&app, move |s| s.undo_acknowledge(&a, &want.key)).await??)
 }
 
 fn with_faults(

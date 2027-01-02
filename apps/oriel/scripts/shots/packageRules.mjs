@@ -41,7 +41,7 @@ export default async function ({ page, stub, settle, shot, step, esc }) {
     await site(stub.url, { reset: true });
     await rules(stub.url, { backup: "operator", import: "operator" });
     await settle(200);
-    await page.getByRole("toolbar", { name: "Settings" }).getByRole("button", { name: "Close" }).click();
+    await page.getByRole("toolbar", { name: "Settings" }).getByRole("button", { name: "Done" }).click();
     await settle(200);
   }
 }

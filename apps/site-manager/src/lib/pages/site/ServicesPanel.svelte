@@ -1,5 +1,5 @@
 <script lang="ts">
-  // A Vesper server's services under its row in Devices: how each one is, what it does, who and
+  // A Vesper server's services, opened from its line in Devices: how each one is, what it does, who and
   // what uses it now, a switch and Restart (admins); on the Codex's line the library it shows.
   // Read again every few seconds while it is open. The questions before a change and their order
   // are the shared `changeService`'s (`@vesper/client`), as in the Launcher's Services tab.

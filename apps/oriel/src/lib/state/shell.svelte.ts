@@ -55,8 +55,6 @@ class Shell {
   page = $state<"show" | PageId>("show");
   /** The Show page's mode (Show / Edit / Reflow). */
   mode = $state<Mode>("show");
-  /** Where Done / Close go back to, last first (pages and modes the operator came through). */
-  private trail = $state<Route[]>([]);
   showHelp = $state(false);
   showDiagnostics = $state(false);
   showAbout = $state(false);
@@ -116,12 +114,7 @@ class Shell {
    * Goes to a page or mode. Leaving the Screens page asks its unsaved-changes guard first
    * (`force` skips it). `push: false` doesn't add a history entry (Back, startup).
    */
-  /** Where Done / Close go back to. */
-  get from(): Route {
-    return this.trail[this.trail.length - 1] ?? "show";
-  }
-
-  go(r: Route, opts: { force?: boolean; push?: boolean; back?: boolean } = {}): boolean {
+  go(r: Route, opts: { force?: boolean; push?: boolean } = {}): boolean {
     const cur = this.route;
     if (r === cur) return true;
     if (!this.available(r)) return false;
@@ -130,8 +123,6 @@ class Shell {
       return false;
     }
     this.pending = null;
-    if (r === "show") this.trail = [];
-    else if (!opts.back && (!isMode(r) || !isMode(cur))) this.trail = [...this.trail.filter((x) => x !== r && x !== cur), cur].slice(-10);
     this.popover = null;
     this.contextMenu = null;
     if (isMode(r)) {
@@ -147,10 +138,9 @@ class Shell {
     return true;
   }
 
-  /** Done / Close: back to where the operator came from. */
+  /** A page's Done: the Show page, whichever pages were opened before. */
   close(force = false) {
-    const back = this.from;
-    if (this.go(back === this.route ? "show" : back, { force, back: true })) this.trail = this.trail.slice(0, -1);
+    this.go("show", { force });
   }
 
   /** The Screens page settled its changes (applied or discarded): go where the operator was going. */
@@ -199,7 +189,6 @@ class Shell {
     this.pending = null;
     this.page = "show";
     this.mode = "show";
-    this.trail = [];
     // Nothing of the old connection stays open: an open popover (the connection pill's, whose
     // "Switch server" disconnects), menu or page edit would block the show keys after the next
     // connect.

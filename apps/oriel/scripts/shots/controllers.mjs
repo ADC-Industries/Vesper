@@ -54,7 +54,7 @@ export default async function ({ page, stub, settle, shot, step, shotOf }) {
     await settle(300);
     await page.getByTestId("controllers-web").waitFor({ timeout: 5000 });
     await shot("settings-controllers-web");
-    await page.getByRole("toolbar", { name: "Settings" }).getByRole("button", { name: "Close" }).click();
+    await page.getByRole("toolbar", { name: "Settings" }).getByRole("button", { name: "Done" }).click();
     await settle(200);
   });
 

@@ -100,6 +100,8 @@
     inset: 0 -3px 0 -2px;
   }
   .row {
+    /* (All of it in a flex row too, where it would have no width.) */
+    width: 100%;
     height: 1px;
     cursor: row-resize;
   }

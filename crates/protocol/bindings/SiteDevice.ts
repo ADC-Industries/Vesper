@@ -39,7 +39,8 @@ problems: Array<DeviceProblem>,
 /**
  * How much is wrong on it, for a Vesper server of the site (the list itself:
  * `GET …/{fingerprint}/faults`): this server's own now, another's up to about half a
- * minute old. Absent: another kind of machine, offline, or not known (yet).
+ * minute old. What somebody acknowledged isn't counted. Absent: another kind of machine,
+ * offline, or not known (yet).
  */
 faults?: FaultCounts, 
 /**

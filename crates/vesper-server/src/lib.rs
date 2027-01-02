@@ -101,6 +101,7 @@
 #![recursion_limit = "256"]
 
 pub mod actor;
+pub mod alerts;
 pub mod api;
 pub mod audio_inputs;
 pub mod ccli;
@@ -454,6 +455,8 @@ pub struct Shared {
     pub services: services::Services,
     /// What is wrong on the site's other servers, as they said last (see [`faults`]).
     pub other_faults: faults::Others,
+    /// Which acknowledged alerts seem to be over (see [`alerts`]).
+    pub alerts: alerts::Watch,
 }
 
 impl Shared {
@@ -469,8 +472,8 @@ impl Shared {
         self.auth.classify(&self.site, ip, token)
     }
 
-    /// The rolling pairing code this server shows (in its log, `GET
-    /// /api/v1/site/pairing-code`): its own, with the role it gives, or at a machine of another
+    /// The rolling pairing code this server shows (`GET
+    /// /api/v1/site/pairing-code`, never its log): its own, with the role it gives, or at a machine of another
     /// server's site (a relay) the one the site's Site Manager gave it (`None` until it has).
     pub fn pairing_code(&self) -> Option<protocol::SitePairingCode> {
         if self.site.relays_pairings() {
@@ -997,8 +1000,7 @@ impl RunningServer {
         done
     }
 
-    /// The current pairing code (what the server log shows; empty at a relay that has no code
-    /// from its site yet).
+    /// The current pairing code (empty at a relay that has no code from its site yet).
     pub fn pairing_code(&self) -> String {
         self.shared
             .pairing_code()
@@ -1266,6 +1268,7 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         )),
         services: services::Services::new(&config.data_dir, config.starter.clone()),
         other_faults: faults::Others::default(),
+        alerts: alerts::Watch::default(),
         events,
         recent_notices: Mutex::new(VecDeque::new()),
         announced: Mutex::new(Default::default()),
@@ -1623,11 +1626,13 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         .mirror
         .start(&shared.codex_server(), Arc::new(mirror_show));
     // At a relay (a machine of another server's site) the site's code is shown, not this
-    // server's own (logged once the site gives it).
+    // server's own. No code is ever logged: who may read the log may not pair.
     shared
         .auth
         .set_local_code_shown(!shared.site.relays_pairings());
-    shared.auth.log_pairing_code();
+    tracing::info!(
+        "pairing code: shown in Vesper Site Manager, or on this machine with `vesper-launcher site create`"
+    );
     // Each new rolling code is told (`siteChanged pairingCodes`): the screens showing it
     // refetch.
     let site = std::sync::Arc::downgrade(&shared.site);
@@ -1818,6 +1823,9 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
         }
     });
 
+    // Acknowledged alerts that are over show again the next time.
+    tokio::spawn(alerts::run(shared.clone(), stx.subscribe()));
+
     // The media library in the cloud.
     tokio::spawn(codex::cloud_library::run(
         shared.codex_server(),
@@ -1874,7 +1882,7 @@ pub async fn start(config: ServerConfig) -> anyhow::Result<RunningServer> {
             .await
     });
 
-    // Rotate the pairing code on schedule so the log always shows a valid one.
+    // Rotate the pairing code on schedule, so the one shown is always valid.
     let sh = shared.clone();
     let mut stop = stx.subscribe();
     tokio::spawn(async move {

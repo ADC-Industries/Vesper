@@ -142,6 +142,17 @@ export function timerTone(state: TimerRunState | undefined, seconds: number | un
   return isRunning(state) ? "run" : "idle";
 }
 
+/** How much of its time a timer has left (a countdown: 1 full, 0 empty) or has counted (an elapsed
+ *  timer with a stop time), for its bar; over time: full. Null when it has no length to measure. */
+export function timerProgress(kind: TimerKind | undefined, seconds: number | undefined): number | null {
+  const k = kind ?? { type: "countdown" };
+  const unit = (v: number) => Math.max(0, Math.min(1, v));
+  if (seconds === undefined) return null;
+  if (k.type === "countdown") return seconds < 0 ? 1 : k.seconds ? unit(seconds / k.seconds) : null;
+  if (k.type === "elapsed" && k.end != null && k.end > (k.start ?? 0)) return unit((seconds - (k.start ?? 0)) / (k.end - (k.start ?? 0)));
+  return null;
+}
+
 /** The warning field ("Turn amber with this many minutes left"): minutes as typed (decimals
  *  allowed) → seconds; empty → `null` (no warning); anything else → `undefined` (invalid). */
 export function warningFrom(input: string): number | null | undefined {

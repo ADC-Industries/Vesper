@@ -74,7 +74,7 @@ src/
     shortcuts.ts               THE shortcut table (dispatcher, menu labels, "?" dialog)
     keyboard.ts                key matching (physical keys, AltGr, text fields, desktop-only keys)
     menu.ts                    menu model and keyboard navigation (incl. two panes)
-    pages.ts                   the page registry: routes, hash, capabilities, Done / Close
+    pages.ts                   the page registry: routes, hash, capabilities
   lib/pages/                   one folder per page
     show/                      ShowPage (columns, slide area, media bin, right column, status bar):
                                the left column (sources and the playlist tree over their contents),
@@ -102,7 +102,7 @@ src/
     settings/                  the Settings page (SettingsPage: General, Audio, Network & IDN,
                                Keyboard, About); prefsBackup.ts (what is backed up, the watcher
                                and its debounce, restore merge; unit tested)
-    PageFrame.svelte           a page's toolbar row (name, controls, Done / Close) and content
+    PageFrame.svelte           a page's toolbar row (name, controls, Done) and content
   lib/components/              shared dialogs: connect screen, prompts, context menu, About,
                                Diagnostics, conflicts, the logo
 scripts/shots.mjs              screenshots of every screen against the stub server (all pages side by
@@ -142,8 +142,8 @@ packages/client/               @vesper/client: rest.ts (typed REST client over /
   later features are disabled with "coming later".
 - **Routing**: `shell.page` (show, bible, library, stage, timers, screens, signage, site, settings) plus `shell.mode`
   (show, edit, reflow), mirrored in the URL hash (`#/library`, `#/edit`), so browser Back works and
-  a page can be bookmarked. `shell.go(route)` navigates; Done / Close (`shell.close()`) go back the
-  way the operator came. Leaving the Screens page with unsaved changes asks first. Pages a server
+  a page can be bookmarked. `shell.go(route)` navigates; Done (`shell.close()`) goes to
+  the Show page. Leaving the Screens page with unsaved changes asks first. Pages a server
   can't show are disabled with the reason (Library needs `codex`, Screens `screenConfig`,
   Signage `signage`, Site `site`). Esc closes menus and dialogs but never leaves a page.
 - **Connection**: a red banner while the server can't be reached ("Slides and edits wait until the
@@ -414,7 +414,7 @@ the admin password or a sign-in, and a line under the header says when the site 
 - **Settings page** (Ctrl+,; the Oriel menu's Settings pane; `#/settings`): a page like the
   others (registered in `pages.ts`, not a header button: the Oriel menu's button is lit while it
   is open) with General, Audio, Network & IDN, Keyboard (read-only, from the shortcut table),
-  Bible (disabled until G11) and About; Close (or browser Back) goes back, Esc stays.
+  Bible (disabled until G11) and About; Done goes to the Show page (browser Back goes back), Esc stays.
 - **Oriel's preferences backup:** the preferences in `prefsBackup.ts`'s list (panel sizes, views,
   bins, presets) are compared every 2 s and saved to `PUT /codex/backups/oriel` 4 s after the last
   change (and once per connection; the server answers "unchanged"). Settings ▸ General offers

@@ -537,6 +537,7 @@ impl Site {
         }
         // Its machine on the link (enrolled at its Launcher's pairing) goes with it.
         self.revoke_pc_link(id);
+        self.forget_alerts_of(id);
         tracing::info!(pc = %pc.name, id, by = %actor.client, "PC removed: its keys are revoked");
         self.changed([
             SitePart::Pcs,

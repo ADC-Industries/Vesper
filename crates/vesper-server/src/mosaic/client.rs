@@ -32,7 +32,7 @@
 //! Blocking: call from `spawn_blocking`.
 
 use crate::site::Site;
-use crate::site::remote::{MachineAsk, MachineAskError};
+use crate::site::remote::{DisplayAsk, MachineAsk, MachineAskError};
 use idn_web::httpc;
 use model::DisplayMode;
 use protocol::mosaic_box::{self, BoxCapability, BoxInfo, BoxMediaList, BoxSettings};
@@ -646,6 +646,174 @@ impl BoxApi for VesperClient<'_> {
     }
 }
 
+/// The engine IDN's display service takes site tokens for.
+pub const DISPLAY_ENGINE: &str = "display";
+
+/// A display of the site with no Vesper Mosaic and no Launcher on it: an Android display, whose
+/// app has IDN's display library. It is driven through the site over its own link, by IDN's
+/// display service API ([`super::Nodes::ask_display`]), and takes a source, `identify` and
+/// `test_pattern`, and gives a thumbnail.
+pub struct DisplayClient<'a> {
+    pub nodes: &'a dyn super::Nodes,
+    pub site: &'a Site,
+    /// Its fingerprint.
+    pub machine: &'a str,
+    /// A site token for it ([`DISPLAY_ENGINE`]).
+    pub token: String,
+}
+
+/// Why a display didn't do what was asked.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DisplayError {
+    /// It offers no display API: not a display.
+    NoService,
+    /// It refused the token: a new one is needed.
+    TokenRefused(String),
+    Failed(String),
+}
+
+impl From<DisplayError> for String {
+    fn from(e: DisplayError) -> String {
+        match e {
+            DisplayError::NoService => "it doesn't offer its display on the site's link".into(),
+            DisplayError::TokenRefused(e) | DisplayError::Failed(e) => e,
+        }
+    }
+}
+
+impl DisplayClient<'_> {
+    /// One request under `/api/v1/`; an answer that isn't a success is an error.
+    fn call(
+        &self,
+        method: &str,
+        cmd: &str,
+        query: &str,
+        body: &[u8],
+    ) -> Result<Vec<u8>, DisplayError> {
+        let (status, answer) = self
+            .nodes
+            .ask_display(
+                self.site,
+                self.machine,
+                DisplayAsk {
+                    method,
+                    path: &format!("/api/v1/{cmd}"),
+                    query,
+                    token: &self.token,
+                    body,
+                    within: CALL_WITHIN,
+                },
+            )
+            .map_err(|e| match e {
+                MachineAskError::NoService => DisplayError::NoService,
+                e => DisplayError::Failed(e.to_string()),
+            })?;
+        match status {
+            200..=299 => Ok(answer),
+            401 => Err(DisplayError::TokenRefused(refused(status, &answer))),
+            _ => Err(DisplayError::Failed(refused(status, &answer))),
+        }
+    }
+
+    /// Its screens (`GET state`), those there now.
+    pub fn screens(&self) -> Result<Vec<ScreenState>, DisplayError> {
+        let body = self.call("GET", "state", "", &[])?;
+        let state: Value = serde_json::from_slice(&body)
+            .map_err(|e| DisplayError::Failed(format!("the display's state: {e}")))?;
+        let screens = state["screens"]
+            .as_array()
+            .ok_or_else(|| DisplayError::Failed("the display's state has no screens".into()))?;
+        Ok(screens.iter().filter_map(display_screen).collect())
+    }
+}
+
+impl BoxApi for DisplayClient<'_> {
+    fn state(&self) -> Result<BoxState, ReadError> {
+        match self.screens() {
+            Ok(screens) => Ok(BoxState {
+                screens,
+                ..Default::default()
+            }),
+            Err(e) => Err(ReadError {
+                token_refused: matches!(e, DisplayError::TokenRefused(_)),
+                not_on_link: false,
+                message: e.into(),
+            }),
+        }
+    }
+
+    fn post(&self, cmd: &str, body: &Value) -> Result<(), String> {
+        if !matches!(cmd, "feed" | "identify" | "test_pattern") {
+            return Err(format!("this display has no {cmd}"));
+        }
+        // A test pattern is put up on one screen at a time.
+        if cmd == "test_pattern" && body["screen"] == "all" {
+            for s in self.screens()? {
+                let mut one = body.clone();
+                one["screen"] = s.number.into();
+                self.post(cmd, &one)?;
+            }
+            return Ok(());
+        }
+        let bytes = serde_json::to_vec(body).map_err(text)?;
+        self.call("POST", cmd, "", &bytes)?;
+        Ok(())
+    }
+
+    fn feed(&self, number: u32, source: &str) -> Result<(), String> {
+        self.post("feed", &json!({"screen": number, "source": source}))
+    }
+
+    fn thumbnail(&self, number: u32, width: u32) -> Result<Option<Vec<u8>>, String> {
+        let query = format!("screen={number}&width={}", width.clamp(16, 1920));
+        Ok(Some(self.call("GET", "thumbnail", &query, &[])?))
+    }
+}
+
+/// A screen of a display's state (IDN's display service) in Mosaic's terms. `None`: one that
+/// isn't there now (it has no number).
+fn display_screen(v: &Value) -> Option<ScreenState> {
+    let count = |k: &str| v[k].as_u64().and_then(|n| u32::try_from(n).ok());
+    let said = |k: &str| v[k].as_str().unwrap_or_default().trim();
+    let number = count("number")?;
+    let reason = v["status"]["reason"].as_str().unwrap_or_default().trim();
+    let (status, why) = match v["status"]["state"].as_str() {
+        Some("idle") => (MosaicScreenStatus::Idle, ""),
+        Some("connecting") => (MosaicScreenStatus::Connecting, reason),
+        Some("playing") => (MosaicScreenStatus::Showing, ""),
+        Some("hidden") => (
+            MosaicScreenStatus::Error,
+            "another app is in front of it on the display: its picture isn't seen",
+        ),
+        Some("lost") => (MosaicScreenStatus::Lost, reason),
+        Some("fallback") => (MosaicScreenStatus::Fallback, reason),
+        _ => (MosaicScreenStatus::Unknown, reason),
+    };
+    Some(ScreenState {
+        number,
+        name: [said("label"), said("name")]
+            .into_iter()
+            .find(|n| !n.is_empty())
+            .unwrap_or_default()
+            .to_string(),
+        width: count("width"),
+        height: count("height"),
+        feed: said("feed").to_string(),
+        status,
+        problem: [said("error"), why]
+            .into_iter()
+            .find(|p| !p.is_empty())
+            .map(str::to_string),
+        test_pattern: v["test_pattern"].as_bool().unwrap_or_default(),
+        settings: None,
+        sync: None,
+        connected: v["connected"].as_bool(),
+        modes: Vec::new(),
+        current_mode: None,
+        power: None,
+    })
+}
+
 /// "Update this box" for what a Vesper box can't do (`missing`: what was left out).
 pub fn update_needed(info: Option<&BoxInfo>, missing: &[&str]) -> Option<String> {
     if missing.is_empty() {
@@ -1108,6 +1276,39 @@ pub fn check_settings(s: &MosaicScreenSettings) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A display's state (IDN's display service) in Mosaic's terms.
+    #[test]
+    fn a_displays_screen_is_read() {
+        let tv = json!({
+            "id": "HDMI-A-1", "name": "HDMI", "label": "", "number": 1,
+            "width": 3840, "height": 2160, "feed": "BOOTH (Program)", "test_pattern": false,
+            "error": null, "connected": true,
+            "status": {"state": "playing", "showing": "BOOTH (Program)"},
+        });
+        let s = display_screen(&tv).unwrap();
+        assert_eq!((s.number, s.name.as_str()), (1, "HDMI"));
+        assert_eq!((s.width, s.height), (Some(3840), Some(2160)));
+        assert_eq!(s.feed, "BOOTH (Program)");
+        assert_eq!(s.status, MosaicScreenStatus::Showing);
+        assert_eq!((s.problem, s.connected), (None, Some(true)));
+
+        let with = |k: &str, v: Value| {
+            let mut t = tv.clone();
+            t[k] = v;
+            display_screen(&t)
+        };
+        assert_eq!(with("label", json!("Nursery")).unwrap().name, "Nursery");
+        let lost = with("status", json!({"state": "lost", "reason": "no pictures"})).unwrap();
+        assert_eq!(lost.status, MosaicScreenStatus::Lost);
+        assert_eq!(lost.problem.as_deref(), Some("no pictures"));
+        // Another app over ours: said, not "showing".
+        let hidden = with("status", json!({"state": "hidden"})).unwrap();
+        assert_eq!(hidden.status, MosaicScreenStatus::Error);
+        assert!(hidden.problem.is_some_and(|p| p.contains("another app")));
+        // A screen that isn't there now has no number.
+        assert!(with("number", Value::Null).is_none());
+    }
 
     #[test]
     fn base_urls() {

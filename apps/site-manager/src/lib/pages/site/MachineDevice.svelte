@@ -9,7 +9,7 @@
   import { errorText } from "@vesper/client";
   import { machineLines, productName } from "@vesper/client/site";
   import { useSite } from "../../site/host";
-  import { canRestartService, connectionText, deviceKindLine, formatWhen, idnCompatBadge, linkLine, relayToggle, serviceState, slowText, testLine } from "./logic";
+  import { canRestartService, connectionText, deviceKindLine, formatWhen, idnCompatBadge, isSiteDisplay, linkLine, relayToggle, serviceState, slowText, testLine } from "./logic";
   import DisplayUpkeep from "../../displays/DisplayUpkeep.svelte";
   import { boxSummary } from "../../displays/displays";
   import DeviceLogs from "./DeviceLogs.svelte";
@@ -39,6 +39,9 @@
   let canTest = $derived(!!sitePage.status?.you && sitePage.status.you.role !== "viewer");
   let services = $derived<DeviceService[]>(d.services ?? []);
   let facts = $derived(d.machine ? machineLines(d.machine, { online: d.health !== "offline" && d.health !== "removed", nodeStartedAt: d.nodeStartedAt }) : []);
+  // An Android display: its name is shown through the site's link, once it is on it; there is no
+  // IDN Node to restart or to ask for logs.
+  let android = $derived(isSiteDisplay(d));
   const toggle = (what: typeof open) => (open = open === what ? "" : what);
 
   // Read again every 2 s while its link is tested.
@@ -62,7 +65,8 @@
     }
   }
   async function identify() {
-    if (!(await sitePage.act(`Identifying ${d.name}`, (s) => s.identify(d.fingerprint, { seconds: 10 })))) return;
+    const ok = android ? displays.identify(d.fingerprint, d.name) : sitePage.act(`Identifying ${d.name}`, (s) => s.identify(d.fingerprint, { seconds: 10 }));
+    if (!(await ok)) return;
     identifying = true;
     setTimeout(() => (identifying = false), 10_000);
   }
@@ -95,7 +99,9 @@
         >{/if}</span
     >
     <span class="st-grow"></span>
-    {#if d.node}
+    {#if android}
+      <Button size="sm" onclick={identify} disabled={off || !box?.viaSite} title={box?.viaSite ? undefined : "This display can't be reached from here yet: it isn't on the site's link."}>{identifying ? "Identifying…" : "Identify"}</Button>
+    {:else if d.node}
       <Button size="sm" onclick={identify} disabled={off}>{identifying ? "Identifying…" : "Identify"}</Button>
       {#if !server}<Button size="sm" onclick={restart} disabled={off} aria-expanded={services.length ? open === "restart" : undefined}>Restart</Button>{/if}
       <Button size="sm" onclick={() => toggle("logs")} aria-expanded={open === "logs"}>Logs</Button>

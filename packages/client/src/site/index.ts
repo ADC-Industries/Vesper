@@ -3,6 +3,7 @@
 // site, the Codex's collections and backups and the updates, a machine's Launcher, and their
 // words. Vesper Site Manager's pages, Oriel and the Launcher's window use it.
 
+export * from "./alerts";
 export * from "./codexBackups";
 export * from "./codexBox";
 export * from "./codexCollections";

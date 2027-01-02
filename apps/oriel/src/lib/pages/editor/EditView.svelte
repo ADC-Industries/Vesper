@@ -176,7 +176,4 @@
     min-width: 0;
     min-height: 0;
   }
-  .vs :global(.splitter) {
-    height: 100%;
-  }
 </style>

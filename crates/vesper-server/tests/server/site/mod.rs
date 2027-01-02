@@ -30,10 +30,12 @@
 //! stream class each of a PC's proxied connections is opened in: [`link_classes`]. Cloud backup
 //! (the Site Manager's, through Vesper's admin-only layer; a folder remote): [`cloud_backup`]. The media library kept in the
 //! cloud: [`cloud_library`]. The site's identity on the network video that is sent and received:
-//! [`site_video`].
+//! [`site_video`]. Alerts an admin acknowledged: [`alerts`].
 
 mod access;
 mod admin_status;
+mod alerts;
+mod android_display;
 mod bugrun3_w1;
 mod cloud_backup;
 mod cloud_library;

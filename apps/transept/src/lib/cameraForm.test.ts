@@ -169,6 +169,7 @@ describe("server fields and words", () => {
     expect(sourceChoices(list).map((c) => c.name)).toEqual(["ALPHA (Cam)", "ZED (Cam)", "192.0.2.9:5961"]);
     expect(sourceChoices(list)[0]!.detail).toBe("192.0.2.5:5961 · 1920×1080");
     expect(sourceChoices(list)[2]!.detail).toBe("not on the network now");
+    expect(sourceChoices([src("CAM (1)", { idn: false, outside: true })])[0]!.detail).toBe("not in the site, not encrypted");
     expect(sourceChoices(list, "zed").map((c) => c.name)).toEqual(["ZED (Cam)"]);
     expect(sourceChoices(list, "192.0.2.5").map((c) => c.name)).toEqual(["ALPHA (Cam)"]);
   });

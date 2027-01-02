@@ -731,6 +731,50 @@ pub struct MachineAsk<'a> {
     pub within: Duration,
 }
 
+/// The link service a display of the site with IDN's display library offers its API on (the
+/// one IDN's `ANY /api/machines/{fp}/display/…` forwards to).
+pub const DISPLAY_SERVICE: &str = "display.api";
+
+/// One request to a display's API ([`Site::ask_display`]).
+#[derive(Clone, Copy, Debug)]
+pub struct DisplayAsk<'a> {
+    /// `GET` or `POST`.
+    pub method: &'a str,
+    /// Its path (`/api/v1/state`).
+    pub path: &'a str,
+    /// Its query, without the `?` (empty: none).
+    pub query: &'a str,
+    /// A site token for that display (IDN's audience `display`).
+    pub token: &'a str,
+    /// Its JSON body (empty: none).
+    pub body: &'a [u8],
+    /// The whole exchange within this.
+    pub within: Duration,
+}
+
+impl DisplayAsk<'_> {
+    /// As IDN's link carries it: header names in lower case, the token as the bearer, and on a
+    /// change the header the display service takes one with.
+    fn head(&self) -> idn_link::http::RequestHead {
+        let mut headers: Vec<(String, String)> =
+            vec![("authorization".into(), format!("Bearer {}", self.token))];
+        if self.method != "GET" {
+            headers.push(("content-type".into(), "application/json".into()));
+            headers.push((
+                idn_web::guard::DISPLAY.header.to_ascii_lowercase(),
+                "1".into(),
+            ));
+        }
+        idn_link::http::RequestHead {
+            method: self.method.into(),
+            path: self.path.into(),
+            query: self.query.into(),
+            headers,
+            peer: String::new(),
+        }
+    }
+}
+
 /// Runs one of the link's async calls from blocking code (a thread of its own, so it works
 /// from a runtime's blocking thread and from a plain thread alike).
 pub(crate) fn block_on_link<T: Send>(
@@ -1188,28 +1232,12 @@ impl Site {
             max,
             within,
         } = ask;
-        // A stop of the Site Manager ends the call at once (it holds the running one).
-        let stops = self.stops.0.load(Ordering::SeqCst);
-        let h = self.handle().ok_or(MachineAskError::NoLink)?;
-        let link = h.link().ok_or(MachineAskError::NoLink)?;
-        let on = Self::link_machine_of(link, fp)?;
-        let opened = AtomicBool::new(false);
-        let r = block_on_link(async {
-            let stopped = self.stops.1.notified();
-            tokio::pin!(stopped);
-            stopped.as_mut().enable();
-            let stopping = || {
-                std::io::Error::new(
-                    std::io::ErrorKind::ConnectionAborted,
-                    "the site's link is stopping",
-                )
-            };
-            if self.stops.0.load(Ordering::SeqCst) != stops {
-                return Err(stopping());
-            }
-            let exchange = async {
-                let mut s = Box::pin(link.open_stream(&on, service, class).await?);
-                opened.store(true, Ordering::Relaxed);
+        self.on_stream(
+            |link| Self::link_machine_of(link, fp),
+            service,
+            class,
+            within,
+            |mut s| async move {
                 s.write_all(request).await?;
                 s.flush().await?;
                 let mut raw = Vec::new();
@@ -1231,6 +1259,79 @@ impl Site {
                     }
                 }
                 Ok(raw)
+            },
+        )
+    }
+
+    /// One request to the display API of device `fp`, a display of the site with IDN's
+    /// display library (an Android display), over its own link ([`DISPLAY_SERVICE`], IDN's
+    /// `idn_link::http`): its answer's status and body. Only the link machine with that very
+    /// fingerprint (the library has one key for both); it isn't tagged as a machine of the
+    /// site's here, so asking gives it nothing. Blocking, as [`Site::ask_machine`].
+    pub fn ask_display(
+        &self,
+        fp: &str,
+        ask: DisplayAsk<'_>,
+    ) -> Result<(u16, Vec<u8>), MachineAskError> {
+        let head = ask.head();
+        self.on_stream(
+            |link| {
+                let machines = link.machines().map_err(MachineAskError::Failed)?;
+                let m = machines
+                    .iter()
+                    .find(|m| m.fingerprint == fp && !m.revoked && !m.left)
+                    .ok_or(MachineAskError::NotOnLink)?;
+                if m.online.is_none() {
+                    return Err(MachineAskError::NotConnected);
+                }
+                Ok(m.fingerprint.clone())
+            },
+            DISPLAY_SERVICE,
+            idn_link::stream::Class::Normal,
+            ask.within,
+            |mut s| async move {
+                let (answer, body) = idn_link::http::ask(&mut s, &head, ask.body).await?;
+                Ok((answer.status, body))
+            },
+        )
+    }
+
+    /// Opens link service `service` of the link machine `find` names and runs `talk` on the
+    /// stream, all within `within`. Blocking.
+    fn on_stream<T: Send, F>(
+        &self,
+        find: impl FnOnce(&link_server::SiteManager) -> Result<String, MachineAskError>,
+        service: &str,
+        class: idn_link::stream::Class,
+        within: Duration,
+        talk: impl FnOnce(std::pin::Pin<Box<idn_link::stream::LinkStream>>) -> F + Send,
+    ) -> Result<T, MachineAskError>
+    where
+        F: std::future::Future<Output = std::io::Result<T>> + Send,
+    {
+        // A stop of the Site Manager ends the call at once (it holds the running one).
+        let stops = self.stops.0.load(Ordering::SeqCst);
+        let h = self.handle().ok_or(MachineAskError::NoLink)?;
+        let link = h.link().ok_or(MachineAskError::NoLink)?;
+        let on = find(link)?;
+        let opened = AtomicBool::new(false);
+        let r = block_on_link(async {
+            let stopped = self.stops.1.notified();
+            tokio::pin!(stopped);
+            stopped.as_mut().enable();
+            let stopping = || {
+                std::io::Error::new(
+                    std::io::ErrorKind::ConnectionAborted,
+                    "the site's link is stopping",
+                )
+            };
+            if self.stops.0.load(Ordering::SeqCst) != stops {
+                return Err(stopping());
+            }
+            let exchange = async {
+                let s = Box::pin(link.open_stream(&on, service, class).await?);
+                opened.store(true, Ordering::Relaxed);
+                talk(s).await
             };
             tokio::select! {
                 r = tokio::time::timeout(within, exchange) => r.unwrap_or_else(|_| {
@@ -1600,6 +1701,33 @@ impl Site {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A request to a display carries its token, and a change the header the display service
+    /// takes one with; header names in lower case, as IDN's link has them.
+    #[test]
+    fn a_displays_request_has_its_token_and_a_changes_header() {
+        let ask = |method| DisplayAsk {
+            method,
+            path: "/api/v1/state",
+            query: "",
+            token: "a-token",
+            body: &[],
+            within: Duration::from_secs(1),
+        };
+        let has = |h: &idn_link::http::RequestHead, k: &str, v: &str| {
+            h.headers.iter().any(|(n, x)| n == k && x == v)
+        };
+        let get = ask("GET").head();
+        assert_eq!(
+            (get.method.as_str(), get.path.as_str()),
+            ("GET", "/api/v1/state")
+        );
+        assert!(has(&get, "authorization", "Bearer a-token"));
+        assert!(!has(&get, "x-idn-display", "1"));
+        let post = ask("POST").head();
+        assert!(has(&post, "authorization", "Bearer a-token"));
+        assert!(has(&post, "x-idn-display", "1"));
+    }
 
     fn link_machine(fp: &str, tags: &[(&str, &str)], seen_ago: Duration) -> link_server::Machine {
         let at = now_ms() - seen_ago.as_millis() as i64;

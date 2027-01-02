@@ -7,6 +7,7 @@ import type { OutputTransport } from "./OutputTransport";
 import type { Rect } from "./Rect";
 import type { Resolution } from "./Resolution";
 import type { ScreenId } from "./ScreenId";
+import type { VideoFormat } from "./VideoFormat";
 
 /**
  * An output binding with its revision: `GET /api/v1/outputs` (array), `GET`, `POST`, `PUT
@@ -84,4 +85,8 @@ tile?: number,
  * (IDN's display rule: one sender per group). Only IDN outputs; at most
  * [`STEP_GROUP_MAX`] bytes. The group runs at its first output's frame rate.
  */
-stepGroup?: string, };
+stepGroup?: string, 
+/**
+ * The video format an IDN output's receivers get.
+ */
+videoFormat?: VideoFormat, };

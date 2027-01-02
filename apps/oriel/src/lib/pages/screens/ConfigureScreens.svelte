@@ -75,6 +75,8 @@
     setDisplayMode,
     setOutputMode,
     setOutputTarget,
+    setVideoFormat,
+    videoFormat,
     setSourceName,
     setTransportKind,
     withRole,
@@ -86,6 +88,7 @@
     validateOutputs,
     validateScreen,
     OUTPUT_TARGETS,
+    VIDEO_FORMATS,
     outputTarget,
     fillKeyHint,
     keyOutputFor,
@@ -575,6 +578,9 @@
     else o.deleted = true;
     delete errors.outputs[o.key];
   }
+
+  /** What the server says about the chosen video format: a display that can't play it. */
+  const videoNote = (o: DraftOutput) => (o.base ? liveSel?.outputs.find((x) => x.binding === o.base!.id)?.videoNote : undefined);
 
   function outputStatus(o: DraftOutput): { text: string; title: string; cls: string } {
     if (!o.base) return { text: "New: not applied yet", title: "Press Apply to create this output.", cls: "pending" };
@@ -1356,6 +1362,12 @@
                               }}
                             />
                           </label>
+                          <label><span>Video format:</span>
+                            <select data-testid="video-format" value={videoFormat(o.doc)} title={VIDEO_FORMATS.find((f) => f.value === videoFormat(o.doc))?.hint} onchange={(e) => (o.doc = setVideoFormat(o.doc, e.currentTarget.value))}>
+                              {#each VIDEO_FORMATS as f (f.value)}<option value={f.value} title={f.hint}>{f.label}</option>{/each}
+                            </select>
+                          </label>
+                          {#if videoNote(o)}<div class="fkhint" data-testid="video-note">{videoNote(o)}</div>{/if}
                           <label><span>Keep in step:</span>
                             <input
                               data-testid="output-step-group"

@@ -53,7 +53,7 @@ export default async function ({ page, settle, shot, step, esc }) {
     });
   } finally {
     streamingStub.reset();
-    const close = page.getByRole("toolbar", { name: "Settings" }).getByRole("button", { name: "Close" });
+    const close = page.getByRole("toolbar", { name: "Settings" }).getByRole("button", { name: "Done" });
     if (await close.count()) {
       await close.click();
       await settle(200);

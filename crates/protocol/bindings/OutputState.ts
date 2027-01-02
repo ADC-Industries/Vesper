@@ -76,4 +76,9 @@ audioMuted: boolean,
  * The "Keep in step" group whose sender sends it (its binding's `stepGroup`; absent:
  * none, or it isn't running).
  */
-stepGroup?: string, };
+stepGroup?: string, 
+/**
+ * A display that gets another video format than the one chosen for the output
+ * (its binding's `videoFormat`), or a format this computer can't encode: for the operator.
+ */
+videoNote?: string, };

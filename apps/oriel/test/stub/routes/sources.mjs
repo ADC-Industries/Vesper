@@ -9,7 +9,7 @@
 const SOURCES = [
   { name: "BOOTH-PC (Cam 1 Wide)", address: "192.0.2.21:5961", idn: true, listed: true, size: [1920, 1080], hue: 205 },
   { name: "BOOTH-PC (Cam 2 Pulpit)", address: "192.0.2.21:5962", idn: true, listed: true, size: [1920, 1080], hue: 28 },
-  { name: "LOBBY-PC (Lobby cam)", address: "192.0.2.34:5961", idn: false, listed: true, size: [1280, 720], hue: 140, lost: true },
+  { name: "LOBBY-PC (Lobby cam)", address: "192.0.2.34:5961", idn: false, outside: true, listed: true, size: [1280, 720], hue: 140, lost: true },
   { name: "STREAM-PC (Program)", address: "192.0.2.40:5961", idn: true, listed: true, size: [1920, 1080], hue: 280 },
   // An OMT (Open Media Transport) source: named `omt:` + its OMT name, `omt: true`.
   { name: "omt:GFX-PC (Lower thirds)", omt: true, idn: false, listed: true, size: [1920, 1080], hue: 95 },

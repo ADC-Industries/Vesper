@@ -218,7 +218,7 @@ data/
                               never answered back, never in a snapshot or an export)
   machine/site-manager/       the site's IDN Site Manager (site CA key, devices, users, named API
                               keys, its audit) on the site's server; site.json + site-audit.jsonl
-                              beside it
+                              beside it; acknowledged.json: the alerts somebody acknowledged
   machine/site-member/        this server's identity as a machine of another server's site
                               (while it is in one)
   codex/                      only on the Codex box (the site's server): the site's Codex

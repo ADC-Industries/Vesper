@@ -1,9 +1,10 @@
 <script lang="ts">
   // Devices: every computer, server and display box of the site in one list (`machines.ts` puts
   // the site's machines, its paired PCs and the Vesper Launchers together): how it is, its
-  // programs, what it may do (its role) and Update. One button opens the rest under it (Services on
-  // a Vesper server, Details on the others): what is wrong on it (`MachineProblems`; its row counts
-  // it), a server's switches (`ServicesPanel`), its programs one by one (`MachineApps`), its
+  // programs, what it may do (its role) and Update. Details opens the rest under it:
+  // what is wrong on it (`MachineProblems`; its row counts what nobody acknowledged), its programs
+  // one by one (`MachineApps`; on a Vesper server's line Services opens its switches,
+  // `ServicesPanel`), its
   // own report with Identify, Restart, Logs and its link (`MachineDevice`), Rename and Remove.
   // The site's phones are rows of the list too, with a panel of their own (`PhoneDevice`).
   // Above the list: who is waiting to
@@ -13,14 +14,14 @@
   import type { PcRole, SiteDevice } from "$protocol";
   import { onDestroy, onMount, tick } from "svelte";
   import { Button, Segmented, StatusDot } from "@vesper/ui";
-  import { updateFor } from "@vesper/client/site";
+  import { launcherAlerts, updateFor } from "@vesper/client/site";
   import { useSite } from "../../site/host";
   import AddressForm from "../../displays/AddressForm.svelte";
   import { notReached } from "../../displays/displays";
   import { PC_ROLE_NAME, displayOnly, pcApps, removePcText } from "./access";
-  import { countsText, faultCounts } from "./faults";
-  import { HEALTH, formatWhen, healthText, needText } from "./logic";
-  import { groupFilters, isServer, machineGroup, machineKind, machineStatus, machines, machinesSummary, ownServer, readyUpdates, type Group, type Machine } from "./machines";
+  import { countsText, machineCounts } from "./faults";
+  import { HEALTH, formatWhen, healthText, isSiteDisplay, needText } from "./logic";
+  import { SERVER_PRODUCT, groupFilters, isServer, machineGroup, machineKind, machineStatus, machines, machinesSummary, ownServer, readyUpdates, type Group, type Machine } from "./machines";
   import AddDevice from "./AddDevice.svelte";
   import MachineApps from "./MachineApps.svelte";
   import MachineDevice from "./MachineDevice.svelte";
@@ -49,6 +50,7 @@
     if (site.showServices) {
       site.showServices = false;
       open = OWN;
+      servicesOpen = true;
       void tick().then(() => document.querySelector('[data-testid="services-panel"]')?.scrollIntoView({ block: "center" }));
     }
     const shown = list.find((m) => m.key === site.showDevice);
@@ -78,12 +80,17 @@
   const keyOf = (m: Machine) => (m === ownRow ? OWN : m.key);
   /** The filter above the list; one whose last machine left is All again. */
   let picked = $state<Group | "all">("all");
-  let filters = $derived(groupFilters(list, ownRow, now));
+  let filters = $derived(groupFilters(list, ownRow, now, site.acked));
   let group = $derived(filters.some((f) => f.value === picked) ? picked : "all");
   let rows = $derived(group === "all" ? list : list.filter((m) => machineGroup(m, m === ownRow || isServer(m)) === group));
   /** The row whose panel is open. */
   let open = $state<string | null>(null);
-  const toggle = (key: string) => (open = open === key ? null : key);
+  /** In that panel the server's services are open. */
+  let servicesOpen = $state(false);
+  function toggle(key: string) {
+    open = open === key ? null : key;
+    servicesOpen = false;
+  }
   let renaming = $state<string | null>(null);
   let draft = $state("");
 
@@ -126,7 +133,13 @@
     for (const u of readyUpdates(m.launcher)) if (!(await updates.queue(m.launcher.report.machineId, { type: "update", product: u.product, version: u.version }))) return;
   }
   async function identifyAll() {
-    for (const { device: d } of list) if (d?.node && d.health !== "offline") void site.act(`Identifying ${d.name}`, (s) => s.identify(d.fingerprint, { seconds: 10 }));
+    for (const { device: d } of list) {
+      if (!d || d.health === "offline") continue;
+      // (An Android display is asked over the site's link, when it is on it.)
+      if (isSiteDisplay(d)) {
+        if (displays.of(d.fingerprint)?.viaSite) void displays.identify(d.fingerprint, d.name);
+      } else if (d.node) void site.act(`Identifying ${d.name}`, (s) => s.identify(d.fingerprint, { seconds: 10 }));
+    }
   }
 
   interface Chip {
@@ -153,7 +166,7 @@
 
 <div class="st-head">
   <h1>Devices</h1>
-  <span class="sub" data-testid="devices-summary">{machinesSummary(list, now)}</span>
+  <span class="sub" data-testid="devices-summary">{machinesSummary(list, now, site.acked)}</span>
   <span class="st-grow"></span>
   <Button size="sm" onclick={identifyAll} disabled={!list.some((m) => m.device?.node && m.device.health !== "offline")}>Identify all</Button>
   {#if !elsewhere}<Button size="sm" variant={adding ? "secondary" : "primary"} onclick={() => (adding = !adding)} aria-expanded={adding}>{adding ? "Close" : "Add a device"}</Button>{/if}
@@ -178,7 +191,7 @@
       <div class="st-row"><Button size="sm" onclick={() => toggle(OWN)} aria-expanded={open === OWN}>Services</Button></div>
       {#if open === OWN}
         <div class="opened">
-          <MachineProblems device={null} fingerprint={ownNode} name={site.serverName ?? "This server"} server />
+          <MachineProblems device={null} fingerprint={ownNode} name={site.serverName ?? "This server"} server {canAdmin} />
           <ServicesPanel fingerprint={ownNode} name={site.serverName ?? "this server"} {canAdmin} />
         </div>
       {/if}
@@ -205,11 +218,11 @@
     <thead><tr><th class="dev">Device</th><th class="state">Status</th><th>Programs</th><th>Role</th><th aria-label="Actions"></th></tr></thead>
     <tbody>
       {#each rows as m (m.key)}
-        {@const s = machineStatus(m, now)}
+        {@const s = machineStatus(m, now, site.acked)}
         {@const ready = readyUpdates(m.launcher)}
         {@const key = keyOf(m)}
         {@const server = m === ownRow || isServer(m)}
-        {@const wrong = faultCounts(m.device)}
+        {@const wrong = machineCounts(m, site.acked)}
         <tr data-testid="site-device">
           <td>
             {#if renaming === m.key}
@@ -258,22 +271,24 @@
             {#if ready.length}
               <Button size="sm" variant="primary" onclick={() => void update(m)} title={ready.map((u) => `${u.name} ${u.version}`).join(", ")}>{ready.length === 1 ? "Update" : `Update ${ready.length} programs`}</Button>
             {/if}
-            <Button size="sm" onclick={() => toggle(key)} aria-expanded={open === key}>{server ? "Services" : "Details"}</Button>
+            <Button size="sm" onclick={() => toggle(key)} aria-expanded={open === key}>Details</Button>
           </td>
         </tr>
         {#if open === key}
           {@const fingerprint = m === ownRow ? ownNode : (m.device?.fingerprint ?? null)}
+          {@const services = server && (!!fingerprint || m === ownRow) ? { fingerprint, name: m.name } : null}
           <tr>
             <td colspan="5" class="details" data-testid="device-details">
-              {#if m.device || m === ownRow}
-                {#key fingerprint}<MachineProblems device={m.device} {fingerprint} name={m.name} {server} />{/key}
+              {#if m.device || m === ownRow || (m.launcher && (m.launcher.online || launcherAlerts(m.launcher).length))}
+                {#key fingerprint}<MachineProblems device={m.device} launcher={m.launcher} {fingerprint} name={m.name} server={!!services} {canAdmin} />{/key}
               {/if}
-              {#if server && (fingerprint || m === ownRow)}
+              {#if services && !m.launcher?.report.products.some((p) => p.product === SERVER_PRODUCT)}
+                <!-- No Launcher lists Vesper here, so there is no line to open them from. -->
                 {#key fingerprint}<ServicesPanel {fingerprint} name={m.name} {canAdmin} />{/key}
-              {:else if server}
+              {:else if server && !services}
                 <p class="st-note" data-testid="services-not-joined">{m.name} isn't connected to this site yet, so its services can't be shown here. The Vesper Launcher on that computer shows them.</p>
               {/if}
-              {#if m.launcher}<MachineApps entry={m.launcher} {canAdmin} />{/if}
+              {#if m.launcher}<MachineApps entry={m.launcher} {canAdmin} {services} bind:servicesOpen />{/if}
               {#if m.phone}{#key m.phone.id}<PhoneDevice phone={m.phone} {canAdmin} {now} />{/key}{/if}
               {#if m.device}{#key m.device.fingerprint}<MachineDevice device={m.device} {server} />{/key}{/if}
               {#if m.pc || (canAdmin && (m.device || m.phone))}<div class="st-row foot">

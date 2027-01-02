@@ -1,6 +1,6 @@
 <script lang="ts">
-  // A full-screen page: its toolbar row (name, controls, Done or Close, back to where the
-  // operator came from) over the page's content. Used by every page but Show.
+  // A full-screen page: its toolbar row (name, controls, and Done, which goes to
+  // the Show page) over the page's content. Used by every page but Show.
   import type { Snippet } from "svelte";
   import PageToolbar from "@vesper/ui/PageToolbar.svelte";
   import { shell } from "../state/shell.svelte";
@@ -15,8 +15,6 @@
   <PageToolbar
     title={def.title}
     {subtitle}
-    doneLabel={def.closeLabel}
-    doneVariant={def.closeLabel === "Done" ? "primary" : "outline"}
     ondone={() => shell.close()}
     children={controls}
   />

@@ -33,6 +33,18 @@ export interface SlotBlock {
   to: number;
   label: string;
   priority: number;
+  /** The playlist's colour. */
+  color: string;
+}
+
+/** The playlists' colours, in the order of the list (the theme's group colours: never the live
+ *  amber or the danger red). */
+const PLAYLIST_COLORS = ["#7a5bd6", "#1f9e8e", "#2f6fd0", "#b8456b", "#3b8f5f", "#8a6bb8", "#3c8aa8", "#a0577f"];
+
+/** A playlist's colour: the same in the calendar, the channels and the playlists' list. */
+export function playlistColor(id: string | undefined, playlists: readonly SignagePlaylist[]): string {
+  const i = playlists.findIndex((p) => p.id === id);
+  return i < 0 ? "#4a4e58" : PLAYLIST_COLORS[i % PLAYLIST_COLORS.length]!;
 }
 
 /** The days a slot starts on (none listed: every day). */
@@ -46,7 +58,7 @@ export function slotBlocks(slots: readonly SignageSlot[], playlists: readonly Si
   const out: SlotBlock[] = [];
   slots.forEach((s, i) => {
     for (const d of slotDays(s)) {
-      const base = { slot: i, label: name(s.playlist), priority: s.priority };
+      const base = { slot: i, label: name(s.playlist), priority: s.priority, color: playlistColor(s.playlist, playlists) };
       if (s.end > s.start) out.push({ ...base, day: d, from: s.start, to: s.end });
       else {
         out.push({ ...base, day: d, from: s.start, to: DAY_MINUTES });
@@ -134,6 +146,11 @@ export function contentLabel(c: SignageContent, n: Names): string {
 /** The kind of an item, for its badge. */
 export function contentKind(c: SignageContent): string {
   return { slide: "Slide", image: "Image", video: "Video", text: "Announcement", feed: "Feed", weather: "Weather" }[c.kind];
+}
+
+/** The colour of an item's kind, for its badge and its piece of the round. */
+export function contentColor(c: SignageContent): string {
+  return { slide: "#7a5bd6", image: "#2f6fd0", video: "#b8456b", text: "#1f9e8e", feed: "#3b8f5f", weather: "#3c8aa8" }[c.kind];
 }
 
 /** A playlist's total time in words: "2 min 30 s". */

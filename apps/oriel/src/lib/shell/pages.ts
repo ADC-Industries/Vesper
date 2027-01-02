@@ -1,5 +1,5 @@
 // The page registry: the header's page buttons, their routes in the URL hash, what each page
-// needs from the server and how its toolbar closes. Plain TypeScript, unit tested. Shared file:
+// needs from the server. Plain TypeScript, unit tested. Shared file:
 // change it only in a short commit announced to the other lanes.
 
 import type { AppActionId } from "./shortcuts";
@@ -24,8 +24,6 @@ export interface PageDef {
   capability?: string;
   /** Why it is disabled without the capability. */
   missing?: string;
-  /** Done (pages that change outputs or documents) or Close. */
-  closeLabel: "Done" | "Close";
   /** Not a header button (Settings: the Oriel menu and Ctrl+, open it). */
   menuOnly?: true;
 }
@@ -38,7 +36,6 @@ export const PAGES: PageDef[] = [
     action: "pageBible",
     capability: "scripture",
     missing: "This server has no Bible yet (update the server)",
-    closeLabel: "Close",
   },
   {
     id: "library",
@@ -47,9 +44,8 @@ export const PAGES: PageDef[] = [
     action: "pageLibrary",
     capability: "codex",
     missing: "This server has no Codex library (update the server)",
-    closeLabel: "Close",
   },
-  { id: "timers", label: "Timers", title: "Timers", action: "pageTimers", closeLabel: "Close" },
+  { id: "timers", label: "Timers", title: "Timers", action: "pageTimers" },
   {
     id: "screens",
     label: "Screens",
@@ -57,7 +53,6 @@ export const PAGES: PageDef[] = [
     action: "pageScreens",
     capability: "screenConfig",
     missing: "This server can't configure its screens from Oriel",
-    closeLabel: "Done",
   },
   {
     id: "signage",
@@ -66,9 +61,8 @@ export const PAGES: PageDef[] = [
     action: "pageSignage",
     capability: "signage",
     missing: "This server has no signage (update the server)",
-    closeLabel: "Close",
   },
-  { id: "settings", label: "Settings", title: "Settings", action: "settings", closeLabel: "Close", menuOnly: true },
+  { id: "settings", label: "Settings", title: "Settings", action: "settings", menuOnly: true },
 ];
 
 /** The header's page buttons, in the canvas's order. */

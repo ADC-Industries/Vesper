@@ -148,6 +148,23 @@ pub fn network_decoder() -> std::sync::Arc<Ffmpeg> {
     std::sync::Arc::new(ff.with_decoder(decode_mode().choice().unwrap_or(ff.decoding())))
 }
 
+/// The machine's FFmpeg as the encoder of network video for receivers that can't take SpeedHQ
+/// (`output::compress::use_encoders`): the GPU's H.264 / HEVC / AV1, the CPU's where it has
+/// none; `only`: of one codec.
+pub fn network_encoder(
+    only: Option<idn_open_protocol::codec::Codec>,
+) -> std::sync::Arc<dyn idn_open_protocol::codec::EncoderFactory> {
+    use idn_open_protocol::codec::Codec;
+    use idn_open_protocol::node::video::{Format, Processor};
+    let ff = ffmpeg();
+    std::sync::Arc::new(match only {
+        None => ff.with_decoder(ff.decoding()),
+        Some(Codec::H264) => ff.for_output(Processor::Auto, Format::H264),
+        Some(Codec::Hevc) => ff.for_output(Processor::Auto, Format::Hevc),
+        Some(Codec::Av1) => ff.for_output(Processor::Auto, Format::Av1),
+    })
+}
+
 /// Probes FFmpeg and what this machine decodes now (once per process; later calls return at
 /// once). Call it before any GPU renderer exists: the probe stands up FFmpeg's own Vulkan
 /// instance and device, and creating an instance while another thread renders through the

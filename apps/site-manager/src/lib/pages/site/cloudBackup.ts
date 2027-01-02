@@ -4,6 +4,7 @@
 // the alerts (copies failing now, copies late) and the read-back check ("Test my backup": its
 // progress and its report). Where copies go is a storage location: storage.ts.
 
+import { NONE_ACKED, cloudKey, type Acked } from "@vesper/client/site";
 import type { CloudBackup, CloudBackupPut, CloudBackupSettings, CloudJob, CloudMachine, CloudVerifyReport, CloudVerifyResult, CloudVerifyRunning, CodexExportStatus, SiteBackups, SiteEvent } from "$protocol";
 
 export type Status = "ok" | "warn" | "error" | "off";
@@ -239,16 +240,26 @@ export function exportGap(cb: CloudBackup | null, st: Pick<CodexExportStatus, "s
   return null;
 }
 
+export interface CopyAlert {
+  key: string;
+  /** One that fails and is late too: acknowledged as both. */
+  also?: string[];
+  machine: string;
+  job: string;
+}
+
 /** The copies failing now and the ones late (a copy that is both counts as failing; one
- *  running now isn't counted until it ends), with their machine. */
-export function alerts(cb: CloudBackup | null): { failing: { machine: string; job: string }[]; late: { machine: string; job: string }[] } {
-  const failing: { machine: string; job: string }[] = [];
-  const late: { machine: string; job: string }[] = [];
+ *  running now isn't counted until it ends), with their machine; without those acknowledged. */
+export function alerts(cb: CloudBackup | null, acked: Acked = NONE_ACKED): { failing: CopyAlert[]; late: CopyAlert[] } {
+  const failing: CopyAlert[] = [];
+  const late: CopyAlert[] = [];
   for (const m of cb?.machines ?? [])
     for (const j of m.jobs) {
       if (j.running) continue;
-      if (j.failing) failing.push({ machine: m.name, job: jobName(j.name) });
-      else if (j.overdue) late.push({ machine: m.name, job: jobName(j.name) });
+      const key = (how: "failing" | "late") => cloudKey(m.fingerprint, j.name, how);
+      const of = { machine: m.name, job: jobName(j.name) };
+      if (j.failing && !acked.has(key("failing"))) failing.push({ key: key("failing"), ...(j.overdue ? { also: [key("late")] } : {}), ...of });
+      else if (j.overdue && !acked.has(key("late"))) late.push({ key: key("late"), ...of });
     }
   return { failing, late };
 }
@@ -267,8 +278,8 @@ export function alertBanner(cb: CloudBackup | null): { status: "error" | "warn";
 }
 
 /** The page's entry on the left gets a dot: red while a copy fails, amber while one is late. */
-export function tabDot(cb: CloudBackup | null): "error" | "warn" | null {
-  const { failing, late } = alerts(cb);
+export function tabDot(cb: CloudBackup | null, acked: Acked = NONE_ACKED): "error" | "warn" | null {
+  const { failing, late } = alerts(cb, acked);
   return failing.length ? "error" : late.length ? "warn" : null;
 }
 

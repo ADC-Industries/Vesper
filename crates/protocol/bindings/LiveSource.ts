@@ -23,6 +23,11 @@ idn: boolean,
  */
 omt?: boolean, 
 /**
+ * On a site: it isn't one of the site's, it only announces itself on the local network
+ * (an NDI camera, say). It is received without the site's encryption.
+ */
+outside?: boolean, 
+/**
  * Discovered on the network now (`false`: received by address, or gone from the list
  * while still in use).
  */

@@ -16,10 +16,10 @@ media = { path = "../media" }
 # The engine: IDN's `idn-switcher` library with its GPU compositor (`gpu`), which composites on
 # the wgpu device it is handed (one device per process), and FFmpeg-backed inputs (`ffmpeg`); its
 # sound card feature isn't used.
-idn-switcher = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94", default-features = false, features = ["gpu", "ffmpeg"] }
-idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
+idn-switcher = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.60-Beta95", default-features = false, features = ["gpu", "ffmpeg"] }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.60-Beta95" }
 # The streams and the recording (`streams`): IDN's FFmpeg gateway.
-idn-ffmpeg = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94", default-features = false }
+idn-ffmpeg = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.60-Beta95", default-features = false }
 # The device handed to the engine (the version `render` and the engine use).
 wgpu = "31"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }

@@ -35,6 +35,18 @@ Names are in `src/lib/config.ts` and `src-tauri/tauri.conf.json`.
 - `src/lib/site/`: the site's state (`sitePage.svelte.ts`, on `SiteAdmin` of `@vesper/client/site`,
   which Oriel shares), updates, cloud backup, remote access.
 
+## Alerts
+
+What is wrong with a machine is one list (`src/lib/pages/site/faults.ts`): a Vesper server's own
+faults, what the site sees of a device (its problems, that it is offline) and what its Launcher
+reports (a program that stopped, an update or an install that failed). The Problems under a device,
+its row, the filters, Overview and the dots on the left all come from it. An admin can acknowledge
+an alert: it leaves the counts and dots for the folded "Acknowledged" list, with who and when, and
+Undo. The server keeps that (protocol README, `/site/alerts/acknowledged`). It shows again when the
+same problem ends and comes back, or gets worse: an alert's key says which occurrence it is
+(`packages/client/src/site/alerts.ts`, the same as `crates/protocol/src/alerts.rs`). What waits for
+an admin (the setup, devices to let in) can't be acknowledged.
+
 Pages have addresses: `#/overview`, `#/devices`, `#/machine`…
 
 ## Links

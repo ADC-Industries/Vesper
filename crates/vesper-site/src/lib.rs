@@ -35,7 +35,8 @@
 //!   this server's own part (designated or not, the access setup, the admin password's hash,
 //!   the set-up flag, the PCs and their keys, when each device was last seen);
 //!   `site-audit.jsonl` what this server decides itself (sign-ins, unlocks, the access setup,
-//!   PCs, requests refused before they reach the Site Manager).
+//!   PCs, requests refused before they reach the Site Manager); `acknowledged.json` the alerts
+//!   somebody acknowledged.
 //! - **Ports** (IDN's port map): discovery 5959, the Site Manager's HTTPS API 29202 (and IDN
 //!   Voice on the next port). [`SiteConfig`] overrides them.
 //! - **Who acts:** see [`Actor`], decided by the site's access setup ([`AccessSetup`]: `open`,
@@ -59,6 +60,7 @@
 //! Every method that touches the Site Manager blocks: call them from `spawn_blocking`.
 
 mod access;
+mod acknowledged;
 pub mod api;
 pub mod auth;
 mod auto_hold;
@@ -753,6 +755,8 @@ pub struct Site {
     /// Fills in how much is wrong on each machine, set by the server
     /// ([`Site::report_faults`]).
     faults: RwLock<Option<FaultsReport>>,
+    /// The alerts somebody acknowledged ([`acknowledged`]).
+    acknowledged: Mutex<acknowledged::Acknowledged>,
 }
 
 /// Fills [`protocol::SiteDevice::faults`] of a devices list that an app reads. Blocking
@@ -898,6 +902,7 @@ impl Site {
             pc_naming: Mutex::new(()),
             remote: Mutex::new(remote::Remote::load(&machine)),
             faults: RwLock::new(None),
+            acknowledged: Mutex::new(acknowledged::Acknowledged::load(&machine)),
         }))
     }
 

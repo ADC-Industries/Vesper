@@ -184,7 +184,7 @@
         <div class="foot">
           <div class="text">
             <span class="name" title={s.name}>{sourceName(s.name)}</span>
-            <span class="meta"><StatusDot status={DOT[s.status] ?? "off"} />{statusLine(s)}{host ? ` · ${host}` : ""}</span>
+            <span class="meta"><StatusDot status={DOT[s.status] ?? "off"} />{statusLine(s)}{host ? ` · ${host}` : ""}{#if s.outside}<span title="It only announces itself on the local network. It is received without the site's encryption."> · Not in the site</span>{/if}</span>
           </div>
           <button
             class="sw"

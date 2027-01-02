@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { MosaicBox, MosaicChannel, MosaicScreen, MosaicState, MosaicWall } from "$protocol";
 import {
   idnNodeProblem,
+  boxesWithoutScreens,
   wallPlace,
+  wallTiles,
   stepInfo,
   sourceHost,
   withStepGroup,
@@ -76,6 +78,7 @@ describe("Screens ▸ Displays logic", () => {
 
   it("says what a feed is", () => {
     expect(feedLabel({ kind: "none" }, [main])).toBe("Nothing (desktop)");
+    expect(feedLabel({ kind: "none" }, [main], true)).toBe("Nothing");
     expect(feedLabel({ kind: "source", source: "BOOTH (Stage)" }, [main])).toBe("BOOTH (Stage)");
     expect(feedLabel({ kind: "channel", channel: "c1" }, [main])).toBe("Channel Main · BOOTH (Program)");
     expect(feedLabel({ kind: "channel", channel: "gone" }, [main])).toBe("A deleted channel");
@@ -283,6 +286,26 @@ describe("Screens ▸ Displays: the wall designer", () => {
     expect(boxLogoNote({ logoState: "notKept" })).toBe("This box's version doesn't keep a logo yet");
     expect(logoNote({ ...st, boxes: [...st.boxes, box("D", { logoState: "notKept" })] })).toBe("800 × 400 · on 1 of 3 display boxes (1 failed, 1 can't keep one yet)");
     expect(logoNote({ ...st, logo: undefined })).toContain("No logo");
+  });
+});
+
+describe("an Android display (viaSite)", () => {
+  const st = {
+    managed: true,
+    logo: { hash: "h", width: 800, height: 400 },
+    channels: [main],
+    boxes: [box("A", { logoState: "onBox" }), box("Nursery TV", { viaSite: true, screens: [screen(1)] })],
+  } as unknown as MosaicState;
+
+  it("is in the grid, and in no video wall", () => {
+    const tiles = displayTiles(st);
+    expect(tiles.map((t) => t.key)).toEqual(["fp-A/1", "fp-A/2", "fp-Nursery TV/1"]);
+    expect(wallTiles(tiles).map((t) => t.key)).toEqual(["fp-A/1", "fp-A/2"]);
+  });
+
+  it("isn't waited for: no logo, no address to set", () => {
+    expect(logoNote(st)).toBe("800 × 400 · on 1 of 1 display box");
+    expect(boxesWithoutScreens({ ...st, boxes: [box("New", { screens: [] }), box("TV", { viaSite: true, screens: [] })] }).map((b) => b.name)).toEqual(["New"]);
   });
 });
 

@@ -2233,6 +2233,7 @@ mod tests {
             id: 1,
             target: "srt://127.0.0.1:9".into(),
             state,
+            encode: 0,
             bytes: 0,
             reconnects,
             dropped: 0,

@@ -1,17 +1,19 @@
 <script lang="ts">
   // Overview: this server and its services (named and lit as in Devices, where they are switched
   // and a button opens them), what needs
-  // attention (each with a button to the page that deals with it), and what happened lately.
+  // attention (each with a button to the page that deals with it, and Acknowledge for admins),
+  // what was acknowledged, and what happened lately.
   import type { ServerServices } from "$protocol";
   import { serviceLight, serviceNote } from "@vesper/client";
   import { Button, StatusDot } from "@vesper/ui";
-  import { setupView } from "@vesper/client/site";
+  import { acknowledgedLines, isOpen, restoreAlerts, setupView } from "@vesper/client/site";
   import { useSite } from "../../site/host";
   import { eventLine } from "../site/logic";
-  import { brokenMachines } from "../site/faults";
+  import AcknowledgedList from "../site/AcknowledgedList.svelte";
+  import { brokenMachines, covered, offlineAlert } from "../site/faults";
   import { machineStatus, machines, machinesSummary, ownServer } from "../site/machines";
-  import { tabDot } from "../site/cloudBackup";
-  import { attentionItems, type AttentionItem } from "./overview";
+  import { alerts as copyAlerts, tabDot } from "../site/cloudBackup";
+  import { acknowledgeTitle, attentionItems, type AttentionItem } from "./overview";
 
   let {
     here = null,
@@ -25,24 +27,50 @@
   const { page: site, updates, go } = useSite();
 
   let list = $derived(machines(site.devices, site.pcs, site.has("updates") ? updates.launchers : [], site.phones));
-  let broken = $derived(brokenMachines(list));
+  let broken = $derived(brokenMachines(list, site.acked));
   const isBroken = (key: string | undefined) => broken.some((b) => b.key === key);
-  let states = $derived(list.filter((m) => !isBroken(m.key)).map((m) => machineStatus(m).status));
+  let others = $derived(list.filter((m) => !isBroken(m.key)).map((m) => ({ m, status: machineStatus(m, Date.now(), site.acked).status })));
+  let needAttention = $derived(others.filter((o) => o.status === "warn").map((o) => o.m));
+  let offline = $derived(others.filter((o) => o.status === "error").map((o) => o.m));
   let ownRow = $derived(ownServer(list, { fingerprint: site.status?.idnNode.fingerprint ?? null, name: site.serverName }));
   let own = $derived(running?.services ?? null);
+  let failedRestores = $derived(restoreAlerts(site.restores).filter((a) => isOpen(a, site.acked)));
+  let cloud = $derived(tabDot(site.cloudBackup, site.acked));
+  /** The copies its line is about: those failing, else those late. */
+  let copies = $derived.by(() => {
+    const { failing, late } = copyAlerts(site.cloudBackup, site.acked);
+    const how = cloud === "error" ? "is failing" : "is late";
+    return (cloud === "error" ? failing : late).map(({ job, ...a }) => ({ ...a, text: `The cloud copy of ${job} ${how}.` }));
+  });
   let items = $derived(
     attentionItems({
       setup: setupView(site.status?.setup),
-      needAttention: states.filter((s) => s === "warn").length,
-      offline: states.filter((s) => s === "error").length,
+      needAttention: needAttention.length,
+      offline: offline.length,
       broken,
-      // (This server's own entry says it already.)
-      crashed: isBroken(ownRow?.key) ? 0 : (own?.filter((s) => s.state === "down").length ?? 0),
+      // (This server's own entry says it already, or somebody acknowledged it there.)
+      crashed: isBroken(ownRow?.key) || ownRow?.device?.faults ? 0 : (own?.filter((s) => s.state === "down").length ?? 0),
       waiting: site.pairings.length + site.joinRequests.length,
-      failedRestores: site.restores.filter((r) => r.state === "failed").length,
-      cloud: tabDot(site.cloudBackup),
+      failedRestores: failedRestores.length,
+      cloud,
+      covers: {
+        needAttention: covered(needAttention, site.acked),
+        offline: { alerts: offline.flatMap((m) => (m.device ? [{ ...offlineAlert(m.device), machine: m.name }] : [])), servers: [] },
+        restores: { alerts: failedRestores, servers: [] },
+        cloud: { alerts: copies, servers: [] },
+        broken: Object.fromEntries(list.filter((m) => isBroken(m.key)).map((m) => [m.key, covered([m], site.acked)])),
+      },
     }),
   );
+  let canAdmin = $derived(site.status?.you.role === "admin");
+  let acknowledged = $derived(acknowledgedLines(site.acknowledged));
+  let busy = $state(false);
+  async function acknowledge(i: AttentionItem) {
+    if (!i.covers) return;
+    busy = true;
+    await site.acknowledge(i.covers);
+    busy = false;
+  }
   function open(i: AttentionItem) {
     site.showDevice = i.machine ?? null;
     go(i.page);
@@ -56,7 +84,7 @@
 
 <div class="st-head">
   <h1>{site.status?.name || site.serverName || "This site"}</h1>
-  <span class="sub" data-testid="site-summary">{list.length ? machinesSummary(list) : ""}</span>
+  <span class="sub" data-testid="site-summary">{list.length ? machinesSummary(list, Date.now(), site.acked) : ""}</span>
 </div>
 
 <div class="cols">
@@ -99,11 +127,13 @@
     <div class="st-row">
       <StatusDot status={i.tone} label={i.text} />
       <span class="st-grow"></span>
+      {#if canAdmin && i.covers}<Button size="sm" disabled={busy} onclick={() => void acknowledge(i)} title={acknowledgeTitle(i.covers)} aria-label={`Acknowledge: ${i.text}`}>Acknowledge</Button>{/if}
       <Button size="sm" onclick={() => open(i)}>{i.open}</Button>
     </div>
   {:else}
     <StatusDot status="ok" label="Nothing needs you right now." />
   {/each}
+  <AcknowledgedList lines={acknowledged} {canAdmin} now={Date.now()} named />
 </section>
 
 <section class="st-card" data-testid="recent">

@@ -6,13 +6,13 @@ license.workspace = true
 description = "The machine's IDN Node for a Vesper program: hosted in the program's own process, or a client of a Node that already runs"
 
 [dependencies]
-idn-common = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
-idn-link = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
-idn-node = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
+idn-common = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.60-Beta95" }
+idn-link = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.60-Beta95" }
+idn-node = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.60-Beta95" }
 # The desk's plugin host as a call in the program (`helpers`, feature `plugin-host`).
-idn-plugin-host = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94", optional = true }
-idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
-idn-web = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
+idn-plugin-host = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.60-Beta95", optional = true }
+idn-open-protocol = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.60-Beta95" }
+idn-web = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.60-Beta95" }
 protocol = { path = "../protocol" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

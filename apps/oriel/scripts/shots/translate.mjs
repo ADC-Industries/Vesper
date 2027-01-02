@@ -113,7 +113,7 @@ export default async function ({ page, settle, shot, stub, step }) {
       await settle(400);
       await shot("settings-translation");
     } finally {
-      await page.getByRole("toolbar", { name: "Settings" }).getByRole("button", { name: "Close" }).click();
+      await page.getByRole("toolbar", { name: "Settings" }).getByRole("button", { name: "Done" }).click();
       await settle(200);
     }
   });

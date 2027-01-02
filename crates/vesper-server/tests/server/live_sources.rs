@@ -12,7 +12,7 @@ use crate::common::*;
 use output::{FrameSink, IdnSenderConfig, IdnSink};
 use serde_json::json;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// A camera: an IDN source sending a solid colour (`0xRRGGBB` in `color`) at 30 fps until
@@ -571,12 +571,24 @@ async fn a_video_input_goes_live_through_its_binding() {
 
 /// An H.264 source (here an IDN output forcing compressed video from this machine's CPU
 /// encoder, as an NDI|HX camera sends it) is decoded through the system FFmpeg and shown.
+/// In a process of its own that takes this machine's pictures over the connection, as a camera's
+/// (`IDN_MACHINE=off`): programs on one machine hand them over without a codec.
 /// Skipped where FFmpeg has no H.264 encoder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_h264_source_is_decoded() {
     use idn_open_protocol::api::{Output, OutputConfig, Publisher, PublisherConfig, VideoFrame};
     use idn_open_protocol::codec::{CodecOutput, CodecPolicy, EncoderFactory};
     use idn_open_protocol::node::video::{Format, Processor};
+    if std::env::var_os("IDN_MACHINE").is_none() {
+        let ran = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "live_sources::an_h264_source_is_decoded"])
+            .arg("--nocapture")
+            .env("IDN_MACHINE", "off")
+            .status()
+            .await;
+        assert!(ran.unwrap().success(), "see above");
+        return;
+    }
     // The process's FFmpeg (no second probe and its Vulkan instance: M-4).
     let ff = media::machine_ffmpeg().for_output(Processor::Cpu, Format::H264);
     if ff.codecs().is_empty() {
@@ -626,6 +638,89 @@ async fn an_h264_source_is_decoded() {
     sender.join().unwrap();
     server.shutdown().await.unwrap();
     let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+/// A Vesper source gives a receiver that can't take SpeedHQ (an Android display) H.264 or HEVC,
+/// and every other receiver SpeedHQ as before. Skipped where FFmpeg encodes neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_receiver_without_speedhq_gets_compressed_video() {
+    use idn_open_protocol::codec::{Codec, CodecInput, CodecUse};
+    use idn_open_protocol::input::{Input, InputConfig, InputEvent};
+    media::warm_up();
+    let encoder = media::network_encoder(None);
+    let can: Vec<Codec> = (encoder.codecs().into_iter())
+        .chain(encoder.cpu_codecs())
+        .filter(|c| matches!(c, Codec::H264 | Codec::Hevc))
+        .collect();
+    if can.is_empty() {
+        eprintln!("skipped: FFmpeg encodes neither H.264 nor HEVC here");
+        return;
+    }
+    output::compress::use_encoders(media::network_encoder);
+    let name = format!("Compressed {}", std::process::id());
+    let sink = IdnSink::new(IdnSenderConfig::new(name)).unwrap();
+    let at = format!("127.0.0.1:{}", sink.port());
+    let stop = Arc::new(AtomicBool::new(false));
+    let compressed = Arc::new(AtomicU64::new(0));
+    let sender = {
+        let (stop, compressed, mut sink) = (stop.clone(), compressed.clone(), sink);
+        std::thread::spawn(move || {
+            let (width, height) = (640u32, 360u32);
+            let pixels = [0x20u8, 0xB0, 0x30, 255].repeat((width * height) as usize);
+            let mut n = 0i64;
+            while !stop.load(Ordering::Relaxed) {
+                let _ = sink.send(&output::Frame {
+                    width,
+                    height,
+                    pixels: &pixels,
+                    alpha: output::AlphaMode::Opaque,
+                    frame_rate: output::FrameRate::FPS30,
+                    timecode: n * 333_333,
+                });
+                n += 1;
+                compressed.store(sink.stats().codec_encoded, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(33));
+            }
+        })
+    };
+    // The first picture; of a display that takes compressed video only, the first once there is
+    // some (the output's first pictures may be SpeedHQ still, while its encoder opens).
+    let count = compressed.clone();
+    let picture = move |use_: CodecUse, prefer: Vec<Codec>, at: String| {
+        let mut c = InputConfig::new(&at);
+        let mut codec = CodecInput::new(media::network_decoder(), use_);
+        codec.prefer = prefer;
+        c.codec = Some(codec);
+        // (As from another machine: on one machine pictures are handed over without a codec.)
+        c.machine = false;
+        let input = Input::open(c).unwrap();
+        let until = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < until {
+            if let Some(InputEvent::Video(v)) = input.recv(Duration::from_millis(200))
+                && (use_ != CodecUse::Only || count.load(Ordering::Relaxed) > 0)
+            {
+                return Some((v.picture.width, v.picture.height));
+            }
+        }
+        None
+    };
+    let count = compressed.clone();
+    let (plain, before, only) = tokio::task::spawn_blocking(move || {
+        let plain = picture(CodecUse::Allow, Vec::new(), at.clone());
+        let before = count.load(Ordering::Relaxed);
+        (plain, before, picture(CodecUse::Only, can, at))
+    })
+    .await
+    .unwrap();
+    stop.store(true, Ordering::Relaxed);
+    sender.join().unwrap();
+    assert_eq!(plain, Some((640, 360)), "a PC got no picture");
+    assert_eq!(
+        only,
+        Some((640, 360)),
+        "the display got no compressed picture"
+    );
+    assert_eq!(before, 0, "a PC got compressed video");
 }
 
 /// "Video input X is live" visibility conditions follow the video-input layer: an element

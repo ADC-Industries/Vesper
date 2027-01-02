@@ -97,7 +97,7 @@ impl Site {
     }
 
     /// Asks the site's Site Manager for the relay's pairing code when it is time (`force`: now,
-    /// after a pairing with a code). A new code is logged. Called every tick; blocks up to
+    /// after a pairing with a code). Codes are never logged. Called every tick; blocks up to
     /// [`RELAY_CODE_WAIT`]. Forgets the code at a server that isn't a relay.
     pub(crate) fn refresh_relay_code(&self, force: bool) {
         let _l = lock(&self.relay_fetch);
@@ -114,10 +114,7 @@ impl Site {
         let answer = m.enrollment.pairing_code_left(RELAY_CODE_WAIT);
         let took = lock(&self.relay_code).took(answer, Instant::now());
         match took {
-            Ok(Some(code)) => {
-                tracing::info!(
-                    "pairing code: {code} (from the site's Site Manager; valid 5 minutes or until used)"
-                );
+            Ok(Some(_)) => {
                 self.changed([SitePart::PairingCodes]);
             }
             Ok(None) => {}

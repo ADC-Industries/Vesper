@@ -2768,6 +2768,10 @@ impl Launcher {
             return;
         }
         let from = self.installed(product).version;
+        // (Asked for twice, or put in by hand meanwhile: it is there, so nothing failed.)
+        if from.as_deref() == Some(version) {
+            return;
+        }
         self.set_installed(product, |i| {
             i.last_update = Some(UpdateOutcome {
                 from,
@@ -3089,6 +3093,7 @@ impl Launcher {
             .map(|p| {
                 let i = self.installed(&p.product);
                 let r = rt.get(&p.product);
+                let last_update = still_said(i.last_update, i.version.as_deref());
                 LauncherProduct {
                     product: p.product.clone(),
                     name: p.name.clone(),
@@ -3102,7 +3107,7 @@ impl Launcher {
                         s => s,
                     },
                     restarts: r.map(|r| r.restarts.load(Ordering::Relaxed)).unwrap_or(0),
-                    last_update: i.last_update,
+                    last_update,
                     waiting: i
                         .waiting
                         .as_ref()
@@ -3134,6 +3139,12 @@ impl Launcher {
     }
 }
 
+/// A product's last update as it is reported: a failure to get a version that is installed by now
+/// is over.
+fn still_said(last: Option<UpdateOutcome>, installed: Option<&str>) -> Option<UpdateOutcome> {
+    last.filter(|u| u.result != UpdateResult::Failed || installed != Some(u.to.as_str()))
+}
+
 /// The server's URL `old` at each of `addresses` (its port kept), without `old` itself.
 fn moved_urls(old: &str, addresses: &[String]) -> Vec<String> {
     let Some(host) = vesper_link_client::server_host(old) else {
@@ -3158,6 +3169,27 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An update that failed because its version was there already, or that was put in by hand
+    /// after it failed, is no failure any more.
+    #[test]
+    fn a_failed_update_is_over_once_its_version_is_installed() {
+        let failed = UpdateOutcome {
+            from: Some("0.1.4".into()),
+            to: "0.1.5".into(),
+            result: UpdateResult::Failed,
+            message: "it is already installed".into(),
+            at: String::new(),
+        };
+        let said = |v| still_said(Some(failed.clone()), v).is_some();
+        assert!(said(Some("0.1.4")) && said(None));
+        assert!(!said(Some("0.1.5")));
+        let done = UpdateOutcome {
+            result: UpdateResult::Installed,
+            ..failed.clone()
+        };
+        assert!(still_said(Some(done), Some("0.1.5")).is_some());
+    }
 
     #[test]
     fn a_moved_server_keeps_its_port_and_only_addresses_count() {

@@ -21,9 +21,15 @@ export function displayTiles(state: MosaicState | null): DisplayTile[] {
   return state.boxes.flatMap((b) => b.screens.map((s) => ({ box: b, screen: s, key: `${b.machine}/${s.number}` })));
 }
 
-/** Boxes with no screen to show (not reached yet, address unknown): listed apart. */
+/** The screens a video wall can have: an Android display (`viaSite`) is in none. */
+export function wallTiles(tiles: readonly DisplayTile[]): DisplayTile[] {
+  return tiles.filter((t) => !t.box.viaSite);
+}
+
+/** Boxes with no screen to show (not reached yet, address unknown): listed apart. An Android
+ * display (`viaSite`) has no address to set. */
 export function boxesWithoutScreens(state: MosaicState | null): MosaicBox[] {
-  return state ? state.boxes.filter((b) => b.screens.length === 0) : [];
+  return state ? state.boxes.filter((b) => b.screens.length === 0 && !b.viaSite) : [];
 }
 
 /** A screen's settings as the detail panel edits them: never its wall tile, which is the
@@ -99,11 +105,14 @@ export function wallPlace(t: Pick<DisplayTile, "box" | "screen">, walls: readonl
   return w && c ? `${w.name} · R${c.row + 1} C${c.column + 1}` : null;
 }
 
+/** No feed, in words: a box's screen shows its desktop then, an Android display (`viaSite`) its own page. */
+const nothing = (viaSite?: boolean) => (viaSite ? "Nothing" : "Nothing (desktop)");
+
 /** What a feed is, in words. */
-export function feedLabel(feed: MosaicFeed, channels: readonly MosaicChannel[]): string {
+export function feedLabel(feed: MosaicFeed, channels: readonly MosaicChannel[], viaSite?: boolean): string {
   switch (feed.kind) {
     case "none":
-      return "Nothing (desktop)";
+      return nothing(viaSite);
     case "source":
       return feed.source;
     case "channel": {
@@ -150,8 +159,8 @@ export function parseFeed(v: string): MosaicFeed {
 
 /** The feed picker's choices: nothing, every channel, every source on the network (and the
  * current source when it isn't listed now); a signage channel's source reads "Signage: Lobby". */
-export function feedChoices(sources: readonly string[], channels: readonly MosaicChannel[], current?: MosaicFeed): { value: string; label: string }[] {
-  const out = [{ value: "none", label: "Nothing (desktop)" }];
+export function feedChoices(sources: readonly string[], channels: readonly MosaicChannel[], current?: MosaicFeed, viaSite?: boolean): { value: string; label: string }[] {
+  const out = [{ value: "none", label: nothing(viaSite) }];
   for (const c of channels) out.push({ value: `c:${c.id}`, label: `Channel: ${c.name}` });
   const names = [...sources];
   if (current?.kind === "source" && !names.includes(current.source)) names.unshift(current.source);
@@ -347,9 +356,9 @@ export function cellName(row: number, column: number): string {
   return `Row ${row + 1}, column ${column + 1}`;
 }
 
-/** How many boxes have the logo on their screens, in words. */
+/** How many boxes have the logo on their screens, in words (an Android display keeps none). */
 export function logoNote(state: MosaicState | null): string {
-  const boxes = state?.boxes ?? [];
+  const boxes = (state?.boxes ?? []).filter((b) => !b.viaSite);
   if (!state?.logo) return "No logo: boxes show their own, or black.";
   const on = boxes.filter((b) => b.logoState === "onBox").length;
   const failed = boxes.filter((b) => b.logoState === "failed").length;

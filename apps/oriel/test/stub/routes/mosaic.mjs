@@ -5,7 +5,8 @@
 // (fp-stagewall) drives four screens that make the 2 × 2 "Stage wall" following the "Main"
 // channel, in step. "Foyer Display" (fp-foyer) is an older box (no logo kept, a note; display
 // power with a weekly schedule and an HDMI-CEC device for its screen, D10; a screen's sound,
-// S1). Two channels. Names and sources are made up.
+// S1). "Nursery TV" (fp-nursery) is an Android display driven through the site (`viaSite`): a
+// source, identify and a test pattern only. Two channels. Names and sources are made up.
 //
 // Stub control (not part of the API): `POST /api/v1/__stub/mosaic {"reset": true}`;
 // `{"boxGone": "fp-stagewall"}` takes a display box out of the list (removed from the site): its
@@ -135,6 +136,14 @@ function initial() {
           }),
         ],
         power: { supported: true, on: true, schedule: POWER_WEEK, next: { at: "2026-11-29T22:00:00-05:00", on: false } },
+      },
+      {
+        machine: "fp-nursery",
+        name: "Nursery TV",
+        health: "online",
+        viaSite: true,
+        reachable: true,
+        screens: [scr(1, "HDMI", { kind: "none" }, "", "idle", { connected: true })],
       },
     ],
   };
@@ -325,7 +334,7 @@ export default function mosaicRoutes({ json, svg, apiError, push }) {
       req.on("data", () => {});
       req.on("end", () => {
         st.logo = { hash: `h${Date.now()}`, width: 800, height: 400 };
-        for (const b of st.boxes) if (b.reachable && b.logoState !== "notKept") b.logoState = "onBox";
+        for (const b of st.boxes) if (b.reachable && !b.viaSite && b.logoState !== "notKept") b.logoState = "onBox";
         changed();
         json(res, 200, st);
       });
@@ -491,6 +500,7 @@ export default function mosaicRoutes({ json, svg, apiError, push }) {
       if (!s) return apiError(res, 404, "notFound", "no such display box or screen"), true;
       const box = st.boxes.find((b) => b.machine === parts[2]);
       const what = parts[5];
+      if (box.viaSite && ["settings", "mode", "slideshow"].includes(what)) return apiError(res, 409, "conflict", "this display is driven through the site: it takes a source, identify and a test pattern"), true;
       if (what === "thumbnail") {
         if (!s.showing || !box.reachable) return apiError(res, 404, "notFound", "the screen shows nothing"), true;
         return svg(res, thumb(s.showing, Math.min(640, Number(query.get("w")) || 320))), true;

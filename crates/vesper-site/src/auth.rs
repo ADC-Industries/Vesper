@@ -387,27 +387,17 @@ impl Auth {
 
     fn rotate(&self) {
         *lock(&self.code) = Code::new();
-        self.log_pairing_code();
         self.told();
     }
 
     /// Whether this server's own code is the one shown: not while it relays pairings to its
     /// site's server, which gives it a code of the site's ([`crate::Site::relay_code`]);
-    /// then it isn't logged. Shown again, a new one is made and logged.
+    /// Shown again, a new one is made.
     pub fn set_local_code_shown(&self, shown: bool) {
         let was = self.shown.swap(shown, Ordering::SeqCst);
         if shown && !was {
             self.rotate();
         }
-    }
-
-    /// Logs the current pairing code (when it is the one shown).
-    pub fn log_pairing_code(&self) {
-        if !self.shown.load(Ordering::SeqCst) {
-            return;
-        }
-        let c = lock(&self.code).code.clone();
-        tracing::info!("pairing code: {c} (valid 10 minutes or until used)");
     }
 
     /// Who is making a request: a client with a site key (checked by the site, here), the
@@ -456,7 +446,6 @@ impl Auth {
             *c = Code::new();
             drop(c);
             tracing::info!(%ip, "pairing code used");
-            self.log_pairing_code();
             self.told();
             return Ok(Some(CodeUse::Rolling));
         }
@@ -471,7 +460,6 @@ impl Auth {
             tracing::warn!(
                 "{WRONG_CODES_PER_CODE} wrong pairing codes were tried: the pairing code changed"
             );
-            self.log_pairing_code();
             self.told();
         }
         Err(ApiError::new(

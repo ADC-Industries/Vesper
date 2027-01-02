@@ -4,7 +4,7 @@
   import TriangleAlert from "lucide-svelte/icons/triangle-alert";
   import { Button, ICON_SIZE, ICON_STROKE } from "@vesper/ui";
   import { roleText } from "@vesper/client";
-  import { attentionCount, detailsLines, setupView } from "@vesper/client/site";
+  import { detailsLines, isOpen, restoreAlerts, setupView } from "@vesper/client/site";
   import { APP_FULL_NAME } from "../lib/config";
   import Mark from "../lib/Mark.svelte";
   import { apiWarning, damagedWarning } from "../lib/pages/site/logic";
@@ -53,14 +53,14 @@
   function badge(id: PageId): number {
     switch (id) {
       case "devices":
-        return site.pairings.length + site.joinRequests.length + machines(site.devices, site.pcs, app.updates.launchers).filter((m) => machineStatus(m).status === "warn").length;
+        return site.pairings.length + site.joinRequests.length + machines(site.devices, site.pcs, app.updates.launchers).filter((m) => machineStatus(m, Date.now(), site.acked).status === "warn").length;
       case "backups":
-        return site.restores.filter((r) => r.state === "queued" || r.state === "applying" || r.state === "failed").length;
+        return site.restores.filter((r) => r.state === "queued" || r.state === "applying").length + restoreAlerts(site.restores).filter((a) => isOpen(a, site.acked)).length;
       default:
         return 0;
     }
   }
-  let cloudDot = $derived(tabDot(site.cloudBackup));
+  let cloudDot = $derived(tabDot(site.cloudBackup, site.acked));
 </script>
 
 <div class="app">

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SignageChannel, SignageFeed, SignagePlaylist, SignageSlot } from "$protocol";
-import { channelStatus, contentLabel, daysLabel, feedStatus, hhmm, layoutZones, minuteAt, nowLabel, nowMarker, parseHhmm, playlistLength, setSignageSources, signageLabel, signageSourceNames, slotBlocks, slotFromDrag } from "./signage";
+import { channelStatus, contentLabel, daysLabel, feedStatus, hhmm, layoutZones, minuteAt, nowLabel, nowMarker, parseHhmm, playlistColor, playlistLength, setSignageSources, signageLabel, signageSourceNames, slotBlocks, slotFromDrag } from "./signage";
 import { feedChoices } from "../screens/mosaic";
 
 const slot = (p: Partial<SignageSlot>): SignageSlot => ({ id: "s", playlist: "p1", days: [], start: 0, end: 1440, priority: 0, ...p });
@@ -30,9 +30,15 @@ describe("signage times", () => {
 });
 
 describe("the week calendar", () => {
+  it("gives each playlist its own colour, a deleted one grey", () => {
+    const two = [playlists[0]!, { ...playlists[0]!, id: "other" }];
+    expect(playlistColor(two[0]!.id, two)).not.toBe(playlistColor("other", two));
+    expect(playlistColor("gone", two)).toBe(playlistColor(undefined, two));
+  });
+
   it("puts a slot on each of its days", () => {
     const b = slotBlocks([slot({ days: [6], start: 540, end: 720, priority: 2 })], playlists);
-    expect(b).toEqual([{ slot: 0, day: 6, from: 540, to: 720, label: "Welcome", priority: 2 }]);
+    expect(b).toEqual([{ slot: 0, day: 6, from: 540, to: 720, label: "Welcome", priority: 2, color: playlistColor(playlists[0]!.id, playlists) }]);
     expect(slotBlocks([slot({ playlist: "gone" })], playlists)).toHaveLength(7);
     expect(slotBlocks([slot({ playlist: "gone", days: [0] })], playlists)[0]?.label).toBe("A deleted playlist");
   });

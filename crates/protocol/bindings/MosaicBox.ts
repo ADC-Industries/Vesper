@@ -9,7 +9,8 @@ import type { MosaicScreen } from "./MosaicScreen";
 
 /**
  * A display box: a machine of the site running Vesper Mosaic, found through its
- * Launcher's report (`LauncherReport.mosaicDisplay`).
+ * Launcher's report (`LauncherReport.mosaicDisplay`), or a display driven through the site
+ * (`viaSite`).
  */
 export type MosaicBox = { 
 /**
@@ -24,6 +25,11 @@ name: string,
  * Its health in the site.
  */
 health: DeviceHealth, 
+/**
+ * A display with no Vesper Mosaic on it, driven through the site (an Android display): it
+ * takes a source, identify and a test pattern, and nothing else.
+ */
+viaSite?: boolean, 
 /**
  * Where Vesper reaches the box: an address (`192.0.2.40`, its port 5557) or a full URL;
  * absent until known (one an admin set, else where it was last read, the address its

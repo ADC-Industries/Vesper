@@ -88,7 +88,7 @@ export default async function ({ page, openPage, settle, shot, step }) {
       await page.getByTestId("bible-youversion").getByRole("button", { name: "Clear" }).click();
       await settle(300);
     } finally {
-      await page.getByRole("toolbar", { name: "Settings" }).getByRole("button", { name: "Close" }).click();
+      await page.getByRole("toolbar", { name: "Settings" }).getByRole("button", { name: "Done" }).click();
       await settle(200);
     }
   });

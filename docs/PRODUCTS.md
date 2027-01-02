@@ -146,7 +146,7 @@ pages, a dark violet-accented palette and Inter everywhere.
 - **Header (every page):** the Oriel menu (File, Edit, View, Import, Export, Settings, Help; no
   Open or Save: the server saves every edit), Show / Edit / Reflow, the page buttons Bible ·
   Library · Timers · Screens · Signage, the Look picker, "?" and the connection pill.
-  Every page but Show has a toolbar row with its name, its controls and Done or Close.
+  Every page but Show has a toolbar row with its name, its controls and Done (to the Show page).
 - **Slides:**
   - The live slide has an amber outline and a LIVE badge.
   - The next slide has a subtle outline.

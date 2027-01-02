@@ -15,7 +15,11 @@ export default async function ({ page, stub, go, reopen, ctl, settle, shot, step
   const line = (id) => panel.locator(`tr[data-service="${id}"]`);
   const dialog = page.getByRole("dialog");
   const open = async (name) => {
-    await row(name).getByRole("button", { name: "Services" }).click();
+    await row(name).getByRole("button", { name: "Details" }).click();
+    if (await panel.count()) throw new Error("the services are open before anyone asked");
+    await settle(300);
+    await shot(`services-programs-${name.split(" ")[0].toLowerCase()}`);
+    await page.getByTestId("machine-apps").getByRole("button", { name: "Services" }).click();
     await line("core").waitFor({ timeout: 5000 });
     await panel.scrollIntoViewIfNeeded();
     await settle(300);
@@ -31,7 +35,7 @@ export default async function ({ page, stub, go, reopen, ctl, settle, shot, step
       await shot("services-overview");
       await page.getByRole("button", { name: "Open this server's services in Devices" }).click();
       await line("core").waitFor({ timeout: 5000 });
-      if ((await row("Booth A").getByRole("button", { name: "Services" }).getAttribute("aria-expanded")) !== "true") throw new Error("this server's row isn't the open one");
+      if ((await row("Booth A").getByRole("button", { name: "Details" }).getAttribute("aria-expanded")) !== "true") throw new Error("this server's row isn't the open one");
       await settle(300);
       await shot("services-own");
       if (!(await line("core").getByText("The core always runs").isVisible())) throw new Error("Core doesn't say why it always runs");
@@ -120,7 +124,7 @@ export default async function ({ page, stub, go, reopen, ctl, settle, shot, step
       await ctl("services", { away: null });
     });
     await step("services: one panel with everything about the server", async () => {
-      if (await row("Chapel Box").getByRole("button", { name: "Details" }).count()) throw new Error("a server has a Details button beside Services");
+      if (await row("Chapel Box").getByRole("button", { name: "Services" }).count()) throw new Error("a server's row has a Services button beside Details");
       const all = page.getByTestId("device-details");
       for (const id of ["machine-problems", "services-panel", "machine-device"]) if ((await all.getByTestId(id).count()) !== 1) throw new Error(`${id} isn't in the server's panel once`);
       await all.getByRole("button", { name: "Remove from site…" }).scrollIntoViewIfNeeded();
@@ -154,7 +158,7 @@ export default async function ({ page, stub, go, reopen, ctl, settle, shot, step
     await step("services: a server that hasn't joined the site", async () => {
       await ctl("updates", { newServer: "Youth Box" });
       await reopen("devices");
-      await row("Youth Box").getByRole("button", { name: "Services" }).click();
+      await row("Youth Box").getByRole("button", { name: "Details" }).click();
       await page.getByTestId("services-not-joined").waitFor({ timeout: 5000 });
       await page.getByTestId("services-not-joined").scrollIntoViewIfNeeded();
       await settle(300);

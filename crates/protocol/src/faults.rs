@@ -17,10 +17,25 @@ pub enum FaultLevel {
     Info,
 }
 
+impl FaultLevel {
+    /// As it is sent.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FaultLevel::Error => "error",
+            FaultLevel::Warning => "warning",
+            FaultLevel::Info => "info",
+        }
+    }
+}
+
 /// One thing that is wrong on a machine now.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineFault {
+    /// Which fault it is, and which occurrence of it: the same while it goes on, though `text`
+    /// counts up or `since` moves; another one once it is worse, or is over and comes back
+    /// ([`crate::fault_key`]).
+    pub key: String,
     /// Which of its programs, by the name people know (`Sound desk`).
     pub program: String,
     /// How bad it is.

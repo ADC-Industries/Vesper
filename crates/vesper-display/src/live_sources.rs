@@ -545,6 +545,7 @@ impl LiveSources {
                         name: s.name.clone(),
                         address: s.address.clone(),
                         idn: s.idn,
+                        outside: s.outside,
                         listed: true,
                         ..LiveSource::default()
                     },

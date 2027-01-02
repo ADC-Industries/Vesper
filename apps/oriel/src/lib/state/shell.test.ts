@@ -13,7 +13,7 @@ describe("shell routing", () => {
     session.server = null;
   });
 
-  it("goes to pages and modes, and Close / Done go back the way the operator came", () => {
+  it("goes to pages and modes, and Done goes to Show whatever was opened before", () => {
     session.server = server;
     expect(shell.route).toBe("show");
     shell.go("library");
@@ -22,9 +22,9 @@ describe("shell routing", () => {
     shell.go("edit");
     expect([shell.page, shell.mode]).toEqual(["show", "edit"]);
     shell.close();
-    expect(shell.route).toBe("timers");
-    shell.close();
-    expect(shell.route).toBe("library");
+    expect(shell.route).toBe("show");
+    shell.go("library");
+    shell.go("timers");
     shell.close();
     expect(shell.route).toBe("show");
   });
@@ -62,7 +62,7 @@ describe("shell routing", () => {
     expect(shell.route).toBe("library");
   });
 
-  it("Settings is a page: its own route, Close goes back, Esc stays", () => {
+  it("Settings is a page: its own route, Done goes to Show, Esc stays", () => {
     session.server = server;
     shell.go("library");
     shell.appAction("settings");
@@ -73,7 +73,7 @@ describe("shell routing", () => {
     shell.closeDialogs();
     expect(shell.route).toBe("settings");
     shell.close();
-    expect(shell.route).toBe("library");
+    expect(shell.route).toBe("show");
   });
 
   it("Esc closes dialogs but never leaves a page", () => {

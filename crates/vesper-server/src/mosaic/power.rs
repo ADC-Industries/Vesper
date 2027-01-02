@@ -360,7 +360,7 @@ impl Mosaic {
         n: Option<u32>,
         p: &PutMosaicPower,
     ) -> Result<(), ApiError> {
-        self.managed_box(machine)?;
+        self.mosaic_box(machine)?;
         let info = lock(&self.live).get(machine).and_then(|l| l.info.clone());
         if !can_power(info.as_ref()) {
             return Err(api(
@@ -468,7 +468,7 @@ impl Mosaic {
         n: u32,
         p: &PostMosaicTv,
     ) -> Result<(), ApiError> {
-        self.managed_box(machine)?;
+        self.mosaic_box(machine)?;
         self.check_screen(machine, n)?;
         p.check().map_err(|e| api(ErrorCode::BadRequest, e))?;
         let info = lock(&self.live).get(machine).and_then(|l| l.info.clone());
@@ -523,7 +523,7 @@ impl Mosaic {
             return Err(api(ErrorCode::BadRequest, "machines: at least one box"));
         }
         for m in machines {
-            self.managed_box(m)?;
+            self.mosaic_box(m)?;
         }
         {
             let mut s = lock(&self.store);

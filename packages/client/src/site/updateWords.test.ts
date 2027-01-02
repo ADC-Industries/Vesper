@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { LauncherEntry, LauncherProduct } from "$protocol";
-import { addVersion, attentionCount, broughtIn, byProduct, failedAdds, bytes, githubLine, packageSource, productName, queuedAdds, roleLabel, canAct, healthLine, outcomeText, pendingFor, platformLabel, seenAgo, sourcesText, stateLabel, stateTone, updateFor, waitingText } from "./updateWords";
+import { addVersion, attentionCount, broughtIn, byProduct, bytes, githubLine, packageSource, productName, queuedAdds, roleLabel, canAct, healthLine, launcherAlerts, outcomeText, pendingFor, platformLabel, seenAgo, sourcesText, stateLabel, stateTone, updateFor, waitingText } from "./updateWords";
+
+/** The installs that failed, among what is wrong. */
+const failedAdds = (e: Parameters<typeof launcherAlerts>[0]) => launcherAlerts(e).filter((a) => a.key.startsWith("install:"));
 
 const product = (p: Partial<LauncherProduct> = {}): LauncherProduct => ({ product: "vesper", name: "Vesper", version: "0.1.0", state: "running", restarts: 0, ...p });
 const entry = (e: Partial<LauncherEntry> = {}, p: Partial<LauncherProduct> = {}): LauncherEntry => ({
@@ -63,6 +66,21 @@ describe("Updates words", () => {
 
   it("counts machines needing attention", () => {
     expect(attentionCount([entry(), entry({ online: false }), entry({}, { state: "failed" }), entry({}, { lastUpdate: { to: "2", result: "failed", message: "", at: "" } })])).toBe(3);
+  });
+
+  it("lists what is wrong with a machine's programs, and counts what nobody acknowledged", () => {
+    const at = "2026-12-30T09:00:00Z";
+    const e = entry({}, { state: "failed", lastUpdate: { to: "0.2.0", result: "failed", message: "no space left", at } });
+    e.report.failedInstalls = [{ product: "vesper-oriel", name: "Vesper Oriel", outcome: { to: "0.2.0", result: "failed", message: "no network", at } }];
+    const all = launcherAlerts(e);
+    expect(all.map((a) => [a.key, a.text])).toEqual([
+      ["stopped:m1:vesper", "Vesper has stopped."],
+      [`update:m1:vesper:${at}`, "The update to 0.2.0 failed: no space left"],
+      [`install:m1:vesper-oriel:${at}`, "Adding Vesper Oriel 0.2.0 failed: no network"],
+    ]);
+    expect(attentionCount([e], new Set(all.slice(0, 2).map((a) => a.key)))).toBe(1);
+    expect(attentionCount([e], new Set(all.map((a) => a.key)))).toBe(0);
+    expect(launcherAlerts(entry())).toEqual([]);
   });
 
   it("formats numbers, platforms and times", () => {

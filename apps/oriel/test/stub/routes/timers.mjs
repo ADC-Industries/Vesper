@@ -27,6 +27,7 @@ export default function timersRoutes({ fx, state, bump, json, apiError }) {
   inst.start = () => {
     timersStub.on = true;
     docs = structuredClone(fx.get("timers"));
+    for (const d of docs) if (d.kind?.type === "countdown") d.kind.seconds = 2700;
     docs.push({ revision: nextRev(), schemaVersion: 2, id: WALK_IN, name: "Walk-in Countdown", sortKey: "z", kind: { type: "countdown", seconds: 300 }, allowOverrun: true });
     docs.push({ revision: nextRev(), schemaVersion: 2, id: OFFERING, name: "Offering Song", sortKey: "zz", kind: { type: "countdown", seconds: 240 }, warningSeconds: 120 });
     saved = structuredClone(state.state.timers);

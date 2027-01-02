@@ -668,6 +668,9 @@ pub enum DeviceHealth {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceProblem {
+    /// Which problem it is, on its device: the same while it goes on, another one once it is
+    /// worse ([`crate::problem_key`], [`crate::name_problems`]).
+    pub key: String,
     /// IDN's name for it (`clock_unlocked`, `version_mismatch`, `service_failed`, …).
     pub problem: String,
     /// How much it matters.
@@ -762,7 +765,8 @@ pub struct SiteDevice {
     pub problems: Vec<DeviceProblem>,
     /// How much is wrong on it, for a Vesper server of the site (the list itself:
     /// `GET …/{fingerprint}/faults`): this server's own now, another's up to about half a
-    /// minute old. Absent: another kind of machine, offline, or not known (yet).
+    /// minute old. What somebody acknowledged isn't counted. Absent: another kind of machine,
+    /// offline, or not known (yet).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub faults: Option<crate::FaultCounts>,
@@ -1254,6 +1258,10 @@ pub enum SiteEventName {
     /// A machine's off-site request to join ended (`detail.admitted`: approved, it joins at its
     /// next asking; else refused).
     JoinWaitingEnded,
+    /// An admin acknowledged an alert (`detail.key`; `machine`: the one it is about).
+    AlertAcknowledged,
+    /// An admin took that back: the alert shows again (`detail.key`).
+    AlertAcknowledgeUndone,
 }
 
 /// How much a site event matters.
@@ -1277,7 +1285,7 @@ pub enum SiteEventLevel {
 pub struct SiteEvent {
     /// Its name: a [`SiteEventName`], or a newer one.
     #[ts(
-        type = "\"join_requested\" | \"join_cancelled\" | \"device_joined\" | \"device_online\" | \"device_offline\" | \"join_denied\" | \"join_refused\" | \"join_withdrawn\" | \"join_failed\" | \"device_revoked\" | \"join_code_issued\" | \"join_code_used\" | \"join_code_wrong\" | \"join_code_burned\" | \"join_code_expired\" | \"join_code_cancelled\" | \"already_in_site\" | \"site_manager_unreachable\" | \"site_revoked\" | \"two_sites\" | \"key_requested\" | \"key_request_cancelled\" | \"device_left\" | \"join_waiting\" | \"join_waiting_ended\" | (string & {})"
+        type = "\"join_requested\" | \"join_cancelled\" | \"device_joined\" | \"device_online\" | \"device_offline\" | \"join_denied\" | \"join_refused\" | \"join_withdrawn\" | \"join_failed\" | \"device_revoked\" | \"join_code_issued\" | \"join_code_used\" | \"join_code_wrong\" | \"join_code_burned\" | \"join_code_expired\" | \"join_code_cancelled\" | \"already_in_site\" | \"site_manager_unreachable\" | \"site_revoked\" | \"two_sites\" | \"key_requested\" | \"key_request_cancelled\" | \"device_left\" | \"join_waiting\" | \"join_waiting_ended\" | \"alert_acknowledged\" | \"alert_acknowledge_undone\" | (string & {})"
     )]
     pub name: String,
     /// Level.
@@ -1356,6 +1364,8 @@ pub enum SitePart {
     /// `GET /api/v1/site/storage`: a storage location or the hold on transfers changed, or a
     /// location stopped or started working.
     Storage,
+    /// `GET /api/v1/site/alerts/acknowledged`: one was acknowledged, taken back, or is over.
+    Alerts,
 }
 
 /// A client's pairing waiting for a site admin's approval (`GET /api/v1/site/pairings`):
@@ -1542,7 +1552,7 @@ mod tests {
         let decl = <SiteEvent as TS>::decl(&cfg);
         let names = <SiteEventName as TS>::decl(&cfg);
         let listed: Vec<&str> = names.split('"').skip(1).step_by(2).collect();
-        assert_eq!(listed.len(), 25, "{names}");
+        assert_eq!(listed.len(), 27, "{names}");
         for n in listed {
             assert!(
                 decl.contains(&format!("\"{n}\"")),

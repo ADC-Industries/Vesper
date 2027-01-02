@@ -6,6 +6,12 @@ import type { FaultLevel } from "./FaultLevel";
  */
 export type MachineFault = { 
 /**
+ * Which fault it is, and which occurrence of it: the same while it goes on, though `text`
+ * counts up or `since` moves; another one once it is worse, or is over and comes back
+ * ([`crate::fault_key`]).
+ */
+key: string, 
+/**
  * Which of its programs, by the name people know (`Sound desk`).
  */
 program: string, 

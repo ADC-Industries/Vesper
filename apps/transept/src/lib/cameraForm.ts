@@ -227,6 +227,6 @@ export function sourceChoices(sources: readonly LiveSource[], typed = ""): Sourc
     .sort((a, b) => Number(b.listed) - Number(a.listed) || a.name.localeCompare(b.name))
     .map((s) => ({
       name: s.name,
-      detail: [s.address, s.width && s.height ? `${s.width}×${s.height}` : null, s.listed ? null : "not on the network now"].filter(Boolean).join(" · "),
+      detail: [s.address, s.width && s.height ? `${s.width}×${s.height}` : null, s.listed ? null : "not on the network now", s.outside ? "not in the site, not encrypted" : null].filter(Boolean).join(" · "),
     }));
 }

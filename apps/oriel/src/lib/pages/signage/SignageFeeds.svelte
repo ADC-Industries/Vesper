@@ -177,7 +177,7 @@
     {/if}
     {#if weather}
       <div class="now" data-testid="signage-weather-now">
-        <span class="ic">{@html weatherIconSvg(weather.icon, 40)}</span>
+        <span class="ic">{@html weatherIconSvg(weather.icon, 56)}</span>
         <span class="temp">{Math.round(weather.temperature)}°{unit}</span>
         <span>{weather.summary}<br /><span class="st-meta">High {Math.round(weather.high)}° · Low {Math.round(weather.low)}°</span></span>
         {#each weather.days.slice(1, 4) as d (d.date)}
@@ -216,9 +216,10 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    padding: 10px;
-    border: 1px solid var(--line);
-    border-radius: var(--r);
+    padding: 14px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-card);
+    background: rgba(0, 0, 0, 0.22);
   }
   .feedform label {
     display: flex;
@@ -239,7 +240,7 @@
     color: var(--accent);
   }
   .lbl {
-    min-width: 90px;
+    min-width: 110px;
     color: var(--text-label);
   }
   .places {
@@ -273,15 +274,19 @@
   .now {
     display: flex;
     flex-wrap: wrap;
-    gap: 14px;
+    gap: 18px;
     align-items: center;
-    padding: 8px 12px;
-    border: 1px solid var(--line);
-    border-radius: var(--r);
+    padding: 16px 20px;
+    border-radius: var(--r-dialog);
+    background: linear-gradient(160deg, #2c5687 0%, #24375f 55%, #1f2745 100%);
+    box-shadow: var(--shadow-card);
     width: fit-content;
   }
+  .now :global(.st-meta) {
+    color: #c3d2ea;
+  }
   .now .temp {
-    font-size: 1.6em;
+    font-size: 34px;
     font-weight: 700;
   }
   .now .ic {
@@ -292,8 +297,8 @@
     flex-direction: column;
     align-items: center;
     gap: 2px;
-    padding-left: 14px;
-    border-left: 1px solid var(--line);
+    padding-left: 18px;
+    border-left: 1px solid rgba(255, 255, 255, 0.16);
   }
   .svc {
     display: inline-flex;

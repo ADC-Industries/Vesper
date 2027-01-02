@@ -509,7 +509,11 @@ async fn a_box_set_up(
 }
 
 /// Waits until `GET /api/v1/mosaic` matches.
-async fn until_state(addr: SocketAddr, what: &str, pred: impl Fn(&Value) -> bool) -> Value {
+pub(super) async fn until_state(
+    addr: SocketAddr,
+    what: &str,
+    pred: impl Fn(&Value) -> bool,
+) -> Value {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let s = get_json(addr, "/api/v1/mosaic").await;
@@ -2513,7 +2517,13 @@ async fn launcher_reports(addr: SocketAddr, id: &str, fp: &str, port: u16) {
 }
 
 /// The same from machine `name`.
-async fn launcher_reports_as(addr: SocketAddr, name: &str, id: &str, fp: &str, port: u16) {
+pub(super) async fn launcher_reports_as(
+    addr: SocketAddr,
+    name: &str,
+    id: &str,
+    fp: &str,
+    port: u16,
+) {
     let r = call(
         addr,
         "PUT",

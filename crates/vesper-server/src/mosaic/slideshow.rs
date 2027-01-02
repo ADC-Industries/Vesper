@@ -163,7 +163,7 @@ impl Mosaic {
         on: bool,
         mark: Option<bool>,
     ) -> Result<(), ApiError> {
-        self.managed_box(machine)?;
+        self.mosaic_box(machine)?;
         self.check_screen(machine, n)?;
         let mut s = lock(&self.store);
         let screen = s.screen_mut(machine, n);
@@ -188,6 +188,7 @@ impl Mosaic {
         off: bool,
         no_mark: bool,
     ) -> Option<MosaicSlideshow> {
+        c.launcher.as_ref()?;
         let fp = &c.device.fingerprint;
         let supported = lock(&self.live).get(fp).is_some_and(|l| {
             l.info.as_ref().is_some_and(|i| {

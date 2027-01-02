@@ -9,7 +9,7 @@
   import { Button, Select } from "@vesper/ui";
   import { signagePage } from "../../state/signage.svelte";
   import { shell } from "../../state/shell.svelte";
-  import { contentKind, contentLabel, playlistLength, type Names } from "./signage";
+  import { contentColor, contentKind, contentLabel, playlistColor, playlistLength, type Names } from "./signage";
 
   let { playlists, feeds }: { playlists: SignagePlaylist[]; feeds: SignageFeed[] } = $props();
 
@@ -143,7 +143,7 @@
       <ul class="list">
         {#each playlists as p (p.id)}
           <li>
-            <button type="button" class:cur={sel?.id === p.id} onclick={() => pick(p)}>
+            <button type="button" class:cur={sel?.id === p.id} onclick={() => pick(p)} style:--c={playlistColor(p.id, playlists)}>
               <span class="nm">{p.name}</span>
               <span class="st-meta">{p.items.length} item{p.items.length === 1 ? "" : "s"} · {playlistLength(p.items)}</span>
             </button>
@@ -159,6 +159,18 @@
             <Button size="sm" onclick={() => draft && signagePage.deletePlaylist(draft.id)}>Delete playlist</Button>
             <Button size="sm" variant="primary" onclick={save} disabled={!dirty}>Save playlist</Button>
           </div>
+          {#if draft.items.length}
+            <!-- One round of the playlist: each item as long as it shows. -->
+            <div class="round" aria-hidden="true">
+              {#each draft.items as it, i (it.id || `new-${i}`)}
+                <span class="piece" style:--c={contentColor(it.content)} style:flex-grow={it.duration || 1} title={`${contentLabel(it.content, names)} · ${it.duration} s`}>
+                  <span class="pk">{contentKind(it.content)}</span>
+                  <span class="pl">{contentLabel(it.content, names)}</span>
+                  <span class="ps">{it.duration} s</span>
+                </span>
+              {/each}
+            </div>
+          {/if}
           <div class="st-table-wrap">
             <table class="st">
               <thead><tr><th>#</th><th>Shows</th><th>Seconds</th><th>Comes in with</th><th></th></tr></thead>
@@ -167,7 +179,7 @@
                   <tr data-testid="signage-item">
                     <td class="st-meta">{i + 1}</td>
                     <td>
-                      <span class="kind">{contentKind(it.content)}</span> {contentLabel(it.content, names)}
+                      <span class="kind" style:--c={contentColor(it.content)}>{contentKind(it.content)}</span> {contentLabel(it.content, names)}
                       {#if it.content.kind === "video"}
                         {@const c = it.content}
                         <label class="sound" title="Off: the video plays muted. On: its sound plays on this server's audio (the media layer's level and mute)."><input type="checkbox" checked={c.sound ?? false} onchange={(e) => { const sound = e.currentTarget.checked; change((items) => items.map((x, j) => (j === i ? { ...x, content: { ...c, sound: sound || undefined } } : x))); }} data-testid="signage-item-sound" /> Play sound</label>
@@ -213,33 +225,79 @@
 <style>
   .split {
     display: flex;
-    gap: 12px;
+    gap: 18px;
     align-items: flex-start;
   }
   .list {
     list-style: none;
     margin: 0;
     padding: 0;
-    flex: 0 0 200px;
+    flex: 0 0 230px;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 8px;
   }
   .list button {
     width: 100%;
     display: flex;
     flex-direction: column;
-    gap: 1px;
-    padding: 7px 9px;
-    border: 0;
-    border-radius: var(--r);
-    background: transparent;
+    gap: 2px;
+    padding: 11px 12px 11px 16px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-card);
+    background: linear-gradient(90deg, color-mix(in srgb, var(--c) 20%, transparent), transparent 70%), var(--surface-app);
+    box-shadow: inset 4px 0 0 var(--c);
     color: inherit;
     text-align: left;
     cursor: pointer;
   }
+  .list button:hover {
+    border-color: var(--line-hover);
+  }
   .list button.cur {
-    background: var(--accent-sel);
+    border-color: var(--accent-ring);
+    background: linear-gradient(90deg, color-mix(in srgb, var(--c) 50%, transparent), color-mix(in srgb, var(--c) 14%, transparent)), var(--surface-app);
+    box-shadow:
+      inset 4px 0 0 var(--c),
+      0 0 0 1px var(--accent-ring);
+  }
+  .round {
+    display: flex;
+    gap: 3px;
+    border-radius: var(--r-card);
+    overflow: hidden;
+  }
+  .piece {
+    flex: 1 1 0;
+    min-width: 44px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 10px 11px;
+    background: linear-gradient(180deg, color-mix(in srgb, var(--c) 82%, #14151a), color-mix(in srgb, var(--c) 52%, #14151a));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    color: var(--text-strong);
+  }
+  .piece > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pk {
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    opacity: 0.85;
+  }
+  .piece .pl {
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .ps {
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.85;
   }
   .nm {
     font-weight: 600;
@@ -249,7 +307,7 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 12px;
   }
   .pname {
     font-weight: 600;
@@ -260,12 +318,13 @@
   }
   .kind {
     display: inline-block;
-    padding: 1px 6px;
-    margin-right: 4px;
+    padding: 2px 8px;
+    margin-right: 6px;
     border-radius: 4px;
-    background: var(--surface-raised);
-    color: var(--text-label);
+    background: color-mix(in srgb, var(--c) 42%, #14151a);
+    color: var(--text-strong);
     font-size: 11px;
+    font-weight: 600;
   }
   .sound {
     display: inline-flex;

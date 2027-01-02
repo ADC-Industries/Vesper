@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Devices ▸ Services, under a Vesper box's Codex: which Codex it shows (several Codexes in one site): the site
+  // Devices ▸ Details ▸ Services, under a Vesper box's Codex: which Codex it shows (several Codexes in one site): the site
   // server's (the default for a newly joined box), its own, or another box's own. Only for the
   // boxes the site's server has heard from (`ServicesPanel` reads them).
   import { Select } from "@vesper/ui";

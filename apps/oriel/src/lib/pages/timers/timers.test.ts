@@ -58,6 +58,18 @@ describe("timer settings", () => {
 });
 
 describe("the Timers page", () => {
+  it("measures how much of a timer is left", async () => {
+    const { timerProgress } = await import("./timers");
+    expect(timerProgress({ type: "countdown", seconds: 300 }, 75)).toBe(0.25);
+    expect(timerProgress({ type: "countdown", seconds: 300 }, 360)).toBe(1); // a minute added
+    expect(timerProgress({ type: "countdown", seconds: 300 }, -42)).toBe(1);
+    expect(timerProgress({ type: "countdown", seconds: 0 }, 0)).toBeNull();
+    expect(timerProgress({ type: "elapsed", start: 60, end: 120 }, 90)).toBe(0.5);
+    expect(timerProgress({ type: "elapsed" }, 90)).toBeNull();
+    expect(timerProgress({ type: "countdownToTime", secondsAfterMidnight: 36000 }, 90)).toBeNull();
+    expect(timerProgress({ type: "countdown", seconds: 300 }, undefined)).toBeNull();
+  });
+
   it("colours and describes timers", async () => {
     const { timerTone, timerStatus, timerSummary } = await import("./timers");
     expect(timerTone("running", 30)).toBe("run");

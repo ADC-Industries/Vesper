@@ -146,8 +146,8 @@ imports, see below).
 **The service** (`vesper.service`) is for network-only boxes: no display attached, every screen
 out over IDN Open Protocol (compatible with NDI®). It runs
 `vesper --data /var/lib/vesper --ui-dir /usr/share/vesper/ui $VESPER_ARGS` as `vesper`, restarts
-after a crash, and stops cleanly on SIGTERM. Logs: `journalctl -u vesper` (the pairing code is in
-it).
+after a crash, and stops cleanly on SIGTERM. Logs: `journalctl -u vesper`. The pairing
+code isn't in it: see it in Vesper Site Manager, or with `vesper-launcher site create` on the server.
 
 **Its programs** (`docs/PROGRAMS-PLAN.md`): the `vesper` the unit starts runs the server's programs
 (`vesper --role node`, `--role desk`, `--role display`, `--role switcher`, `--role control`), starts one
@@ -850,10 +850,10 @@ Server (`vesper-server-<version>-setup.exe`):
    SYSTEM and Administrators (no Users). Oriel ▸ Screens ▸ Add output: display outputs are
    turned off.
 3. `%ProgramData%\Vesper\logs\vesper.log` shows the server starting: the FFmpeg version line, the
-   GPU adapter (D3D12 or Vulkan), the pairing code, no errors.
+   GPU adapter (D3D12 or Vulkan), no errors.
 4. On the same PC, `http://localhost:5555/` in a browser shows the control UI.
 5. From another PC on the LAN: Oriel's connect screen lists this server (mDNS), and pairing with
-   the code from the log works. If it isn't listed, connect by IP address and note it. No
+   the code from Vesper Site Manager (or `vesper-launcher site create`) works. If it isn't listed, connect by IP address and note it. No
    firewall prompt should appear (the installer's rule covers `vesper.exe`).
 6. Show a slide on a screen sent over IDN Open Protocol (compatible with NDI®) and receive it on
    another machine.

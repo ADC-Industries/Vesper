@@ -12,6 +12,7 @@
 // (shell/app.svelte.ts), or a test's.
 
 import type {
+  AcknowledgedAlert,
   BackupSetSummary,
   CloudBackup,
   CloudBackupPut,
@@ -56,14 +57,19 @@ import type {
   SiteUser,
 } from "$protocol";
 import { ApiRequestError, errorText, untilBack } from "@vesper/client";
-import { SiteAdmin, type SiteClient } from "@vesper/client/site";
+import { SiteAdmin, keysOf, type Acked, type Alert, type SiteClient } from "@vesper/client/site";
 import { CodexAdmin } from "./codexAdmin";
+import { serverProblems, type Covered } from "../pages/site/faults";
 import { RECENT_EVENTS, withSiteEvent } from "../pages/site/logic";
 import { afterRestartRead, type LinkRestart } from "../pages/site/remoteAccess";
 import type { SetupActions } from "./setup.svelte";
 
 export class SitePageState extends SiteAdmin {
   devices = $state.raw<SiteDevice[]>([]);
+  /** The alerts somebody acknowledged, the newest first, and their keys. Not read: none, so
+   *  everything shows as open. */
+  acknowledged = $state.raw<AcknowledgedAlert[]>([]);
+  acked: Acked = $derived(new Set(this.acknowledged.map((a) => a.key)));
   /** What the site needs of a machine's link (null: the site's link doesn't run here). */
   linkNeed = $state.raw<SiteLinkNeed | null>(null);
   /** Off-site join tokens (admins), and the one just made: its token is shown this once and
@@ -112,6 +118,7 @@ export class SitePageState extends SiteAdmin {
   override reset() {
     super.reset();
     this.devices = [];
+    this.acknowledged = [];
     this.linkNeed = null;
     this.offSiteJoins = [];
     this.madeOffSite = null;
@@ -215,8 +222,10 @@ export class SitePageState extends SiteAdmin {
   loadDevices = () =>
     Promise.all([
       this.read("devices", this.client()?.devices(), (v) => (this.devices = v)),
+      this.loadAcknowledged(),
       this.loadLinkNeed(),
     ]);
+  loadAcknowledged = () => this.read("acknowledged", this.client()?.acknowledged(), (v) => (this.acknowledged = v));
   /** The site's need of a link; quietly none where the site's link doesn't run. */
   async loadLinkNeed() {
     const s = this.client();
@@ -439,6 +448,7 @@ export class SitePageState extends SiteAdmin {
     if (parts.includes("pcs")) void this.loadPcs();
     if (parts.includes("pairingCodes")) void this.loadPairingCodes();
     if (parts.includes("devices")) void this.loadDevices();
+    else if (parts.includes("alerts")) void this.loadAcknowledged();
     if (parts.includes("phones")) void this.loadPhones();
     if (parts.includes("joinRequests") || parts.includes("pairings")) void this.loadJoin();
     if (parts.includes("pairings")) void this.loadPcs();
@@ -540,6 +550,33 @@ export class SitePageState extends SiteAdmin {
     await this.loadPhones();
     return made ?? null;
   }
+
+  /** Acknowledges alerts (admins): these, and everything wrong on `servers`, which are asked
+   *  first. */
+  acknowledge = ({ alerts, servers }: Covered) =>
+    this.act(
+      "Acknowledging",
+      async (s) => {
+        const said = servers.map(async ({ fingerprint, name }): Promise<Alert[]> => {
+          const all = serverProblems(fingerprint, await s.faults(fingerprint));
+          // (Infos aren't counted, so they aren't what was acknowledged.)
+          return all.filter((p) => p.level !== "info").map((p) => ({ ...p, machine: name }));
+        });
+        for (const a of [...alerts, ...(await Promise.all(said)).flat()])
+          for (const key of keysOf(a)) if (!this.acked.has(key)) await s.acknowledge({ key, text: a.text, machine: a.machine });
+      },
+      this.afterAcknowledge,
+    );
+  /** Takes that back: the alert shows as open again (admins). */
+  undoAcknowledge = (keys: string[]) =>
+    this.act(
+      "Undoing",
+      async (s) => {
+        for (const key of keys) await s.undoAcknowledge(key);
+      },
+      this.afterAcknowledge,
+    );
+  private afterAcknowledge = () => Promise.all([this.loadDevices(), this.loadEvents()]);
 
   /** Renames a PC (its keys with it) or changes its role. A key the server couldn't rename
    *  keeps its old name: a warning says so (the PC is renamed anyway). */

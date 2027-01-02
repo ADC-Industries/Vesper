@@ -190,9 +190,15 @@ describe("failing and late copies", () => {
     expect(tabDot(late)).toBe("warn");
 
     const both = cb([here([job({ failing: true, overdue: true }), job({ name: "site", overdue: true })]), chapel([job({ overdue: true, running: true })])]);
-    expect(alerts(both)).toEqual({ failing: [{ machine: "This server", job: "Media library" }], late: [{ machine: "This server", job: "Site backups" }] });
+    expect(alerts(both)).toEqual({
+      failing: [{ key: "cloud:self/library:failing", also: ["cloud:self/library:late"], machine: "This server", job: "Media library" }],
+      late: [{ key: "cloud:self/site:late", machine: "This server", job: "Site backups" }],
+    });
     expect(alertBanner(both)).toMatchObject({ status: "error", title: "1 copy is failing and 1 is late" });
     expect(tabDot(both)).toBe("error");
+    // Acknowledged: the dot is for the rest; the page itself still tells everything.
+    expect(tabDot(both, new Set(["cloud:self/library:failing", "cloud:self/library:late"]))).toBe("warn");
+    expect(tabDot(both, new Set(["cloud:self/library:failing", "cloud:self/library:late", "cloud:self/site:late"]))).toBeNull();
     expect(alertBanner(cb([here([job({ failing: true }), job({ name: "site", failing: true })])]))?.title).toBe("2 copies are failing");
   });
 });

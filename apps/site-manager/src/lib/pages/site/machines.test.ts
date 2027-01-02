@@ -68,6 +68,11 @@ describe("a machine in words", () => {
     expect(machineKind(one([], [], [launcher("p1", "A", { products: [], roles: ["display"] })]))).toMatch(/^Display · /);
     expect(machineKind(one([dev({ kind: "output" })], [], []))).toBe("Display");
     expect(machineKind(one([], [pc({})], []))).toBe("Computer");
+    // An Android display joins as an input and reports its display service; a camera doesn't.
+    const tv = dev({ kind: "input", services: [{ id: "display", name: "IDN Display service", state: "running" }] });
+    expect(machineKind(one([tv], [], []))).toBe("Display");
+    expect(machineGroup(one([tv], [], []))).toBe("screens");
+    expect(machineKind(one([dev({ kind: "input" })], [], []))).toBe("Input");
   });
   it("says how it is: a device out of reach is a fault, a computer that is off isn't", () => {
     expect(machineStatus(one([dev({ health: "offline" })], [], []), NOW).status).toBe("error");
@@ -84,6 +89,26 @@ describe("a machine in words", () => {
     expect(machineStatus(m, NOW)).toEqual({ status: "warn", text: "Needs attention: Vesper stopped" });
     expect(machinesSummary([m], NOW)).toBe("1 device · 1 online · 1 needs attention");
     expect(machinesSummary([], NOW)).toBe("0 devices · 0 online");
+  });
+  it("needs no attention for what is acknowledged, and still for the rest", () => {
+    const at = "2026-12-29T10:00:00Z";
+    const off = one([dev({ health: "offline", lastSeen: at })], [], []);
+    const open = machineStatus(off, NOW);
+    expect(machineStatus(off, NOW, new Set([`offline:fp:${at}`]))).toEqual({ status: "off", text: open.text });
+    // (It was there since, and is away again.)
+    expect(machineStatus(off, NOW, new Set(["offline:fp:2026-12-28T10:00:00Z"]))).toEqual(open);
+
+    const problem = (name: string, text: string) => ({ key: `${name}:warning`, problem: name, level: "warning" as const, text, fields: {} });
+    const ill = one([dev({ pc: "p1", health: "needsAttention", reason: "clock not locked", problems: [problem("clock_unlocked", "clock not locked"), problem("disk_full", "the disk is full")] })], [], [launcher("p1", "A", { products: [{ product: "vesper", name: "Vesper", version: "1", state: "failed", restarts: 3 }] })]);
+    const acked = ["problem:fp:clock_unlocked:warning"];
+    const text = () => machineStatus(ill, NOW, new Set(acked)).text;
+    expect(text()).toBe("Needs attention: the disk is full");
+    acked.push("problem:fp:disk_full:warning");
+    expect(text()).toBe("Needs attention: Vesper stopped");
+    expect(groupFilters([ill, off], null, NOW, new Set(acked)).map((f) => f.dot)).toEqual([undefined, "warn", "error"]);
+    acked.push("stopped:p1:vesper");
+    expect(machineStatus(ill, NOW, new Set(acked))).toEqual({ status: "ok", text: "Online" });
+    expect(machinesSummary([ill], NOW, new Set(acked))).toBe("1 device · 1 online");
   });
   it("offers the updates it can start now", () => {
     const u = [{ product: "vesper", version: "0.6.0", package: "x" }];

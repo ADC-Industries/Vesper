@@ -28,6 +28,9 @@ import {
   keyOutputFor,
   outputTarget,
   setOutputTarget,
+  normOutput,
+  setVideoFormat,
+  videoFormat,
   hexToColor,
   isDirty,
   makeDraft,
@@ -411,6 +414,18 @@ describe("stage mask picker", () => {
     expect("mask" in withScreenMask(set, null)).toBe(false);
     const aud = { id: "a", name: "Main" } as unknown as import("$protocol").Screen;
     expect("mask" in withScreenMask(aud, "m1")).toBe(false);
+  });
+});
+
+describe("an output's video format", () => {
+  it("is automatic until one is chosen, and only IDN outputs keep it", () => {
+    const o = setTransportKind(newOutput(screen, []).doc, "idn");
+    expect(videoFormat(o)).toBe("automatic");
+    const h = setVideoFormat(o, "h264");
+    expect(videoFormat(h)).toBe("h264");
+    expect(normOutput(h).videoFormat).toBe("h264");
+    expect("videoFormat" in setVideoFormat(h, "automatic")).toBe(false);
+    expect("videoFormat" in normOutput(setTransportKind(h, "display"))).toBe(false);
   });
 });
 

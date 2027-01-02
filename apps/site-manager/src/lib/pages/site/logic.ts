@@ -136,8 +136,15 @@ export function idnCompatBadge(d: Pick<SiteDevice, "idnCompat">): { label: strin
 
 const KIND: Record<string, string> = { app: "App", output: "Output", input: "Input" };
 
+/** A display of the site without a Launcher or an IDN Node: an Android display. It joins as an
+ *  input (it receives pictures) and reports its display service. */
+export function isSiteDisplay(d: Pick<SiteDevice, "kind"> & Partial<Pick<SiteDevice, "services" | "pc">>): boolean {
+  return d.kind === "input" && !d.pc && (d.services ?? []).some((s) => /display/i.test(`${s.id} ${s.name}`));
+}
+
 /** What a device is, under its name: its kind, an IDN Node, relaying pairings. */
-export function deviceKindLine(d: Pick<SiteDevice, "kind" | "node" | "relay">): string {
+export function deviceKindLine(d: Pick<SiteDevice, "kind" | "node" | "relay"> & Partial<Pick<SiteDevice, "services" | "pc">>): string {
+  if (isSiteDisplay(d)) return "Display";
   return [KIND[d.kind] ?? d.kind, d.node && "IDN Node", d.relay && "Relays pairings"].filter((x) => x).join(" · ");
 }
 

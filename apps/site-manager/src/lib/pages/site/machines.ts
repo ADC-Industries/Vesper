@@ -5,13 +5,14 @@
 // Launcher names its display program's fingerprint. Only what is left is matched by name, and
 // only where that name is there once in each list. Every action still goes to the entry it is of.
 // The site's phones (`Phone`) are rows of the same list, each on its own (`phones.ts`).
+// What somebody acknowledged (`acked`: the keys) no longer makes a machine need attention.
 
 import type { LauncherEntry, Phone, SiteDevice, SitePc } from "$protocol";
 import type { Status } from "@vesper/ui";
-import { failedAdds, platformLabel, seenAgo } from "@vesper/client/site";
+import { NONE_ACKED, isOpen, launcherAlerts, offlineKey, platformLabel, seenAgo, type Acked } from "@vesper/client/site";
 import { lastSeenText } from "./access";
-import { faultCounts } from "./faults";
-import { HEALTH, healthText, isVesperBox } from "./logic";
+import { deviceProblems, machineCounts } from "./faults";
+import { HEALTH, healthText, isSiteDisplay, isVesperBox } from "./logic";
 import { phoneKind, phoneStatus } from "./phones";
 
 export interface Machine {
@@ -38,6 +39,9 @@ function only<T>(list: T[], name: string, of: (x: T) => string): T | null {
   const hits = list.filter((x) => same(of(x), name));
   return hits.length === 1 ? hits[0]! : null;
 }
+
+/** The Vesper server among a Launcher's products: its services are parts of it. */
+export const SERVER_PRODUCT = "vesper";
 
 /** The site's machines and phones, by name; its own services and removed devices left out. */
 export function machines(devices: SiteDevice[], pcs: SitePc[], launchers: LauncherEntry[], phones: Phone[] = []): Machine[] {
@@ -95,7 +99,7 @@ export function ownServer(list: Machine[], own: OwnServer): Machine | null {
 /** It is there to show a screen. */
 function isDisplay(m: Machine): boolean {
   const r = m.launcher?.report;
-  return !!r?.roles.includes("display") || !!r?.mosaicDisplay || m.device?.kind === "output";
+  return !!r?.roles.includes("display") || !!r?.mosaicDisplay || m.device?.kind === "output" || (!!m.device && isSiteDisplay(m.device));
 }
 
 export type Group = "servers" | "computers" | "screens" | "phones" | "other";
@@ -120,13 +124,13 @@ export interface GroupFilter {
 
 /** The filters above the list: All and each group there is one of; none when there is only one
  *  group. `own`: the row known to be a server (`ownServer`). */
-export function groupFilters(list: Machine[], own: Machine | null, now = Date.now()): GroupFilter[] {
+export function groupFilters(list: Machine[], own: Machine | null, now = Date.now(), acked: Acked = NONE_ACKED): GroupFilter[] {
   const groups = (Object.keys(GROUP_NAME) as Group[]).flatMap((g): GroupFilter[] => {
     const of = list.filter((m) => machineGroup(m, m === own || isServer(m)) === g);
     if (!of.length) return [];
     const states = of.map((m) => {
-      const { errors, warnings } = faultCounts(m.device);
-      const st = machineStatus(m, now).status;
+      const { errors, warnings } = machineCounts(m, acked);
+      const st = machineStatus(m, now, acked).status;
       return st === "error" || errors > 0 ? "error" : st === "warn" || warnings > 0 ? "warn" : null;
     });
     const wrong = states.filter(Boolean).length;
@@ -146,14 +150,23 @@ export function machineKind(m: Machine, server = isServer(m)): string {
 }
 
 /** How a machine is. One whose own report says something is wrong is told so first. A computer
- *  that is switched off is no fault; a device of the site that is out of reach is. */
-export function machineStatus(m: Machine, now = Date.now()): MachineStatus {
+ *  that is switched off is no fault; a device of the site that is out of reach is, until
+ *  somebody acknowledges it. */
+export function machineStatus(m: Machine, now = Date.now(), acked: Acked = NONE_ACKED): MachineStatus {
   if (m.phone) return phoneStatus(m.phone, now);
   const d = m.device;
   const l = m.launcher;
-  if (d && d.health !== "online") return { status: HEALTH[d.health]?.status ?? "off", text: healthText(d, now) };
-  const wrong = l ? launcherProblem(l) : null;
+  const known = d?.health === "needsAttention" ? deviceProblems(d) : [];
+  const open = known.filter((p) => isOpen(p, acked));
+  const seen = (d?.health === "needsAttention" && known.length > 0 && !open.length) || (d?.health === "offline" && acked.has(offlineKey(d.fingerprint, d.lastSeen)));
+  if (d && d.health !== "online" && !seen) {
+    // (The site's reason may be one that is acknowledged.)
+    const reason = !open.length || open.some((p) => p.text === d.reason) ? d.reason : open[0]!.text;
+    return { status: HEALTH[d.health]?.status ?? "off", text: healthText({ ...d, reason }, now) };
+  }
+  const wrong = l ? launcherProblem(l, acked) : null;
   if (wrong) return { status: "warn", text: `Needs attention: ${wrong}` };
+  if (d?.health === "offline") return { status: "off", text: healthText(d, now) };
   if (d || l?.online) return { status: "ok", text: "Online" };
   if (l) return { status: "off", text: `Off · last seen ${seenAgo(l.lastSeenSeconds)}` };
   // (No Launcher reports for it: its apps' last call to the server is what is known.)
@@ -161,14 +174,8 @@ export function machineStatus(m: Machine, now = Date.now()): MachineStatus {
   return { status: "off", text: m.pc?.lastSeen ? `Last seen ${lastSeenText(m.pc, now)}` : "Not seen yet" };
 }
 
-/** What is wrong with a machine's programs, by its Launcher's last report. */
-export function launcherProblem(l: LauncherEntry): string | null {
-  const stopped = l.report.products.find((p) => p.state === "failed");
-  if (stopped) return `${stopped.name} stopped`;
-  const update = l.report.products.find((p) => p.lastUpdate?.result === "failed");
-  if (update) return `an update of ${update.name} failed`;
-  return failedAdds(l).length ? "an app couldn't be installed" : null;
-}
+/** What is wrong with a machine's programs, by its Launcher's last report: the first of it. */
+export const launcherProblem = (l: LauncherEntry, acked: Acked = NONE_ACKED): string | null => launcherAlerts(l).find((a) => isOpen(a, acked))?.brief ?? null;
 
 /** The updates a machine could have now (none while one of that program is queued). */
 export function readyUpdates(l: LauncherEntry | null): { product: string; name: string; version: string }[] {
@@ -181,8 +188,8 @@ export function readyUpdates(l: LauncherEntry | null): { product: string; name: 
 }
 
 /** "5 devices · 3 online · 1 needs attention". */
-export function machinesSummary(list: Machine[], now = Date.now()): string {
-  const st = list.map((m) => machineStatus(m, now).status);
+export function machinesSummary(list: Machine[], now = Date.now(), acked: Acked = NONE_ACKED): string {
+  const st = list.map((m) => machineStatus(m, now, acked).status);
   const online = st.filter((s) => s !== "off" && s !== "error").length;
   const wrong = st.filter((s) => s === "warn").length;
   return `${list.length} device${list.length === 1 ? "" : "s"} · ${online} online${wrong ? ` · ${wrong} need${wrong === 1 ? "s" : ""} attention` : ""}`;

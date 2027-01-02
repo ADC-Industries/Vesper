@@ -12,6 +12,7 @@ describe("a display machine under Devices", () => {
     expect(boxSummary(box({ reachable: false, problem: "no answer" }))).toBe("Display machine: no answer");
     expect(boxSummary(box({ reachable: false, problem: undefined }))).toBe("Display machine: not reached yet");
     expect(boxProduct(box())).toBe("Vesper Mosaic 0.4.17");
+    expect(boxProduct(box({ viaSite: true, version: undefined }))).toBe("Display driven through the site");
   });
 
   it("says where its address came from; only one set by hand fills the field", () => {
@@ -22,7 +23,7 @@ describe("a display machine under Devices", () => {
   });
 
   it("lists the machines never reached", () => {
-    const state = { boxes: [box(), box({ machine: "bb22", reachable: false, screens: [] }), box({ machine: "cc33", reachable: false })] } as unknown as MosaicState;
+    const state = { boxes: [box(), box({ machine: "bb22", reachable: false, screens: [] }), box({ machine: "cc33", reachable: false }), box({ machine: "dd44", viaSite: true, reachable: false, screens: [] })] } as unknown as MosaicState;
     expect(notReached(state).map((b) => b.machine)).toEqual(["bb22"]);
     expect(notReached(null)).toEqual([]);
   });

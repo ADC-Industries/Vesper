@@ -44,6 +44,7 @@
 // complicate the API.
 #![allow(clippy::large_enum_variant)]
 
+pub mod alerts;
 pub mod backup;
 pub mod bindings;
 pub mod cantor;
@@ -99,6 +100,7 @@ pub mod transept_video;
 pub mod translate;
 pub mod updates;
 
+pub use alerts::*;
 pub use backup::*;
 pub use cantor::{
     CANTOR_AUDIO_CHUNK_MS, CANTOR_AUX_BUSES, CANTOR_BLOCK, CANTOR_BLOCKS, CANTOR_CHANNELS,

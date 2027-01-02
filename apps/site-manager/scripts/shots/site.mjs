@@ -20,7 +20,7 @@ export default async function ({ page, go, reopen, ctl, settle, shot, step }) {
     const panel = page.getByTestId("device-details");
     /** Opens a device's details (the others close). */
     const details = async (name) => {
-      const b = row(name).getByRole("button", { name: /^(Services|Details)$/ });
+      const b = row(name).getByRole("button", { name: "Details" });
       if ((await b.getAttribute("aria-expanded")) !== "true") await b.click();
       await panel.waitFor({ timeout: 5000 });
     };

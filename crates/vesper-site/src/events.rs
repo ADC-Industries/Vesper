@@ -99,6 +99,8 @@ pub fn name_str(n: SiteEventName) -> &'static str {
         SiteEventName::DeviceLeft => "device_left",
         SiteEventName::JoinWaiting => "join_waiting",
         SiteEventName::JoinWaitingEnded => "join_waiting_ended",
+        SiteEventName::AlertAcknowledged => "alert_acknowledged",
+        SiteEventName::AlertAcknowledgeUndone => "alert_acknowledge_undone",
     }
 }
 
@@ -583,6 +585,8 @@ mod tests {
             SiteEventName::TwoSites,
             SiteEventName::JoinWaiting,
             SiteEventName::JoinWaitingEnded,
+            SiteEventName::AlertAcknowledged,
+            SiteEventName::AlertAcknowledgeUndone,
         ] {
             assert_eq!(serde_json::to_value(n).unwrap(), json!(name_str(n)));
         }

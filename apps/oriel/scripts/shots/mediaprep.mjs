@@ -87,7 +87,7 @@ export default async function ({ page, openPage, shot, settle, step, esc }) {
     });
   } finally {
     prepStub.live = false;
-    await page.getByRole("toolbar", { name: "Settings" }).getByRole("button", { name: "Close" }).click();
+    await page.getByRole("toolbar", { name: "Settings" }).getByRole("button", { name: "Done" }).click();
     await settle(200);
   }
 }

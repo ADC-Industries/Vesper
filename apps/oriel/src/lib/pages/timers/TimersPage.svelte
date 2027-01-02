@@ -1,7 +1,8 @@
 <script lang="ts">
   // The Timers page (plan 4.7): the timer cards with their live values and start / pause, the
   // system clock (the box-wide clock format: 12 / 24 h and seconds, `setClockFormat`), and the
-  // selected timer: a big readout with its status, Start / Pause, Reset, −1 / +1 min
+  // selected timer: its stage (a big readout with its status and how much is left, lit in the
+  // timer's colour), Start / Pause, Reset, −1 / +1 min
   // (`timerAdjust`), and its settings (name, type, duration or target time, an elapsed timer's
   // "Stop at", overrun, the amber warning time, a summary, duplicate, delete). Values come from the show state and `timerTick`; settings are the timer documents.
   // The Show page's compact Timers tab is show/CompactTimers.
@@ -9,6 +10,7 @@
   import { useLive } from "../../live";
   import Play from "lucide-svelte/icons/play";
   import Pause from "lucide-svelte/icons/pause";
+  import RotateCcw from "lucide-svelte/icons/rotate-ccw";
   import type { TimerEntry, TimerKind } from "$protocol";
   import type { Connection } from "@vesper/client";
   import PageFrame from "../PageFrame.svelte";
@@ -28,6 +30,7 @@
     isRunning,
     kindFromTimeInput,
     timeInputValue,
+    timerProgress,
     timerSetting,
     timerStatus,
     timerSummary,
@@ -51,6 +54,7 @@
   let selKind = $derived<TimerKind>(sel?.kind ?? { type: "countdown" });
   let running = $derived(isRunning(selState));
   let selTone = $derived(timerTone(selState, selValue?.currentSeconds, warnOf(sel)));
+  let selProgress = $derived(timerProgress(selKind, selValue?.currentSeconds));
   const clockFormat = useLive().clockFormat;
 
   // Presence (G8): the selected timer's settings are open here; someone else editing them
@@ -154,17 +158,20 @@
         {@const v = $values[t.id]}
         {@const on = sel?.id === t.id}
         {@const run = isRunning(v?.state)}
-        <div class="card" class:on data-testid="timer-card">
+        {@const tone = timerTone(v?.state, v?.currentSeconds, warnOf(t))}
+        {@const left = timerProgress(t.kind, v?.currentSeconds)}
+        <div class="card tone-{tone}" class:on class:run data-testid="timer-card">
           <button class="pick" onclick={() => (timersState.selected = t.id)} aria-current={on ? "true" : undefined}>
             <span class="names">
               <span class="name">{t.name || "Timer"}</span>
               <span class="kind">{KIND_SHORT[t.kind?.type ?? "countdown"]}</span>
             </span>
-            <span class="value tone-{timerTone(v?.state, v?.currentSeconds, warnOf(t))}">{v?.display ?? "--:--"}</span>
+            <span class="value">{v?.display ?? "--:--"}</span>
           </button>
           <button class="toggle" onclick={() => toggle(t)} aria-label={`${run ? "Pause" : "Start"} ${t.name || "Timer"}`} title={run ? "Pause" : "Start"}>
             {#if run}<Pause size={15} fill="currentColor" />{:else}<Play size={15} fill="currentColor" />{/if}
           </button>
+          {#if left !== null}<span class="bar" aria-hidden="true"><span style:width="{left * 100}%"></span></span>{/if}
         </div>
       {:else}
         <p class="none">No timers yet.</p>
@@ -173,7 +180,7 @@
       <div class="gap"></div>
       <SectionLabel>System clock</SectionLabel>
       <div class="card clock">
-        <span class="value" data-testid="system-clock">{formatClock(now, $clockFormat.use24Hour, $clockFormat.seconds)}</span>
+        <span class="time" data-testid="system-clock">{formatClock(now, $clockFormat.use24Hour, $clockFormat.seconds)}</span>
         <select
           value={$clockFormat.use24Hour ? "24" : "12"}
           onchange={(e) => setClock(e.currentTarget.value === "24", $clockFormat.seconds)}
@@ -192,17 +199,19 @@
 
     <main class="main">
       {#if sel}
-        <div class="readout" data-state={selState}>
-          <span class="label">{(sel.name || "Timer").toUpperCase()}</span>
-          <span class="big tone-{selTone}" data-testid="timer-readout">{selValue?.display ?? "--:--"}</span>
-          <span class="status tone-{selTone}">{timerStatus(selKind, selState)}</span>
-        </div>
-
-        <div class="controls" role="group" aria-label="Timer controls">
-          <Button variant={running ? "secondary" : "primary"} class="ss" onclick={() => toggle(sel)} data-testid="timer-start-stop">{running ? "Pause" : "Start"}</Button>
-          <Button onclick={() => void session.run({ type: "timerReset", timer: sel.id })}>Reset</Button>
-          <Button onclick={() => adjust(-60)} disabled={clockTimer} title={clockTimer ? "This timer follows the clock" : "Take a minute off"}>−1 min</Button>
-          <Button onclick={() => adjust(60)} disabled={clockTimer} title={clockTimer ? "This timer follows the clock" : "Add a minute"}>+1 min</Button>
+        <div class="stage tone-{selTone}" class:run={running} data-state={selState}>
+          <div class="readout">
+            <span class="label">{(sel.name || "Timer").toUpperCase()}</span>
+            <span class="big" data-testid="timer-readout">{selValue?.display ?? "--:--"}</span>
+            <span class="status"><i aria-hidden="true"></i>{timerStatus(selKind, selState)}</span>
+          </div>
+          <div class="bar" aria-hidden="true">{#if selProgress !== null}<span style:width="{selProgress * 100}%"></span>{/if}</div>
+          <div class="controls" role="group" aria-label="Timer controls">
+            <Button onclick={() => adjust(-60)} disabled={clockTimer} title={clockTimer ? "This timer follows the clock" : "Take a minute off"}>−1 min</Button>
+            <Button onclick={() => adjust(60)} disabled={clockTimer} title={clockTimer ? "This timer follows the clock" : "Add a minute"}>+1 min</Button>
+            <Button variant={running ? "secondary" : "primary"} class="ss" icon={running ? Pause : Play} onclick={() => toggle(sel)} data-testid="timer-start-stop">{running ? "Pause" : "Start"}</Button>
+            <Button icon={RotateCcw} onclick={() => void session.run({ type: "timerReset", timer: sel.id })}>Reset</Button>
+          </div>
         </div>
 
         {#if lockedBy}<div class="banner"><LockBanner kind="timer" id={sel.id} noun="timer" /></div>{/if}
@@ -307,32 +316,81 @@
     overflow: auto;
   }
   .list {
-    flex: 0 0 300px;
+    flex: 0 0 320px;
     max-width: 100%;
     max-height: 100%;
     box-sizing: border-box;
     overflow-y: auto;
-    padding: 12px;
+    padding: 14px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    background: var(--surface-panel);
+    gap: 10px;
+    background: var(--surface-sunk);
     border-right: 1px solid var(--line);
   }
   .gap {
     height: 10px;
   }
   .card {
+    --tone: var(--text-2);
+    position: relative;
+    flex: none;
     display: flex;
     align-items: center;
     gap: 4px;
-    border-radius: var(--r-card);
-    border: 1px solid var(--line);
-    background: var(--surface-raised);
+    border-radius: var(--r-popover);
+    border: 1px solid var(--line-strong);
+    background: var(--surface-card);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+  }
+  /* A counting timer is lit from its left edge in its colour. */
+  .card.run::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, color-mix(in srgb, var(--tone) 16%, transparent), transparent 62%);
+    pointer-events: none;
+  }
+  .card > :global(*) {
+    position: relative;
+  }
+  .card .value {
+    color: var(--tone);
+  }
+  .bar {
+    display: block;
+    background: rgba(0, 0, 0, 0.45);
+  }
+  .bar > span {
+    display: block;
+    height: 100%;
+    background: var(--tone);
+  }
+  .card > .bar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 3px;
   }
   .card.on {
-    background: var(--accent-sel);
     border-color: var(--accent-ring);
+    box-shadow:
+      0 0 0 1px var(--accent-ring),
+      var(--shadow-card);
+  }
+  .tone-run {
+    --tone: var(--ok-text);
+  }
+  .tone-idle {
+    --tone: var(--text-2);
+  }
+  .tone-over {
+    --tone: var(--danger-text);
+  }
+  .tone-warn {
+    --tone: var(--live);
   }
   .pick {
     flex: 1;
@@ -340,7 +398,7 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 10px;
+    padding: 13px 10px 14px 13px;
     border: 0;
     background: transparent;
     color: var(--text);
@@ -364,48 +422,44 @@
     font-size: var(--fs-xs);
   }
   .value {
-    font-size: 18px;
+    font-size: 21px;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
   }
   .toggle {
     flex: none;
-    width: 32px;
-    height: 32px;
-    margin-right: 6px;
+    width: 36px;
+    height: 36px;
+    margin-right: 10px;
     display: flex;
     align-items: center;
     justify-content: center;
     padding: 0;
-    border: 1px solid var(--line);
-    border-radius: var(--r);
-    background: var(--surface-panel);
+    border: 1px solid var(--line-hover);
+    border-radius: 50%;
+    background: linear-gradient(180deg, #363a44, #262931);
+    box-shadow: var(--shadow-card);
     color: var(--text);
   }
   .toggle:hover {
-    background: var(--surface-overlay);
+    background: linear-gradient(180deg, #424753, #2e323b);
   }
   .clock {
     flex-wrap: wrap;
     justify-content: space-between;
-    padding: 10px;
+    padding: 12px;
     gap: 8px;
+  }
+  .time {
+    flex: 1 0 100%;
+    font-size: 30px;
+    line-height: 1.1;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
   }
   .none {
     margin: 4px 2px;
     color: var(--text-meta);
-  }
-  .tone-run {
-    color: var(--ok-text);
-  }
-  .tone-idle {
-    color: var(--text-2);
-  }
-  .tone-over {
-    color: var(--danger-text);
-  }
-  .tone-warn {
-    color: var(--live);
   }
   .secs {
     display: inline-flex;
@@ -421,55 +475,108 @@
     max-height: 100%;
     box-sizing: border-box;
     overflow-y: auto;
-    padding: 28px;
+    padding: 24px;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 22px;
+    gap: 20px;
     background: var(--surface-backdrop);
   }
-  .readout {
+  .main > :global(*) {
+    flex-shrink: 0;
+  }
+  /* The selected timer's stage: black like a screen, lit from above in the timer's colour while
+     it counts. */
+  .stage {
+    --tone: var(--text-2);
     width: 100%;
-    max-width: 640px;
+    max-width: 1000px;
     box-sizing: border-box;
+    border-radius: 16px;
+    border: 1px solid var(--line-strong);
+    background: #050608;
+    box-shadow: var(--shadow-dialog);
+    overflow: hidden;
+  }
+  .stage.tone-run {
+    --tone: var(--ok-text);
+  }
+  .stage.tone-over {
+    --tone: var(--danger-text);
+  }
+  .stage.tone-warn {
+    --tone: var(--live);
+  }
+  .readout {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 8px;
-    padding: 28px 20px;
-    border-radius: var(--r-dialog);
-    background: #000;
-    box-shadow: 0 0 0 1px var(--line);
+    gap: 14px;
+    padding: 34px 20px 30px;
+    background: radial-gradient(ellipse 70% 120% at 50% 0%, color-mix(in srgb, var(--tone) 9%, transparent), transparent 75%);
+  }
+  .stage.run .readout {
+    background: radial-gradient(ellipse 75% 130% at 50% 0%, color-mix(in srgb, var(--tone) 26%, transparent), transparent 75%);
   }
   .readout .label {
-    font-size: var(--fs-sm);
+    font-size: 13px;
     font-weight: 700;
-    letter-spacing: 0.1em;
-    color: var(--text-label);
+    letter-spacing: 0.14em;
+    color: var(--text-2);
+    text-align: center;
   }
   .big {
-    font-size: 96px;
-    line-height: 1;
+    font-size: clamp(72px, 11vw, 148px);
+    line-height: 0.95;
     font-weight: 700;
+    letter-spacing: -0.02em;
     font-variant-numeric: tabular-nums;
+    color: var(--tone);
+  }
+  .stage.run .big {
+    text-shadow: 0 0 46px color-mix(in srgb, var(--tone) 38%, transparent);
   }
   .status {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 12px;
+    border-radius: var(--r-pill);
+    background: color-mix(in srgb, var(--tone) 15%, transparent);
+    color: var(--tone);
     font-size: 12.5px;
     font-weight: 600;
+  }
+  .status i {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--tone);
+  }
+  .stage > .bar {
+    height: 6px;
+    background: rgba(255, 255, 255, 0.07);
   }
   .controls {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     justify-content: center;
-    gap: 8px;
+    gap: 10px;
+    padding: 14px;
+    background: var(--surface-card);
+    border-top: 1px solid var(--line);
   }
   .controls :global(button) {
-    height: 38px;
+    height: 42px;
+    min-width: 92px;
+    justify-content: center;
     padding: 0 16px;
     border-radius: var(--r-card);
   }
   .controls :global(.ss) {
-    min-width: 110px;
+    min-width: 150px;
+    font-size: 15px;
     font-weight: 700;
   }
   .lockable {
@@ -477,7 +584,7 @@
   }
   .banner {
     width: 100%;
-    max-width: 640px;
+    max-width: 1000px;
   }
   .who {
     display: flex;
@@ -495,15 +602,21 @@
   }
   .settings {
     width: 100%;
-    max-width: 640px;
+    max-width: 1000px;
     box-sizing: border-box;
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    padding: 16px;
-    border-radius: var(--r-popover);
-    background: var(--surface-panel);
-    border: 1px solid var(--line);
+    gap: 14px;
+    padding: 16px 18px;
+    border-radius: var(--r-dialog);
+    border: 1px solid var(--line-strong);
+    background: var(--surface-card);
+    box-shadow: var(--shadow-card);
+  }
+  .f input,
+  .f select {
+    background-color: var(--surface-app);
+    box-shadow: var(--shadow-well);
   }
   .row2 {
     display: grid;

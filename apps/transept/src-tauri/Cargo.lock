@@ -2089,8 +2089,8 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 
 [[package]]
 name = "idn-common"
-version = "0.4.59"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.59-Beta94#f3d4aa94dfc81ef75fef6a3b5f21976efa445e75"
+version = "0.4.60"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.60-Beta95#469c9193c5e1cbd869422a19943a7283f08ae79a"
 dependencies = [
  "libc",
  "serde",
@@ -2101,8 +2101,8 @@ dependencies = [
 
 [[package]]
 name = "idn-open-protocol"
-version = "0.4.59"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.59-Beta94#f3d4aa94dfc81ef75fef6a3b5f21976efa445e75"
+version = "0.4.60"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.60-Beta95#469c9193c5e1cbd869422a19943a7283f08ae79a"
 dependencies = [
  "argon2",
  "bytes",
@@ -2136,8 +2136,8 @@ dependencies = [
 
 [[package]]
 name = "idn-pin"
-version = "0.4.59"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.59-Beta94#f3d4aa94dfc81ef75fef6a3b5f21976efa445e75"
+version = "0.4.60"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.60-Beta95#469c9193c5e1cbd869422a19943a7283f08ae79a"
 dependencies = [
  "ring",
  "rustls",
@@ -2145,8 +2145,8 @@ dependencies = [
 
 [[package]]
 name = "idn-release-file"
-version = "0.4.59"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.59-Beta94#f3d4aa94dfc81ef75fef6a3b5f21976efa445e75"
+version = "0.4.60"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.60-Beta95#469c9193c5e1cbd869422a19943a7283f08ae79a"
 dependencies = [
  "argon2",
  "idn-common",
@@ -2157,8 +2157,8 @@ dependencies = [
 
 [[package]]
 name = "idn-sound"
-version = "0.4.59"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.59-Beta94#f3d4aa94dfc81ef75fef6a3b5f21976efa445e75"
+version = "0.4.60"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.60-Beta95#469c9193c5e1cbd869422a19943a7283f08ae79a"
 
 [[package]]
 name = "idna"
@@ -3484,7 +3484,7 @@ dependencies = [
 [[package]]
 name = "quinn-proto"
 version = "0.11.19"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.59-Beta94#f3d4aa94dfc81ef75fef6a3b5f21976efa445e75"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.60-Beta95#469c9193c5e1cbd869422a19943a7283f08ae79a"
 dependencies = [
  "bytes",
  "getrandom 0.4.3",
@@ -3743,7 +3743,7 @@ dependencies = [
 [[package]]
 name = "rubato"
 version = "0.16.2"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.59-Beta94#f3d4aa94dfc81ef75fef6a3b5f21976efa445e75"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.60-Beta95#469c9193c5e1cbd869422a19943a7283f08ae79a"
 dependencies = [
  "num-integer",
  "num-traits",
@@ -4276,7 +4276,7 @@ checksum = "ff7589a1859b09232522bb9edf076ca7fcf14ded96685d3fa629db73023ffbb7"
 [[package]]
 name = "statime"
 version = "0.4.0"
-source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.59-Beta94#f3d4aa94dfc81ef75fef6a3b5f21976efa445e75"
+source = "git+https://github.com/ADC-Industries/idn-open-protocol?tag=v0.4.60-Beta95#469c9193c5e1cbd869422a19943a7283f08ae79a"
 dependencies = [
  "arrayvec",
  "az",
@@ -5097,7 +5097,7 @@ dependencies = [
 
 [[package]]
 name = "transept"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "idn-open-protocol",
  "protocol",

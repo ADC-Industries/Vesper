@@ -611,6 +611,15 @@ channels, walls, logo, identify and test patterns work as before. Changes:
 - The conflict notice goes (a machine's Launcher role decides); "Updates managed by Vesper" goes.
 - Channels keep their "router" line (the router's name, for other receivers).
 
+**Android displays (2027-01-01).** A TV or stick running our Android app is a device of the site
+with IDN's display library, with no Launcher and no box API. The site's server finds it by asking
+the site's other machines over the site's link for IDN's display service (`display.api`), at most
+every 30 s each, and lists it as a box with `viaSite: true`. It drives it through that service
+only: a source (or a channel, by its router), identify, a test pattern and a thumbnail; the
+choice is kept in `mosaic.json` and given again when the display comes back. Walls, settings,
+modes, sound, power, the logo and diagnostics are refused for it (`409`), and Oriel doesn't show
+them. Away, it stays listed 15 minutes, as a box whose Launcher went quiet.
+
 ## 10. Platforms
 
 - **x86-64 Linux (Ubuntu LTS)**: the reference box, an Intel or AMD mini PC with an iGPU

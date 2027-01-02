@@ -14,7 +14,8 @@
 //! On the site's server the other servers are asked over the site's link
 //! ([`link::FAULTS`], as their services are): when somebody opens one, and for the counts in the
 //! devices list ([`Others::fill`]) at most every [`OTHERS`], only while somebody reads that list
-//! and never while it waits.
+//! (or while one of its faults is acknowledged: [`crate::alerts`]) and never while it waits.
+//! Those counts leave out the faults somebody acknowledged.
 
 use crate::services::{self, NotRunning};
 use crate::{Shared, lock, programs};
@@ -22,7 +23,7 @@ use protocol::{
     ApiError, DeviceHealth, ErrorCode, FaultCounts, FaultLevel, MachineFault, MachineFaults,
     ProgramCrash, ProgramRestarts, ProgramRole, ProgramState, ProgramStatus, SiteDevice, SitePart,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use vesper_codex::{link, site_codexes};
@@ -88,6 +89,8 @@ fn joined(idn: &[Fault], programs: &[ProgramStatus], services: &[NotRunning]) ->
         if is_down(p) {
             let since = p.ended.as_ref().map_or(&p.since, |e| &e.at);
             faults.push(MachineFault {
+                // (No time and no count: both move with each crash while it goes on.)
+                key: format!("{}:error:crashed", name_of(p.role)),
                 program: name_of(p.role).into(),
                 level: FaultLevel::Error,
                 text: match crashes.len() {
@@ -113,20 +116,31 @@ fn joined(idn: &[Fault], programs: &[ProgramStatus], services: &[NotRunning]) ->
     }
     let idn = idn.iter().filter_map(|f| {
         let (program, role) = idn_name(f);
+        let level = match f.level.as_str() {
+            "error" => FaultLevel::Error,
+            "info" => FaultLevel::Info,
+            _ => FaultLevel::Warning,
+        };
+        let since = crate::site::events::rfc3339(f.since);
+        // (Its name rather than its text, which may count something.)
+        let what = match f.problem.as_str() {
+            "" => in_key(&f.text),
+            problem => problem.to_owned(),
+        };
         (!role.is_some_and(down)).then(|| MachineFault {
+            key: format!("{program}:{}:{since}:{what}", level.as_str()),
             program,
-            level: match f.level.as_str() {
-                "error" => FaultLevel::Error,
-                "info" => FaultLevel::Info,
-                _ => FaultLevel::Warning,
-            },
+            level,
             text: f.text.clone(),
-            since: crate::site::events::rfc3339(f.since),
+            since,
         })
     });
     let services = (services.iter())
         .filter(|s| !down(s.role))
         .map(|s| MachineFault {
+            // (Without its time: that is when this server first saw it, another one after
+            // each start of the server.)
+            key: format!("{}:error:{}", name_of(s.role), in_key(&s.problem)),
             program: name_of(s.role).into(),
             level: FaultLevel::Error,
             text: s.problem.clone(),
@@ -137,6 +151,15 @@ fn joined(idn: &[Fault], programs: &[ProgramStatus], services: &[NotRunning]) ->
             faults.push(f);
         }
     }
+    // Two of a kind at the same moment (two sound cards gone at once) are told apart by what
+    // they say, so that acknowledging one never hides the other.
+    let twice: HashSet<String> = (faults.iter().enumerate())
+        .filter(|(i, f)| faults[..*i].iter().any(|g| g.key == f.key))
+        .map(|(_, f)| f.key.clone())
+        .collect();
+    for f in faults.iter_mut().filter(|f| twice.contains(&f.key)) {
+        f.key = format!("{}:{}", f.key, in_key(&f.text));
+    }
     // (RFC 3339 in UTC: the texts sort as the times do.)
     faults.sort_by(|a, b| (a.level, &a.since).cmp(&(b.level, &b.since)));
     MachineFaults {
@@ -145,13 +168,25 @@ fn joined(idn: &[Fault], programs: &[ProgramStatus], services: &[NotRunning]) ->
     }
 }
 
+/// A fault's text as a part of its key: enough of it to know it by.
+fn in_key(text: &str) -> String {
+    text.chars().take(120).collect()
+}
+
+/// How many of `server`'s faults nobody acknowledged (`server`: its fingerprint).
+fn open_counts(said: &MachineFaults, server: &str, acknowledged: &HashSet<String>) -> FaultCounts {
+    let mut open = said.clone();
+    (open.faults).retain(|f| !acknowledged.contains(&protocol::fault_key(server, f)));
+    open.counts()
+}
+
 /// What the site's other servers said last.
 #[derive(Default)]
 pub struct Others(Mutex<HashMap<String, Other>>);
 
 #[derive(Default)]
 struct Other {
-    counts: Option<FaultCounts>,
+    said: Option<MachineFaults>,
     asked: Option<Instant>,
     asking: bool,
 }
@@ -161,15 +196,18 @@ pub fn ask_other(sh: &Shared, fingerprint: &str) -> Result<MachineFaults, ApiErr
     let ask = serde_json::json!({ "v": link::VERSION });
     let r: Result<MachineFaults, ApiError> = sh.codex_link.ask_box(fingerprint, link::FAULTS, &ask);
     // (Out of reach: the devices list says so itself.)
-    let counts = match &r {
-        Ok(f) => Some(f.counts()),
-        Err(_) => None,
+    let said = r.as_ref().ok().cloned();
+    // (The times of a fault that goes on may move: no news.)
+    let keys = |f: &Option<MachineFaults>| -> Option<Vec<String>> {
+        let f = f.as_ref()?;
+        Some(f.faults.iter().map(|f| f.key.clone()).collect())
     };
     let changed = {
         let mut m = lock(&sh.other_faults.0);
         let o = m.entry(fingerprint.to_owned()).or_default();
         o.asked = Some(Instant::now());
-        std::mem::replace(&mut o.counts, counts) != counts
+        let is = keys(&said);
+        keys(&std::mem::replace(&mut o.said, said)) != is
     };
     if changed {
         sh.site.changed([SitePart::Devices]);
@@ -178,13 +216,13 @@ pub fn ask_other(sh: &Shared, fingerprint: &str) -> Result<MachineFaults, ApiErr
 }
 
 impl Others {
-    /// Answers the box `fingerprint`'s counts as last heard; `true`: it is to be asked now.
-    fn of(&self, fingerprint: &str) -> (Option<FaultCounts>, bool) {
+    /// Answers what the box `fingerprint` said last; `true`: it is to be asked now.
+    fn of(&self, fingerprint: &str) -> (Option<MachineFaults>, bool) {
         let mut m = lock(&self.0);
         let o = m.entry(fingerprint.to_owned()).or_default();
         let ask = !o.asking && o.asked.is_none_or(|at| at.elapsed() >= OTHERS);
         o.asking |= ask;
-        (o.counts, ask)
+        (o.said.clone(), ask)
     }
 
     fn gone(&self, fingerprint: &str) {
@@ -192,6 +230,16 @@ impl Others {
         if m.get(fingerprint).is_some_and(|o| !o.asking) {
             m.remove(fingerprint);
         }
+    }
+
+    /// What the site's server `fingerprint` said last (`None`: nothing yet, or it is out of
+    /// reach); asks it again in the background when that is old.
+    pub fn heard(sh: &Arc<Shared>, fingerprint: &str) -> Option<MachineFaults> {
+        let (said, ask) = sh.other_faults.of(fingerprint);
+        if ask {
+            ask_soon(sh, fingerprint.to_owned());
+        }
+        said
     }
 
     /// Fills [`SiteDevice::faults`] of a list somebody reads: this server's own as they are
@@ -202,6 +250,7 @@ impl Others {
             return;
         }
         let own = sh.site.idn_node_status().fingerprint;
+        let acknowledged = sh.site.acknowledged_keys();
         for d in devices.iter_mut().filter(|d| !d.built_in) {
             let fp = d.fingerprint.as_str();
             if matches!(d.health, DeviceHealth::Offline | DeviceHealth::Removed) {
@@ -209,17 +258,13 @@ impl Others {
                 continue;
             }
             if own.as_deref() == Some(fp) {
-                d.faults = Some(now(sh).counts());
+                d.faults = Some(open_counts(&now(sh), fp, &acknowledged));
                 continue;
             }
             if !site_codexes::is_vesper(&codex, fp) {
                 continue;
             }
-            let (counts, ask) = sh.other_faults.of(fp);
-            d.faults = counts;
-            if ask {
-                ask_soon(sh, fp.to_owned());
-            }
+            d.faults = Others::heard(sh, fp).map(|said| open_counts(&said, fp, &acknowledged));
         }
     }
 }
@@ -404,6 +449,68 @@ mod tests {
         }
     }
 
+    fn keys(f: &MachineFaults) -> Vec<&str> {
+        f.faults.iter().map(|f| f.key.as_str()).collect()
+    }
+
+    #[test]
+    fn a_fault_keeps_its_key_while_it_goes_on() {
+        // Crashing on and on: the count and the time move, the key doesn't.
+        let crashed = |ago: &[i64]| joined(&[], &[program(ProgramRole::Desk, ago, true)], &[]);
+        let (once, again) = (crashed(&[9]), crashed(&[9, 1]));
+        assert_ne!(once.faults[0].text, again.faults[0].text);
+        assert_eq!(keys(&once), ["Sound desk:error:crashed"]);
+        assert_eq!(keys(&once), keys(&again));
+
+        // A service is first seen down anew after each start of the server.
+        let down = |since: &str| NotRunning {
+            role: ProgramRole::Desk,
+            problem: "No sound card.".into(),
+            since: since.into(),
+        };
+        for since in ["2026-01-04T09:00:00Z", "2026-01-05T09:00:00Z"] {
+            let f = joined(&[], &[], &[down(since)]);
+            assert_eq!(keys(&f), ["Sound desk:error:No sound card."]);
+        }
+
+        // IDN's by its name, which stays while its text counts; worse or later is another.
+        let late = |level: &str, text: &str, since| Fault {
+            problem: "blocks_late".into(),
+            ..idn("desk", level, text, since)
+        };
+        let said = |f: Fault| joined(&[f], &[], &[]).faults.remove(0).key;
+        let first = said(late("warning", "3 blocks were late.", 30));
+        assert_eq!(first, "Sound desk:warning:1970-01-01T00:00:30Z:blocks_late");
+        assert_eq!(first, said(late("warning", "4 blocks were late.", 30)));
+        assert_ne!(first, said(late("error", "4 blocks were late.", 30)));
+        assert_ne!(first, said(late("warning", "3 blocks were late.", 90)));
+    }
+
+    #[test]
+    fn what_is_acknowledged_isnt_counted_and_hides_nothing_else() {
+        let gone = |card: &str| Fault {
+            problem: "card_gone".into(),
+            ..idn("desk", "error", &format!("{card} is gone."), 30)
+        };
+        let all = [
+            gone("Example Audio 32"),
+            gone("Example Audio 8"),
+            idn("node", "warning", "The clock isn't locked.", 20),
+        ];
+        let f = joined(&all, &[], &[]);
+        let none = HashSet::new();
+        let counts = |acked: &HashSet<String>| {
+            let c = open_counts(&f, "fp", acked);
+            (c.errors, c.warnings)
+        };
+        assert_eq!(counts(&none), (2, 1));
+        let key = protocol::fault_key("fp", &f.faults[0]);
+        assert_eq!(counts(&HashSet::from([key])), (1, 1), "{:?}", keys(&f));
+        // The same fault on another server.
+        let key = protocol::fault_key("fp2", &f.faults[2]);
+        assert_eq!(counts(&HashSet::from([key])), (2, 1));
+    }
+
     #[test]
     fn another_server_is_asked_every_half_minute_and_one_question_at_a_time() {
         let o = Others::default();
@@ -413,13 +520,11 @@ mod tests {
             let mut m = lock(&o.0);
             let x = m.get_mut("fp").unwrap();
             (x.asking, x.asked) = (false, Some(Instant::now()));
-            x.counts = Some(FaultCounts {
-                errors: 1,
-                warnings: 0,
-            });
+            let gone = idn("desk", "error", "The sound card is gone.", 40);
+            x.said = Some(joined(&[gone], &[], &[]));
         }
-        let (counts, ask) = o.of("fp");
-        assert_eq!((counts.map(|c| c.errors), ask), (Some(1), false));
+        let (said, ask) = o.of("fp");
+        assert_eq!((said.map(|f| f.counts().errors), ask), (Some(1), false));
         // Gone and back: what it said is old.
         o.gone("fp");
         assert_eq!(o.of("fp"), (None, true));

@@ -6,6 +6,11 @@ import type { SiteEventLevel } from "./SiteEventLevel";
  */
 export type DeviceProblem = { 
 /**
+ * Which problem it is, on its device: the same while it goes on, another one once it is
+ * worse ([`crate::problem_key`], [`crate::name_problems`]).
+ */
+key: string, 
+/**
  * IDN's name for it (`clock_unlocked`, `version_mismatch`, `service_failed`, …).
  */
 problem: string, 

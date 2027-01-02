@@ -11,9 +11,8 @@ describe("page routes", () => {
     expect(parseRoute("#/library/extra")).toBeNull();
   });
 
-  it("lists the header's pages in the canvas's order with Done or Close", () => {
+  it("lists the header's pages in the canvas's order", () => {
     expect(HEADER_PAGES.map((p) => p.label)).toEqual(["Bible", "Library", "Timers", "Screens", "Signage"]);
-    expect(PAGES.filter((p) => p.closeLabel === "Done").map((p) => p.id)).toEqual(["screens"]);
   });
 
   it("needs the server's capabilities for Bible, Library, Screens and Signage", () => {

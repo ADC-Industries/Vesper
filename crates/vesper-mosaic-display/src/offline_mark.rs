@@ -7,7 +7,8 @@
 //! While the box's site doesn't answer ([`SiteWatch`]), the same pill says so instead and that
 //! the box keeps looking for it ([`searching`]), on every screen that shows no live picture: over
 //! its fallback (the slideshow's stills, unless switched off there; the logo; black; the last
-//! picture once its hold is over). On a video wall, on the bottom-right screen only.
+//! picture once its hold is over). On a video wall, on the bottom-right screen only. After
+//! [`SiteWatch::SAID_FOR`] it goes again, so a display left on overnight shows its fallback alone.
 //!
 //! Without a font on the box the words are left out (the pill and its dot stay).
 
@@ -49,6 +50,8 @@ pub struct SiteWatch(Arc<Mutex<Watched>>);
 struct Watched {
     since: Option<Instant>,
     words: Option<String>,
+    /// This loss was said (and logged), whether the words still show or not.
+    said: bool,
 }
 
 impl SiteWatch {
@@ -56,30 +59,35 @@ impl SiteWatch {
     /// short loss of the network, say nothing).
     pub const SAID_AFTER: Duration = Duration::from_secs(10);
 
+    /// How long the words show (owner, 2027-01-01: they go after a while). The box keeps
+    /// looking; the next loss is said again.
+    pub const SAID_FOR: Duration = Duration::from_secs(5 * 60);
+
     /// One look at `now`: the box is in the site named `site` (`None`: in none), which
     /// `answers` or doesn't.
     pub fn look(&self, now: Instant, site: Option<&str>, answers: bool) {
         let mut w = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let Some(name) = site.filter(|_| !answers) else {
-            if w.words.is_some() {
+            if w.said {
                 tracing::info!("the site answers again");
             }
             *w = Watched::default();
             return;
         };
         let since = *w.since.get_or_insert(now);
-        if now.saturating_duration_since(since) < Self::SAID_AFTER {
+        let away = now.saturating_duration_since(since);
+        if away < Self::SAID_AFTER {
             return;
         }
         let words = searching(name);
-        if w.words.is_none() {
+        if !std::mem::replace(&mut w.said, true) {
             tracing::warn!("{words}");
         }
-        w.words = Some(words);
+        w.words = (away < Self::SAID_AFTER + Self::SAID_FOR).then_some(words);
     }
 
-    /// What the screens say while the site doesn't answer (`None`: it does, or the box is in
-    /// none).
+    /// What the screens say while the site doesn't answer (`None`: it does, the box is in none,
+    /// or it was said for long enough).
     pub fn words(&self) -> Option<String> {
         let w = self.0.lock().unwrap_or_else(|e| e.into_inner());
         w.words.clone()
@@ -256,6 +264,18 @@ mod tests {
         );
         w.look(at(124), Some("Example Church"), true);
         assert_eq!(screens.words(), None);
+        // A long loss: the words go after a while, and the next loss is said again.
+        w.look(at(200), Some("Example Church"), false);
+        w.look(at(209 + 300), Some("Example Church"), false);
+        assert!(screens.words().is_some());
+        w.look(at(210 + 300), Some("Example Church"), false);
+        assert_eq!(screens.words(), None);
+        w.look(at(9000), Some("Example Church"), false);
+        assert_eq!(screens.words(), None);
+        w.look(at(9001), Some("Example Church"), true);
+        w.look(at(9002), Some("Example Church"), false);
+        w.look(at(9012), Some("Example Church"), false);
+        assert!(screens.words().is_some());
         // The name isn't known, or is very long.
         assert_eq!(searching(" "), "No response from the site - Searching");
         assert!(searching(&"x".repeat(200)).chars().count() < 75);

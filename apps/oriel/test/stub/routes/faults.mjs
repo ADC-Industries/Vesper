@@ -20,8 +20,8 @@ function initial() {
       [OWN]: { faults: [], programs: [] },
       "fp-chapel": {
         faults: [
-          { program: "Sound desk", level: "error", text: "The sound card “Example Audio 32” isn't connected", since: at(95) },
-          { program: "IDN connection", level: "warning", text: "The clock isn't in step with the site", since: at(12) },
+          { key: "Sound desk:error:card_gone", program: "Sound desk", level: "error", text: "The sound card “Example Audio 32” isn't connected", since: at(95) },
+          { key: "IDN connection:warning:clock_unlocked", program: "IDN connection", level: "warning", text: "The clock isn't in step with the site", since: at(12) },
         ],
         programs: [{ name: "Livestream switcher", restarts: 4, crashes: 3, windowSecs: 3600, lastCrash: { at: at(8), why: "ended by signal 11 (crashed)" } }],
       },
@@ -30,11 +30,12 @@ function initial() {
 }
 let st = initial();
 
-/** `SiteDevice.faults` of a device (undefined: not a Vesper server, or it can't say). */
-export function countsOf(fp) {
+/** `SiteDevice.faults` of a device, without those acknowledged (`acked`: their keys; undefined:
+ *  not a Vesper server, or it can't say). */
+export function countsOf(fp, acked) {
   const l = st.lists[fp];
   if (!l || st.refuse?.fingerprint === fp) return undefined;
-  const of = (level) => l.faults.filter((f) => f.level === level).length;
+  const of = (level) => l.faults.filter((f) => f.level === level && !acked.has(`fault:${fp}:${f.key}`)).length;
   return { errors: of("error"), warnings: of("warning") };
 }
 

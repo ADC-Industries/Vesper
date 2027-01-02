@@ -42,7 +42,7 @@ opt-level = 3
 # [patch] section only from the top workspace, so without this one the build silently takes the
 # unchanged crates from crates.io. Keep the tag the same as in every crate's Cargo.toml.
 [patch.crates-io]
-quinn-proto = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
-cpal = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
-whisper-rs-sys = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
-rubato = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.59-Beta94" }
+quinn-proto = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.60-Beta95" }
+cpal = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.60-Beta95" }
+whisper-rs-sys = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.60-Beta95" }
+rubato = { git = "https://github.com/ADC-Industries/idn-open-protocol", tag = "v0.4.60-Beta95" }

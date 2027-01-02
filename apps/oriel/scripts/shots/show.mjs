@@ -125,13 +125,33 @@ async function rightAndBin({ page, w, h, settle, shot, step, stub }) {
     await page.getByTestId("video-input-mute").click();
     await settle(300);
   });
+  await step("the bin's height is dragged", async () => {
+    const line = page.getByRole("separator", { name: "Resize the media bin" });
+    const at = await line.boundingBox();
+    const binBox = await bin.boundingBox();
+    if (!at || at.width < binBox.width) throw new Error(`the divider does not span the bin: ${JSON.stringify(at)}`);
+    const [x, y] = [at.x + at.width * 0.3, at.y + 1];
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y - 90, { steps: 4 });
+    await page.mouse.up();
+    const grown = (await bin.boundingBox()).height - binBox.height;
+    if (grown < 70) throw new Error(`dragged up 90 px, the bin grew ${grown} px`);
+    await shot("show-bin-taller");
+    await line.dblclick();
+    await away();
+  });
   await step("bin hidden, outputs off", async () => {
     await bin.getByRole("button", { name: "Hide Media Bin" }).click();
     await page.getByTestId("output-stage").click();
     await away();
     await shot("show-bin-hidden");
     await page.getByTestId("output-stage").click();
-    await page.getByRole("button", { name: "Show Media Bin" }).click();
+    // Anywhere on the bar shows it again: here its far right end.
+    const bar = page.getByRole("button", { name: "Show Media Bin" });
+    const bb = await bar.boundingBox();
+    await bar.click({ position: { x: bb.width - 12, y: bb.height / 2 } });
+    await bin.waitFor({ timeout: 2000 });
     await bin.getByRole("tab", { name: "Media", exact: true }).click();
   });
   await step("cleared layers can come back", async () => {

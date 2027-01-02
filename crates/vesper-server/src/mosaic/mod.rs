@@ -7,6 +7,11 @@
 //!   by fingerprint ([`Mosaic::refresh`]). A machine running a Vesper server is never one on a
 //!   claim the box hasn't confirmed: its screens are Vesper's own display outputs
 //!   ([`vesper_machine`]).
+//! - **Android displays** (IDN's display library, no Launcher; `MosaicBox.viaSite`) are found by
+//!   asking the site's other machines over the link whether they offer IDN's display API
+//!   ([`Mosaic::displays_to_ask`], at most every [`PROBE_EVERY`]), and driven through it
+//!   ([`client::DisplayClient`]): a source, identify, a test pattern, a thumbnail. They are kept,
+//!   and listed while away, as the boxes are; walls, settings, sound and power are the boxes'.
 //! - **Kept** in `<data>/machine/mosaic.json`: each box's address, what each screen should show
 //!   and its settings, and the channels. Each box keeps its own feeds and settings as well, so it
 //!   keeps showing while this server is down. Boxes are kept by their Launcher's machine ID as
@@ -133,6 +138,9 @@ struct StoredBox {
     /// Its displays' power: schedule, manual commands, HDMI-CEC per screen ([`power`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     power: Option<power::StoredPower>,
+    /// It is a display driven through the site (an Android display), as it last answered.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    display: bool,
 }
 
 /// Vesper Mosaic on a Launcher's machine, as its Launcher last reported it.
@@ -617,8 +625,9 @@ struct Candidate {
     device: SiteDevice,
     /// The address the Site Manager sees its IDN Node at (its trust connection).
     reported: Option<String>,
-    /// Its Launcher's report of Vesper Mosaic (machine ID and what it said).
-    launcher: (String, StoredLauncher),
+    /// Its Launcher's report of Vesper Mosaic (machine ID and what it said); `None`: a display
+    /// driven through the site ([`client::DisplayClient`]).
+    launcher: Option<(String, StoredLauncher)>,
     /// Another box claimed for the same machine ID (R10 B4-4).
     twin: Option<String>,
 }
@@ -654,6 +663,27 @@ struct Live {
     /// The box said it is another machine's than the Launcher reporting it (what it said):
     /// driven by its fingerprint, the claim not confirmed (R10 X1-1).
     other_machine: Option<String>,
+}
+
+impl Live {
+    /// What each screen Vesper keeps came to in a read begun at `started`: what it refused, or
+    /// `None`, as Vesper wants it.
+    fn note_outcomes(&mut self, outcomes: Vec<(u32, Option<String>)>, started: Instant) {
+        for (n, refused) in outcomes {
+            match refused {
+                Some(e) => {
+                    self.errors.insert(n, (e, Instant::now()));
+                }
+                // As Vesper wants it: an error noted before this read is over (a change that
+                // timed out but was taken), one noted since stays.
+                None => {
+                    if self.errors.get(&n).is_some_and(|(_, at)| *at <= started) {
+                        self.errors.remove(&n);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Where a box is reached ([`Mosaic::target`]): over the site's link, and its address for
@@ -728,6 +758,11 @@ pub struct Mosaic {
     probes: Mutex<Vec<(String, String, StoredLauncher)>>,
     /// When each box was last read for [`Mosaic::probe_claims`].
     probed: Mutex<HashMap<String, Instant>>,
+    /// The machines of the site online that are nothing else, each asked once in a while whether
+    /// it is a display ([`Mosaic::displays_to_ask`]), with whether it is on the site's link; and
+    /// when each was asked, on the link or not.
+    maybe_displays: Mutex<Vec<(String, bool)>>,
+    asked_displays: Mutex<HashMap<String, (Instant, bool)>>,
     /// The boxes' fallback slideshows ([`slideshow`]).
     slideshows: Mutex<slideshow::Pushes>,
     /// The boxes being read or waiting for a reader ([`Mosaic::read_boxes`]).
@@ -751,8 +786,13 @@ pub const READ_AT_ONCE: usize = 8;
 /// box that doesn't answer, ends on its own: the box is read again in the first round after).
 const ROUND_WAIT: Duration = Duration::from_secs(2);
 
+/// What a display driven through the site says to what only Vesper Mosaic has.
+const NOT_ON_A_DISPLAY: &str =
+    "this display is driven through the site: it takes a source, identify and a test pattern";
+
 /// How often a claim the box hasn't confirmed and that can't drive it is read
-/// ([`Mosaic::probe_claims`]).
+/// ([`Mosaic::probe_claims`]), and a machine is asked whether it is a display
+/// ([`Mosaic::displays_to_ask`]).
 const PROBE_EVERY: Duration = Duration::from_secs(30);
 /// A link token a box didn't answer for is sent again for this long (it lives an hour), then
 /// a new one is asked for.
@@ -973,7 +1013,10 @@ fn reported_of(c: &Candidate, live: Option<&Live>) -> Option<(String, MosaicAddr
         live.and_then(|l| l.site_address.clone()),
         MosaicAddressFrom::Site,
     );
-    add(c.launcher.1.address.clone(), MosaicAddressFrom::Launcher);
+    add(
+        c.launcher.as_ref().and_then(|(_, l)| l.address.clone()),
+        MosaicAddressFrom::Launcher,
+    );
     add(c.reported.clone(), MosaicAddressFrom::Site);
     let failed = live.map(|l| l.failed.as_slice()).unwrap_or_default();
     options
@@ -1008,7 +1051,7 @@ fn other_sites(sites: &[protocol::IdnSite]) -> Vec<String> {
 /// A note on how box `c` is managed ([`MosaicBox::note`]): it says it is another machine's
 /// than its Launcher (R10 X1-1), or another box reports the same machine ID (R10 B4-4).
 fn box_note(c: &Candidate, lv: &Live, all: &[Candidate]) -> Option<String> {
-    let machine = &c.launcher.0;
+    let (machine, _) = c.launcher.as_ref()?;
     if let Some(said) = &lv.other_machine {
         return Some(format!(
             "Its Launcher reports it as machine {machine}, but the box says it is machine {said}: it is driven as this box alone, and its screens won't follow it if it joins the site again. Restart its service (vesper-mosaic-display) so it takes its Launcher's machine ID."
@@ -1089,6 +1132,8 @@ impl Mosaic {
             recent_launchers: Mutex::new(HashMap::new()),
             probes: Mutex::new(Vec::new()),
             probed: Mutex::new(HashMap::new()),
+            maybe_displays: Mutex::new(Vec::new()),
+            asked_displays: Mutex::new(HashMap::new()),
             slideshows: Mutex::new(slideshow::Pushes::default()),
             reads: Mutex::new(BoxReads::default()),
             read_done: std::sync::Condvar::new(),
@@ -1615,6 +1660,7 @@ impl Mosaic {
         if !managed {
             lock(&self.candidates).clear();
             lock(&self.machines).clear();
+            lock(&self.maybe_displays).clear();
             return;
         }
         let devices = site.devices();
@@ -1645,6 +1691,7 @@ impl Mosaic {
         let mut out = Vec::new();
         let mut others = Vec::new();
         let mut probes = Vec::new();
+        let mut maybe = Vec::new();
         for d in devices {
             if d.health == DeviceHealth::Removed {
                 continue;
@@ -1676,11 +1723,31 @@ impl Mosaic {
                     cl.launcher.clone(),
                 ));
             }
+            // A machine with no Vesper program on it may be a display driven through the site.
+            // One away is listed as long as a box whose Launcher went quiet.
+            let other = claim.is_none() && !bound && !runs_vesper && !d.built_in && d.pc.is_none();
+            let display = other && store.boxes.get(&d.fingerprint).is_some_and(|b| b.display);
+            let away = d.health == DeviceHealth::Offline;
+            if other && !display && !away {
+                let linked = d.connections.contains(&protocol::DeviceConnection::Link);
+                maybe.push((d.fingerprint.clone(), linked));
+            }
+            let here = !away
+                || d.last_seen
+                    .as_deref()
+                    .and_then(unix_of)
+                    .is_some_and(|t| t + VESPER_GONE.as_secs() > unix_now());
             match launcher {
                 Some(launcher) => out.push(Candidate {
                     twin: claim.and_then(|cl| cl.twin.clone()),
-                    launcher,
+                    launcher: Some(launcher),
                     reported: reported.get(&d.fingerprint).map(|a| a.to_string()),
+                    device: d,
+                }),
+                None if display && here => out.push(Candidate {
+                    twin: None,
+                    launcher: None,
+                    reported: None,
                     device: d,
                 }),
                 None if !runs_vesper && d.node => others.push(MosaicMachine {
@@ -1710,16 +1777,17 @@ impl Mosaic {
         out.sort_by_key(|c| c.device.name.to_lowercase());
         *lock(&self.candidates) = out;
         *lock(&self.probes) = probes;
+        *lock(&self.maybe_displays) = maybe;
         others.sort_by_key(|m| m.name.to_lowercase());
         *lock(&self.machines) = others;
     }
 
-    /// A box's token, issued or renewed through the Site Manager (blocking): for Vesper Mosaic
-    /// ([`mosaic_box::AUDIENCE`]), for that box's fingerprint alone.
+    /// A box's token, issued or renewed through the Site Manager (blocking): for `engine`
+    /// (Vesper Mosaic: [`mosaic_box::AUDIENCE`]; a display driven through the site:
+    /// [`client::DISPLAY_ENGINE`]), for that box's fingerprint alone.
     /// A token kept from another site (this server's site made again, or restored from a
     /// backup) is never sent: its `site` ([`token_is_for_site`]) must be this site's.
-    fn token(&self, site: &Site, machine: &str) -> Result<String, String> {
-        let engine = mosaic_box::AUDIENCE;
+    fn token(&self, site: &Site, engine: &str, machine: &str) -> Result<String, String> {
         let key = format!("{engine} {machine}");
         let h = site
             .handle()
@@ -1762,6 +1830,9 @@ impl Mosaic {
             .find(|c| c.device.fingerprint == machine)
             .cloned()
             .ok_or("not a display box of the site")?;
+        let Some((launcher_machine, launcher)) = c.launcher.clone() else {
+            return Err(NOT_ON_A_DISPLAY.into());
+        };
         if c.device.health == DeviceHealth::Offline {
             return Err("offline in the site".into());
         }
@@ -1785,13 +1856,142 @@ impl Mosaic {
             },
             base: addressed
                 .as_ref()
-                .map(|(a, _)| client::base_url_on(a, c.launcher.1.port)),
-            token: self.token(site, machine)?,
+                .map(|(a, _)| client::base_url_on(a, launcher.port)),
+            token: self.token(site, mosaic_box::AUDIENCE, machine)?,
             tls,
             info,
-            launcher_machine: c.launcher.0.clone(),
+            launcher_machine,
             tried: addressed.filter(|(_, from)| *from != MosaicAddressFrom::Admin),
         })
+    }
+
+    /// Whether the listed box `machine` is a display driven through the site.
+    fn via_site(&self, machine: &str) -> bool {
+        lock(&self.candidates)
+            .iter()
+            .any(|c| c.device.fingerprint == machine && c.launcher.is_none())
+    }
+
+    /// Display `machine` through the site, or why not (blocking: its token).
+    fn display<'a>(
+        &'a self,
+        site: &'a Site,
+        machine: &'a str,
+    ) -> Result<client::DisplayClient<'a>, String> {
+        let offline = lock(&self.candidates)
+            .iter()
+            .any(|c| c.device.fingerprint == machine && c.device.health == DeviceHealth::Offline);
+        if offline {
+            return Err("offline in the site".into());
+        }
+        Ok(client::DisplayClient {
+            nodes: &*self.nodes,
+            site,
+            machine,
+            token: self.token(site, client::DISPLAY_ENGINE, machine)?,
+        })
+    }
+
+    /// The machines to ask now whether they are displays driven through the site, each at most
+    /// every [`PROBE_EVERY`], and at once when it comes onto the site's link (it can't answer
+    /// before); [`Mosaic::sync_box`] asks them.
+    fn displays_to_ask(&self) -> Vec<String> {
+        let maybe = lock(&self.maybe_displays).clone();
+        let mut asked = lock(&self.asked_displays);
+        asked.retain(|fp, (at, linked)| {
+            at.elapsed() < PROBE_EVERY && maybe.iter().any(|(f, l)| f == fp && l == linked)
+        });
+        let mut due = Vec::new();
+        for (fp, linked) in maybe {
+            if !asked.contains_key(&fp) {
+                asked.insert(fp.clone(), (Instant::now(), linked));
+                due.push(fp);
+            }
+        }
+        due
+    }
+
+    /// Notes whether `machine` is a display driven through the site: the next round, run at
+    /// once, lists it or no longer does. What is kept for it stays either way.
+    fn note_display(&self, machine: &str, is: bool) {
+        let mut s = lock(&self.store);
+        if s.boxes.get(machine).is_some_and(|b| b.display) == is {
+            return;
+        }
+        s.boxes.entry(machine.to_string()).or_default().display = is;
+        let _ = self.save(&s);
+        drop(s);
+        tracing::info!(machine, is, "mosaic: a display driven through the site");
+        self.kick.notify_one();
+    }
+
+    /// Reads a display driven through the site, or asks a machine whether it is one, and sets
+    /// each screen's feed that isn't as Vesper wants it (blocking).
+    fn sync_display(&self, site: &Site, machine: &str) {
+        let started = Instant::now();
+        let listed = self.via_site(machine);
+        let display = self.display(site, machine);
+        let read = match &display {
+            Ok(d) => d.screens(),
+            Err(e) => Err(client::DisplayError::Failed(e.clone())),
+        };
+        match &read {
+            Ok(_) => self.note_display(machine, true),
+            Err(client::DisplayError::NoService) => self.note_display(machine, false),
+            Err(client::DisplayError::TokenRefused(_)) => self.drop_tokens(machine),
+            Err(client::DisplayError::Failed(_)) => {}
+        }
+        if !listed {
+            return;
+        }
+        let mut outcomes: Vec<(u32, Option<String>)> = Vec::new();
+        let read = match (display, read) {
+            (Ok(d), Ok(mut screens)) => {
+                let wanted: Vec<(u32, String)> = {
+                    let s = lock(&self.store);
+                    s.boxes
+                        .get(machine)
+                        .map(|b| {
+                            b.screens
+                                .iter()
+                                .filter_map(|(n, sc)| {
+                                    Some((*n, self.source_of(&s, sc.feed.as_ref()?)))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                for (n, source) in wanted {
+                    let Some(sc) = screens.iter_mut().find(|s| s.number == n) else {
+                        continue;
+                    };
+                    let mut refused = None;
+                    if sc.feed != source {
+                        match d.feed(n, &source) {
+                            Ok(()) => sc.feed = source,
+                            Err(e) => refused = Some(e),
+                        }
+                    }
+                    outcomes.push((n, refused));
+                }
+                Ok(screens)
+            }
+            (_, Err(e)) => Err(String::from(e)),
+            (Err(e), Ok(_)) => Err(e),
+        };
+        let mut live = lock(&self.live);
+        let l = live.entry(machine.to_string()).or_default();
+        l.reachable = read.is_ok();
+        match read {
+            Ok(screens) => {
+                l.problem = None;
+                // This round sent what was kept for it.
+                l.waiting.clear();
+                l.screens = screens;
+            }
+            Err(e) => l.problem = Some(e),
+        }
+        l.note_outcomes(outcomes, started);
     }
 
     /// The source a feed shows now: a channel on its router is the router's source
@@ -2026,6 +2226,14 @@ impl Mosaic {
     /// is merged into the box's live entry at the end: a change made through the API
     /// meanwhile keeps its outcome.
     fn sync_box(&self, site: &Site, machine: &str) {
+        // A display driven through the site, or a machine to ask whether it is one: no box of
+        // a Launcher's.
+        let of_launcher = lock(&self.candidates)
+            .iter()
+            .any(|c| c.device.fingerprint == machine && c.launcher.is_some());
+        if !of_launcher {
+            return self.sync_display(site, machine);
+        }
         let started = Instant::now();
         let mut reachable = false;
         let problem: Option<String>;
@@ -2194,20 +2402,7 @@ impl Mosaic {
             }
             l.screens = screens;
         }
-        for (n, refused) in outcomes {
-            match refused {
-                Some(e) => {
-                    l.errors.insert(n, (e, Instant::now()));
-                }
-                // As Vesper wants it: an error noted before this read is over (a change that
-                // timed out but was taken), one noted since stays.
-                None => {
-                    if l.errors.get(&n).is_some_and(|(_, at)| *at <= started) {
-                        l.errors.remove(&n);
-                    }
-                }
-            }
-        }
+        l.note_outcomes(outcomes, started);
     }
 
     /// A screen's box took settings command `body`: unless the command changed since, it is
@@ -2247,7 +2442,7 @@ impl Mosaic {
                 continue;
             }
             lock(&self.probed).insert(fp.clone(), Instant::now());
-            let Ok(token) = self.token(site, &fp) else {
+            let Ok(token) = self.token(site, mosaic_box::AUDIENCE, &fp) else {
                 continue;
             };
             let link = client::SiteLink {
@@ -2270,7 +2465,8 @@ impl Mosaic {
         }
     }
 
-    /// One round: the devices again, then every box ([`Mosaic::read_boxes`]) (blocking).
+    /// One round: the devices again, then every box, and the machines that may be displays
+    /// ([`Mosaic::read_boxes`]) (blocking).
     /// Announces a change.
     pub fn tick(sh: &Arc<Shared>, own_name: &str) {
         let (m, site) = (&sh.mosaic, &sh.site);
@@ -2279,11 +2475,12 @@ impl Mosaic {
             m.approve_vesper_nodes(site);
             m.sync_routers(site);
         }
-        let boxes: Vec<String> = lock(&m.candidates)
+        let mut boxes: Vec<String> = lock(&m.candidates)
             .iter()
             .map(|c| c.device.fingerprint.clone())
             .collect();
         lock(&m.live).retain(|k, _| boxes.contains(k));
+        boxes.extend(m.displays_to_ask());
         m.probe_claims(site);
         Self::read_boxes(sh, boxes);
         m.push_logo(site);
@@ -2455,6 +2652,10 @@ impl Mosaic {
                 let sb = store.boxes.get(fp).cloned().unwrap_or_default();
                 let lv = live.get(fp).cloned().unwrap_or_default();
                 let offline = !lv.reachable;
+                let via_site = c.launcher.is_none();
+                // Where it is reached: nowhere but through the site, for a display there.
+                let address =
+                    address_of(Some(&sb), reported_of(c, Some(&lv))).filter(|_| !via_site);
                 let mut numbers: Vec<u32> = lv.screens.iter().map(|s| s.number).collect();
                 for n in sb.screens.keys() {
                     if !numbers.contains(n) {
@@ -2541,8 +2742,9 @@ impl Mosaic {
                     machine: fp.clone(),
                     name: c.device.name.clone(),
                     health: c.device.health,
-                    address: address_of(Some(&sb), reported_of(c, Some(&lv))).map(|(a, _)| a),
-                    address_from: address_of(Some(&sb), reported_of(c, Some(&lv))).map(|(_, f)| f),
+                    via_site,
+                    address_from: address.as_ref().map(|(_, f)| *f),
+                    address: address.map(|(a, _)| a),
                     logo_state: logo.as_ref().and_then(|l| {
                         // A box that doesn't keep media isn't sent it: a note.
                         if keeps_media(lv.info.as_ref()) == Some(false) {
@@ -2561,8 +2763,11 @@ impl Mosaic {
                         .info
                         .as_ref()
                         .map(|i| i.version.clone())
-                        .or_else(|| Some(c.launcher.1.version.clone())),
-                    launcher_machine: sb.machine_id.clone().or_else(|| Some(c.launcher.0.clone())),
+                        .or_else(|| c.launcher.as_ref().map(|(_, l)| l.version.clone())),
+                    launcher_machine: sb
+                        .machine_id
+                        .clone()
+                        .or_else(|| c.launcher.as_ref().map(|(m, _)| m.clone())),
                     update_needed: lv
                         .errors
                         .values()
@@ -2575,7 +2780,11 @@ impl Mosaic {
                         .as_ref()
                         .map(|i| i.capabilities.clone())
                         .unwrap_or_default(),
-                    power: power::box_power(&sb, lv.info.as_ref()),
+                    power: if via_site {
+                        None
+                    } else {
+                        power::box_power(&sb, lv.info.as_ref())
+                    },
                     site_notice: lv.site_notice.clone(),
                     other_sites: other_sites(&lv.sites),
                 }
@@ -2631,6 +2840,16 @@ impl Mosaic {
         }
     }
 
+    /// A managed box running Vesper Mosaic, or `404`/`409`: what a display driven through the
+    /// site doesn't have is refused for it.
+    fn mosaic_box(&self, machine: &str) -> Result<(), ApiError> {
+        self.managed_box(machine)?;
+        if self.via_site(machine) {
+            return Err(api(ErrorCode::Conflict, NOT_ON_A_DISPLAY));
+        }
+        Ok(())
+    }
+
     /// A screen the box has (as last read), or any number while it can't be read.
     fn check_screen(&self, machine: &str, n: u32) -> Result<(), ApiError> {
         if n == 0 {
@@ -2658,10 +2877,12 @@ impl Mosaic {
         kept: &str,
         f: impl FnOnce(&dyn BoxApi) -> Result<T, String>,
     ) -> Result<T, ApiError> {
-        let t = self
-            .target(site, machine)
-            .map_err(|e| api(ErrorCode::Unavailable, format!("{kept}{e}")))?;
-        f(&t.client()).map_err(|e| api(ErrorCode::Unavailable, format!("{kept}{e}")))
+        let r = if self.via_site(machine) {
+            self.display(site, machine).and_then(|d| f(&d))
+        } else {
+            self.target(site, machine).and_then(|t| f(&t.client()))
+        };
+        r.map_err(|e| api(ErrorCode::Unavailable, format!("{kept}{e}")))
     }
 
     /// Sets a screen's feed now (blocking), noting its outcome.
@@ -2763,7 +2984,7 @@ impl Mosaic {
         n: u32,
         settings: MosaicScreenSettings,
     ) -> Result<(), ApiError> {
-        self.managed_box(machine)?;
+        self.mosaic_box(machine)?;
         self.check_screen(machine, n)?;
         let settings = {
             let mut s = lock(&self.store);
@@ -2802,7 +3023,7 @@ impl Mosaic {
         n: u32,
         mode: Option<DisplayMode>,
     ) -> Result<(), ApiError> {
-        self.managed_box(machine)?;
+        self.mosaic_box(machine)?;
         self.check_screen(machine, n)?;
         if let Some(m) = mode {
             let offered = lock(&self.live)
@@ -2909,7 +3130,7 @@ impl Mosaic {
         site: &Site,
         machine: &str,
     ) -> Result<protocol::DiagReport, ApiError> {
-        self.managed_box(machine)?;
+        self.mosaic_box(machine)?;
         let t = self
             .target(site, machine)
             .map_err(|e| api(ErrorCode::Unavailable, e))?;
@@ -2932,7 +3153,7 @@ impl Mosaic {
         site: &Site,
         machine: &str,
     ) -> Result<protocol::MosaicSoundDevices, ApiError> {
-        self.managed_box(machine)?;
+        self.mosaic_box(machine)?;
         let t = self
             .target(site, machine)
             .map_err(|e| api(ErrorCode::Unavailable, e))?;
@@ -2968,6 +3189,9 @@ impl Mosaic {
         self.require_managed()?;
         let d = site.device(machine)?;
         self.not_vesper(site, own_name, &d)?;
+        if self.via_site(machine) {
+            return Err(api(ErrorCode::Conflict, NOT_ON_A_DISPLAY));
+        }
         if d.health == DeviceHealth::Removed {
             return Err(api(
                 ErrorCode::Conflict,
@@ -3299,7 +3523,7 @@ impl Mosaic {
             // A screen in the wall already stays (its box removed from the site, or not listing
             // it now): the rest of the wall can still be changed.
             if !old.is_some_and(|o| o.has(&c.machine, c.screen)) {
-                self.managed_box(&c.machine)?;
+                self.mosaic_box(&c.machine)?;
                 self.check_screen(&c.machine, c.screen)?;
             }
             if let Some(other) = store
@@ -3941,6 +4165,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A machine that may be a display driven through the site is asked at once, then once in a
+    /// while, and at once again when it comes onto the site's link; that it is one is kept.
+    #[test]
+    fn a_machine_is_asked_once_in_a_while_whether_it_is_a_display() {
+        let dir =
+            std::env::temp_dir().join(format!("vesper-mosaic-displays-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = Mosaic::load(&dir, Duration::from_secs(5), Arc::new(NoNodes));
+        let none: Vec<String> = Vec::new();
+        assert_eq!(m.displays_to_ask(), none);
+        *lock(&m.maybe_displays) = vec![("fp-tv".into(), false)];
+        assert_eq!(m.displays_to_ask(), ["fp-tv"]);
+        assert_eq!(m.displays_to_ask(), none, "just asked");
+        *lock(&m.maybe_displays) = vec![("fp-tv".into(), true)];
+        assert_eq!(m.displays_to_ask(), ["fp-tv"], "it came onto the link");
+        assert_eq!(m.displays_to_ask(), none);
+        // Gone, and back: asked at once.
+        lock(&m.maybe_displays).clear();
+        assert_eq!(m.displays_to_ask(), none);
+        *lock(&m.maybe_displays) = vec![("fp-tv".into(), true)];
+        assert_eq!(m.displays_to_ask(), ["fp-tv"]);
+
+        // Not one: nothing is kept for it. One: kept, with its choice, over a restart.
+        m.note_display("fp-tv", false);
+        assert!(!lock(&m.store).boxes.contains_key("fp-tv"));
+        m.note_display("fp-tv", true);
+        lock(&m.store).screen_mut("fp-tv", 1).feed = Some(MosaicFeed::Source {
+            source: "BOOTH (Program)".into(),
+        });
+        m.save(&lock(&m.store)).unwrap();
+        let again = Mosaic::load(&dir, Duration::from_secs(5), Arc::new(NoNodes));
+        assert!(lock(&again.store).boxes["fp-tv"].display);
+        // No longer one: its choice stays kept.
+        again.note_display("fp-tv", false);
+        let s = lock(&again.store);
+        assert!(!s.boxes["fp-tv"].display);
+        assert!(s.boxes["fp-tv"].screens[&1].feed.is_some());
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// M3b (the IDN maintainers, 2026-11-26): router lists compare whatever their separators.
     #[test]
     fn router_lists_compare_whatever_their_separators() {
@@ -4140,7 +4406,7 @@ mod tests {
         let mut c = Candidate {
             device: dev("LOBBY", "app", &[]),
             reported: Some("192.0.2.40".into()),
-            launcher: ("machine-1".into(), launcher("192.0.2.40")),
+            launcher: Some(("machine-1".into(), launcher("192.0.2.40"))),
             twin: None,
         };
         let at = |a: &str, f| Some((a.to_string(), f));
@@ -4152,14 +4418,14 @@ mod tests {
         assert_eq!(reported_of(&c, Some(&l)), at("192.0.2.40", Site));
         // A new address after a power cut: its Launcher reports from it, the Site Manager sees
         // its Node there a little later.
-        c.launcher = ("machine-1".into(), launcher("192.0.2.57"));
+        c.launcher = Some(("machine-1".into(), launcher("192.0.2.57")));
         note_reached(&mut l, ("192.0.2.40".into(), Site), false);
         assert_eq!(reported_of(&c, Some(&l)), at("192.0.2.57", Launcher));
         note_reached(&mut l, ("192.0.2.57".into(), Launcher), true);
         l.site_address = Some("192.0.2.57".into());
         assert_eq!(reported_of(&c, Some(&l)), at("192.0.2.57", Site));
         // Its Launcher quiet (its address stale), the Site Manager's for its Node next.
-        c.launcher = ("machine-1".into(), launcher("192.0.2.57"));
+        c.launcher = Some(("machine-1".into(), launcher("192.0.2.57")));
         c.reported = Some("192.0.2.61".into());
         note_reached(&mut l, ("192.0.2.57".into(), Site), false);
         assert_eq!(reported_of(&c, Some(&l)), at("192.0.2.61", Site));
@@ -4362,6 +4628,7 @@ mod tests {
                 machine: "fp-a".into(),
                 name: "Lobby".into(),
                 health: DeviceHealth::Online,
+                via_site: false,
                 address: None,
                 address_from: None,
                 logo_state: None,

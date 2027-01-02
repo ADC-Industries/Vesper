@@ -19,14 +19,17 @@
 //! (`InputEvent::CompressedAudio`: AudioSpecificConfig plus one raw frame) is decoded here
 //! with the same adapter's AAC decoder ([`AacSound`]) into ordinary [`LiveSound`] blocks.
 
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use idn_open_protocol::codec::{AudioDecoder, CodecInput, CodecUse, DecoderFactory};
 use idn_open_protocol::color::{AlphaMode, Matrix};
-use idn_open_protocol::discovery::{Browser, BrowserConfig, SourceEvent};
-use idn_open_protocol::input::{ConnectionState, Input, InputConfig, InputEvent, weave_fields};
+use idn_open_protocol::discovery::{Browser, BrowserConfig};
+use idn_open_protocol::input::{
+    ConnectionState, FoundBy, Input, InputConfig, InputEvent, MdnsFallback, weave_fields,
+};
 use idn_open_protocol::shq::Picture;
 pub use idn_open_protocol::sync::{SyncConfig, SyncDelay, SyncStats};
 
@@ -41,6 +44,9 @@ pub struct ListedSource {
     pub groups: Vec<String>,
     /// It announced itself as an IDN device (otherwise another compatible sender).
     pub idn: bool,
+    /// On a site: the site's list doesn't have it, it only announces itself on the local
+    /// network (an NDI camera, say). It is received without the site's encryption.
+    pub outside: bool,
 }
 
 /// A change of the source list.
@@ -52,8 +58,9 @@ pub enum SourceChange {
     Gone(String),
 }
 
-fn listed(s: idn_open_protocol::discovery::Source) -> ListedSource {
+fn listed(s: idn_open_protocol::discovery::Source, outside: bool) -> ListedSource {
     ListedSource {
+        outside,
         idn: s.is_idn(),
         address: s.socket_addr().map(|a| a.to_string()),
         groups: s.groups.clone(),
@@ -61,34 +68,82 @@ fn listed(s: idn_open_protocol::discovery::Source) -> ListedSource {
     }
 }
 
-/// Keeps the list of sources on the network (mDNS, or a site's discovery server).
+/// Keeps the list of sources on the network: by mDNS, or on a site those of its discovery
+/// server and the cameras and others that only announce themselves on the local network.
 pub struct SourceWatcher {
     browser: Browser,
+    /// The list is the site's.
+    site: bool,
+    told: Mutex<Told>,
+}
+
+/// What a [`SourceWatcher`] has told.
+#[derive(Default)]
+struct Told {
+    sources: BTreeMap<String, ListedSource>,
+    /// Found, and not fetched with [`SourceWatcher::next`] yet.
+    changes: VecDeque<SourceChange>,
+}
+
+impl Told {
+    /// `now` are the sources there are: what is different from before becomes changes.
+    fn update(&mut self, now: BTreeMap<String, ListedSource>) {
+        let gone = (self.sources.keys()).filter(|n| !now.contains_key(*n));
+        self.changes.extend(gone.cloned().map(SourceChange::Gone));
+        let up = now
+            .values()
+            .filter(|s| self.sources.get(&s.name) != Some(s));
+        self.changes.extend(up.cloned().map(SourceChange::Up));
+        self.sources = now;
+    }
 }
 
 impl SourceWatcher {
     /// Starts browsing: with mDNS on every interface, or with the discovery server at
-    /// `discovery_server` (`host` or `host:port`) instead.
+    /// `discovery_server` (`host` or `host:port`) first.
     pub fn start(discovery_server: Option<String>) -> Result<Self> {
+        let site = discovery_server.is_some();
         let browser = Browser::start(BrowserConfig {
             discovery_server,
+            mdns_fallback: Some(MdnsFallback::new(MdnsFallback::usual())),
             ..Default::default()
         })
         .context("IDN Open Protocol: cannot start the source browser")?;
-        Ok(SourceWatcher { browser })
+        Ok(SourceWatcher {
+            browser,
+            site,
+            told: Mutex::default(),
+        })
     }
 
-    /// The sources known now.
+    fn now(&self) -> BTreeMap<String, ListedSource> {
+        (self.browser.sources_found().into_iter())
+            .map(|(s, by)| listed(s, self.site && by == FoundBy::LocalNetwork))
+            // (An IDN source that isn't the site's is refused by the site's inputs.)
+            .filter(|s| !(s.outside && s.idn))
+            .map(|s| (s.name.clone(), s))
+            .collect()
+    }
+
+    /// The sources known now; [`next`](Self::next) tells what changes from here.
     pub fn sources(&self) -> Vec<ListedSource> {
-        self.browser.sources().into_iter().map(listed).collect()
+        let mut told = self.told.lock().unwrap_or_else(|e| e.into_inner());
+        told.sources = self.now();
+        told.changes.clear();
+        told.sources.values().cloned().collect()
     }
 
     /// The next change, waiting up to `timeout` (`None`: nothing changed).
     pub fn next(&self, timeout: Duration) -> Option<SourceChange> {
-        Some(match self.browser.recv(timeout)? {
-            SourceEvent::Added(s) | SourceEvent::Changed(s) => SourceChange::Up(listed(s)),
-            SourceEvent::Removed(s) => SourceChange::Gone(s.name),
-        })
+        let mut told = self.told.lock().unwrap_or_else(|e| e.into_inner());
+        if told.changes.is_empty() {
+            drop(told);
+            // (Its events are about the site's own sources only, so the list itself is compared.)
+            let _ = self.browser.recv(timeout);
+            told = self.told.lock().unwrap_or_else(|e| e.into_inner());
+            told.update(self.now());
+        }
+        told.changes.pop_front()
     }
 }
 
@@ -292,40 +347,12 @@ struct Opened {
     cfg: LiveInputConfig,
     /// The [`crate::idn::site_turn`] it was opened in.
     turn: u64,
-    /// Where the source was found on the local network: it is received from there, not by name.
-    at: Option<String>,
-    /// Without a connection, and when the local network was last looked at for it.
-    lost: Option<Instant>,
-}
-
-/// How often the local network is looked at for a source that isn't there.
-const LOOK: Duration = Duration::from_secs(1);
-
-/// Where the local network announces source `name` now. On a site, the library looks names up at
-/// the site's Discovery Server only, which doesn't know NDI cameras and others that announce
-/// themselves on the local network.
-fn on_local_network(name: &str) -> Option<String> {
-    static LOCAL: Mutex<Option<Browser>> = Mutex::new(None);
-    let mut b = LOCAL.lock().unwrap_or_else(|e| e.into_inner());
-    if b.is_none() {
-        *b = Browser::start(BrowserConfig::default())
-            .inspect_err(|e| log::warn!("IDN input: no list of the local network's sources: {e}"))
-            .ok();
-    }
-    let b = b.as_ref()?;
-    // (Its events aren't read by anybody else.)
-    while b.recv(Duration::ZERO).is_some() {}
-    (b.sources().into_iter())
-        .find(|s| s.name == name)?
-        .socket_addr()
-        .map(|a| a.to_string())
 }
 
 impl Opened {
-    /// `at`: where it is, for one that isn't looked up by its name.
-    fn new(cfg: LiveInputConfig, at: Option<String>) -> Result<Self> {
+    fn new(cfg: LiveInputConfig) -> Result<Self> {
         let turn = crate::idn::site_turn();
-        let mut c = InputConfig::new(at.as_deref().unwrap_or(&cfg.source));
+        let mut c = InputConfig::new(&cfg.source);
         c.receiver_name = "Vesper".into();
         c.max_size = cfg.max_size;
         if cfg.proxy {
@@ -345,8 +372,6 @@ impl Opened {
             input: Arc::new(input),
             cfg,
             turn,
-            at,
-            lost: None,
         })
     }
 }
@@ -355,7 +380,7 @@ impl LiveInput {
     /// Opens the input; connecting happens in the background.
     pub fn open(cfg: &LiveInputConfig) -> Result<Self> {
         Ok(LiveInput {
-            input: Mutex::new(Opened::new(cfg.clone(), None)?),
+            input: Mutex::new(Opened::new(cfg.clone())?),
             fields: Mutex::new(Fields::default()),
             sound: cfg.sound,
             aac: cfg
@@ -370,7 +395,7 @@ impl LiveInput {
         let mut now = self.input.lock().unwrap_or_else(|e| e.into_inner());
         let turn = crate::idn::site_turn();
         if now.turn != turn {
-            match Opened::new(now.cfg.clone(), None) {
+            match Opened::new(now.cfg.clone()) {
                 Ok(new) => *now = new,
                 Err(e) => {
                     log::warn!("{e:#}: it goes on without the site's identity");
@@ -378,28 +403,7 @@ impl LiveInput {
                 }
             }
         }
-        // (Without a site the library looks there itself.)
-        if turn != 0 && now.lost.is_some_and(|t| t.elapsed() >= LOOK) {
-            now.lost = Some(Instant::now());
-            let at = on_local_network(&now.cfg.source);
-            if at != now.at
-                && let Ok(new) = Opened::new(now.cfg.clone(), at)
-            {
-                *now = Opened {
-                    lost: now.lost,
-                    ..new
-                };
-            }
-        }
         now.input.clone()
-    }
-
-    /// Whether `input`, if it is still the one in use, has a connection.
-    fn connected(&self, input: &Arc<Input>, yes: bool) {
-        let mut now = self.input.lock().unwrap_or_else(|e| e.into_inner());
-        if Arc::ptr_eq(&now.input, input) {
-            now.lost = (!yes).then(|| now.lost.unwrap_or_else(Instant::now));
-        }
     }
 
     /// The input's sync figures (mode, group, delay, late pictures), when sync is on
@@ -429,15 +433,6 @@ impl LiveInput {
                 return None;
             }
             let ev = input.recv(left)?;
-            match &ev {
-                InputEvent::State(
-                    ConnectionState::Connected(_) | ConnectionState::Routed { .. },
-                ) => {
-                    self.connected(&input, true);
-                }
-                InputEvent::State(ConnectionState::Lost(_)) => self.connected(&input, false),
-                _ => {}
-            }
             return Some(match ev {
                 InputEvent::State(ConnectionState::Connecting) => LiveEvent::Connecting,
                 InputEvent::State(ConnectionState::Connected(a)) => {
@@ -625,6 +620,34 @@ pub(crate) fn pack_chroma(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The list is told as what changed since: new and changed sources, and those gone.
+    #[test]
+    fn the_source_list_tells_what_changed() {
+        let src = |name: &str, outside: bool| ListedSource {
+            name: name.into(),
+            address: None,
+            groups: Vec::new(),
+            idn: !outside,
+            outside,
+        };
+        let list = |l: &[ListedSource]| l.iter().map(|s| (s.name.clone(), s.clone())).collect();
+        let (a, cam) = (src("A (Program)", false), src("CAM (1)", true));
+        let mut told = Told::default();
+        told.update(list(&[a.clone(), cam.clone()]));
+        assert_eq!(told.changes.len(), 2);
+        told.changes.clear();
+        told.update(list(&[a.clone(), cam.clone()]));
+        assert!(told.changes.is_empty(), "nothing changed");
+        // The camera joined the site, the other one went.
+        let joined = ListedSource {
+            outside: false,
+            ..cam
+        };
+        told.update(list(std::slice::from_ref(&joined)));
+        let want = [SourceChange::Gone(a.name), SourceChange::Up(joined)];
+        assert_eq!(told.changes, want);
+    }
 
     /// D02-3: an audio-only source sends sound all the time; `next` still comes back within
     /// its timeout (the receive loop must see its stop flag).

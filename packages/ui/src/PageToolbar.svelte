@@ -1,6 +1,6 @@
 <script lang="ts">
   // The second row on every page but Show: the page or document name, page controls, then
-  // Done (violet or outline) or Close.
+  // Done.
   import type { Snippet } from "svelte";
   import Button from "./Button.svelte";
 
@@ -8,15 +8,11 @@
     title,
     subtitle,
     children,
-    doneLabel = "Done",
-    doneVariant = "primary",
     ondone,
   }: {
     title: string;
     subtitle?: string;
     children?: Snippet;
-    doneLabel?: "Done" | "Close";
-    doneVariant?: "primary" | "outline";
     ondone?: () => void;
   } = $props();
 </script>
@@ -24,7 +20,7 @@
 <div class="ui-page-toolbar" role="toolbar" aria-label={title}>
   <h1>{title}{#if subtitle}<span class="sub">{subtitle}</span>{/if}</h1>
   <div class="controls">{#if children}{@render children()}{/if}</div>
-  {#if ondone}<Button variant={doneVariant} size="sm" onclick={ondone}>{doneLabel}</Button>{/if}
+  {#if ondone}<Button variant="primary" size="sm" onclick={ondone}>Done</Button>{/if}
 </div>
 
 <style>
