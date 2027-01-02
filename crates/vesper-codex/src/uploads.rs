@@ -1153,7 +1153,7 @@ fn take_in(
     let stage = staging(dir, id);
     std::fs::create_dir_all(&stage)?;
     let file = stage.join(name);
-    std::fs::File::open(&p)?.sync_all()?;
+    vesper_core::fs::flush_file(&p)?;
     std::fs::rename(&p, &file)?;
     match lib.import(&file, folder) {
         Ok((item, sha, existed)) => {

@@ -1,4 +1,4 @@
-//! Disk space and file moves for the Codex's media (Linux and Windows).
+//! Disk space for the Codex's media (Linux and Windows).
 
 use std::path::Path;
 
@@ -27,32 +27,6 @@ pub fn lower_thread_priority() {
         };
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
     }
-}
-
-/// Moves a file: a rename, or (onto another filesystem) a copy to a temporary file next to
-/// `to`, synced and renamed into place, then the source removed.
-pub fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
-    match std::fs::rename(from, to) {
-        Ok(()) => return Ok(()),
-        Err(e) if e.kind() != std::io::ErrorKind::CrossesDevices => return Err(e),
-        Err(_) => {}
-    }
-    let dir = to.parent().unwrap_or(Path::new("."));
-    let tmp = dir.join(format!(
-        ".{}.{}.tmp",
-        to.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
-        uuid::Uuid::new_v4().simple()
-    ));
-    let copied = (|| {
-        std::fs::copy(from, &tmp)?;
-        std::fs::File::open(&tmp)?.sync_all()?;
-        std::fs::rename(&tmp, to)
-    })();
-    if let Err(e) = copied {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    std::fs::remove_file(from)
 }
 
 /// Bytes and number of the files below `dir` (recursively).
@@ -92,13 +66,10 @@ mod tests {
     }
 
     #[test]
-    fn move_file_renames() {
-        let d = std::env::temp_dir().join(format!("codex-move-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("a"), b"abc").unwrap();
-        move_file(&d.join("a"), &d.join("b")).unwrap();
-        assert!(!d.join("a").exists());
-        assert_eq!(std::fs::read(d.join("b")).unwrap(), b"abc");
+    fn the_files_below_a_folder_are_counted() {
+        let d = std::env::temp_dir().join(format!("codex-usage-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(d.join("in")).unwrap();
+        std::fs::write(d.join("in/b"), b"abc").unwrap();
         assert_eq!(dir_usage(&d), (3, 1));
         std::fs::remove_dir_all(&d).ok();
     }

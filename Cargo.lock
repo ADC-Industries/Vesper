@@ -7762,7 +7762,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-server"
-version = "0.5.30"
+version = "0.5.31"
 dependencies = [
  "anyhow",
  "audio",

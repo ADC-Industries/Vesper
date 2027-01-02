@@ -76,6 +76,16 @@ fn write(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Flushes the file at `path`, written before and closed since, to the disk. It is opened for
+/// writing: Windows refuses to flush a file opened for reading only (`ERROR_ACCESS_DENIED`).
+pub fn flush_file(path: &Path) -> std::io::Result<()> {
+    open_to_flush(path)?.sync_all()
+}
+
+fn open_to_flush(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().write(true).open(path)
+}
+
 /// The `\\?\` form of an absolute Windows path (`C:\a` → `\\?\C:\a`, `\\server\share\a` →
 /// `\\?\UNC\server\share\a`), which the system takes past MAX_PATH (260 characters), as std
 /// does; one already in that form, a device path and a path that isn't absolute stay as they
@@ -199,6 +209,20 @@ pub fn keep_aside(path: &Path) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows flushes only files open for writing (a finished upload failed there with "Access
+    /// is denied"), and nothing in the file changes.
+    #[test]
+    fn a_file_to_flush_is_open_for_writing_and_stays_as_it_is() {
+        let p = std::env::temp_dir().join(format!("vesper-flush-{}", std::process::id()));
+        std::fs::write(&p, b"song").unwrap();
+        flush_file(&p).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"song");
+        open_to_flush(&p).unwrap().write_all(b"S").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"Song");
+        std::fs::remove_file(&p).unwrap();
+        assert!(flush_file(&p).is_err(), "a missing file isn't made");
+    }
 
     /// Review 4: `create_private` opens the `\\?\` form of a path, as std does, so a data
     /// folder deeper than MAX_PATH works.
